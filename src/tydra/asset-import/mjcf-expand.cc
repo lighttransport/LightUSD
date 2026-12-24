@@ -232,6 +232,9 @@ size_t CountElements(pugi::xml_node node) {
 }
 
 namespace {
+// Expansion budget taken by one <attach>, on top of its model's elements.
+constexpr size_t kAttachCost = 100;
+
 // `open` holds the model files being expanded (outermost first), so a model
 // that attaches itself is an error and the nesting depth is bounded.
 bool ExpandAttachmentsIn(pugi::xml_node root, const fs::path& base_dir, std::set<fs::path>* open,
@@ -314,9 +317,13 @@ bool ExpandAttachmentsIn(pugi::xml_node root, const fs::path& base_dir, std::set
       open->erase(it->second);
       continue;
     }
-    if (!ChargeExpansion(CountElements(child_root), "<attach>", err)) return false;
-    // Models the child attaches itself.
+    // Reading and parsing the file is work even when the model is tiny.
+    const size_t elements = CountElements(child_root);
+    if (!ChargeExpansion(kAttachCost + elements, "<attach>", err)) return false;
+    // Models the child attaches itself; their elements are copied again here.
     if (!ExpandAttachmentsIn(child_root, it->second.parent_path(), open, err)) return false;
+    const size_t expanded = CountElements(child_root);
+    if (expanded != elements && !ChargeExpansion(expanded, "<attach>", err)) return false;
     open->erase(it->second);
 
     Context child_ctx;

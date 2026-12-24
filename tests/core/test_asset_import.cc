@@ -84,12 +84,13 @@ using Files = std::map<std::string, std::string>;
 
 // Import `main` from an in-memory file set through a read hook.
 static Imported Load(const Files& files, const std::string& main, const char* profile = "newton",
-                     bool tessellate = false) {
+                     bool tessellate = false, size_t* reads = nullptr) {
   import_asset::Options options;
   options.profile = profile;
   options.tessellate_collision_shapes = tessellate;
-  options.read = [&files](const std::string& name, const std::string&, std::vector<uint8_t>* data,
-                          std::string* resolved, std::string* err) {
+  options.read = [&files, reads](const std::string& name, const std::string&, std::vector<uint8_t>* data,
+                                 std::string* resolved, std::string* err) {
+    if (reads) ++*reads;
     const auto found = files.find(name);
     if (found == files.end()) {
       if (err) *err = "no such file: " + name;
@@ -203,9 +204,29 @@ static void TestMjcfDefaultsAndAttach() {
   CHECK(Close(At(m.Named("mjcActuators", "x_km")["ctrlRange"], 1), 3));
   CHECK(m.Named("mjcActuators", "x_kp")["targetJoint"].get<std::string>() == "x_kj");
 
+  // A child whose main defaults make visuals leaves the parent's colliders alone.
+  m = Load({{"p.xml", "<mujoco><asset><model name='k' file='k.xml'/></asset><worldbody><body name='p'>"
+                      "<geom name='pg' size='.1'/><attach model='k' body='kb' prefix='x_'/></body></worldbody></mujoco>"},
+            {"k.xml", "<mujoco><default><geom rgba='0 1 0 1' contype='0' conaffinity='0'/></default><worldbody>"
+                      "<body name='kb'><geom name='kg' size='.1'/></body></worldbody></mujoco>"}}, "p.xml");
+  CHECK(m.ok);
+  CHECK(Color(m.Shape("p", "collisions", "pg"), .5, .5, .5));
+  CHECK(Color(m.Shape("x_kb", "visuals", "x_kg"), 0, 1, 0));
+
   // A model that attaches itself fails instead of recursing.
   CHECK(!Load({{"p.xml", "<mujoco><asset><model name='p' file='p.xml'/></asset><worldbody>"
                          "<attach model='p' prefix='a'/></worldbody></mujoco>"}}, "p.xml").ok);
+
+  // Tiny models that each attach the next one twice stop at the expansion budget.
+  Files chain;
+  for (int i = 0; i < 40; ++i)
+    chain["b" + std::to_string(i) + ".xml"] =
+        "<mujoco><asset><model name='k' file='b" + std::to_string(i + 1) + ".xml'/></asset><worldbody>"
+        "<attach model='k' prefix='a'/><attach model='k' prefix='b'/></worldbody></mujoco>";
+  chain["b40.xml"] = "<mujoco><worldbody/></mujoco>";
+  size_t reads = 0;
+  m = Load(chain, "b0.xml", "newton", false, &reads);
+  CHECK(!m.ok && m.error.find("element budget") != std::string::npos && reads < 20000);
 
   // Asset paths are joined once, for relative sources too.
   Files dirs;
