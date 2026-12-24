@@ -404,11 +404,13 @@ struct CudaSweptSpheres::Impl {
     b->geometry.geometryType = kGeometryType;
     b->geometry.pNext = &b->curves;
     b->info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-    // The fast build traced as fast as the fast trace one (benchmark/curves/vk_lss)
-    // and takes a fifth less memory.
-    b->info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR |
-                    (still ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
-                           : VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR);
+    // Both kinds of tree trace equally fast (benchmark/curves/vk_lss). The fast build
+    // is a fifth smaller, but compacted the other one is, 45 instead of 54 bytes per
+    // segment, and less with points on a grid of powers of two (SimplifyCurves).
+    b->info.flags = still ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                                VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
+                          : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR |
+                                VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
     b->range.primitiveCount = std::min(push.chunk, segments - static_cast<uint32_t>(tree) * push.chunk);
   }
   // as null: only the scratch size.

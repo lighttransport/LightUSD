@@ -88,6 +88,14 @@ uint16_t Half(float f) {
   return static_cast<uint16_t>(((bits + 0x1000u) >> 13) - (112u << 10));
 }
 
+float FromHalf(uint16_t h) {  // of Half
+  if (h < 0x400u) return float(h) / 16777216.0f;
+  const uint32_t bits = (uint32_t(h) + (112u << 10)) << 13;
+  float f;
+  std::memcpy(&f, &bits, 4);
+  return f;
+}
+
 // Element of a constant, per-point or per-curve array of `values` items.
 size_t Pick(size_t values, size_t elements, size_t element, size_t curve) {
   if (values == elements) return element;
@@ -238,6 +246,199 @@ bool PackMovingPoints(const DrawScene& scene, const MovingCurveLayout& layout,
   return finite;
 }
 
+namespace {
+
+void CountStrands(MovingCurveLayout* layout) {
+  layout->ranks.assign((size_t(layout->pointCount) + 511) / 512, 0u);
+  uint32_t strands = 0;
+  for (size_t w = 0; w < layout->startBits.size(); ++w) {
+    if (w % 16 == 0) layout->ranks[w / 16] = strands;
+    for (uint32_t b = layout->startBits[w]; b; b &= b - 1) ++strands;
+  }
+}
+
+// Whether v lies within step of the line from a to b at u. No data (NaN) and no
+// values (infinity) only go with their own kind.
+bool NearLine(float a, float b, float v, float u, float step) {
+  if (std::fabs(v - (a + u * (b - a))) <= step) return true;
+  return (std::isnan(a) && std::isnan(b) && std::isnan(v)) || (std::isinf(a) && a == b && a == v);
+}
+
+}  // namespace
+
+void SimplifyCurves(const CurveSource& full, const CurveView& view, CurveSource* out) {
+  const MovingCurveLayout& from = full.layout;
+  const std::vector<MovingCurveRun>& runs = from.runs;
+  MovingCurveLayout& to = out->layout;
+  to.carriers = from.carriers;
+  std::copy(from.box, from.box + 6, to.box);
+  std::copy(full.bounds, full.bounds + 6, out->bounds);
+  to.still = from.still;
+  to.runs = runs;
+  // The record of each run: they follow each other with the carriers.
+  std::vector<int32_t> colorOffset(runs.size());
+  for (size_t r = 0, k = 0; r < runs.size(); ++r) {
+    if (r && runs[r].carrier != runs[r - 1].carrier) ++k;
+    colorOffset[r] = from.records[k].colorOffset;
+  }
+
+  std::vector<uint8_t> keep(from.pointCount, 0);
+  // A 40th of the room is for the grid: cells of a 64th move a point by up to 0.014 of
+  // it and its radius by 0.008. Coarser cells cost more segments than their smaller
+  // tree saves.
+  const auto room = [&](float distance) {
+    return view.base + view.perDistance * std::max(distance - view.margin, 0.0f);
+  };
+  const auto fits = [&](size_t a, size_t n, int32_t colors) {  // the line a, a + n for the points between
+    const float* p = &full.points[a * 4];
+    const float* q = p + n * 4;
+    const float d[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+    const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    float last = 0.0f;
+    for (size_t i = 1; i < n; ++i) {
+      const float* m = p + i * 4;
+      const float e[3] = {m[0] - p[0], m[1] - p[1], m[2] - p[2]};
+      const float u = dd > 0.0f ? (e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / dd : 0.0f;
+      if (!(u >= last && u <= 1.0f)) return false;  // it turns back
+      last = u;
+      float off = 0.0f, far = 0.0f;
+      for (int c = 0; c < 3; ++c) {
+        off += (e[c] - u * d[c]) * (e[c] - u * d[c]);
+        far += (m[c] - view.eye[c]) * (m[c] - view.eye[c]);
+      }
+      if (std::sqrt(off) + std::fabs(m[3] - (p[3] + u * (q[3] - p[3]))) > 0.975f * room(std::sqrt(far))) return false;
+      for (int k = 0; k < 2; ++k)
+        if (!full.values[k].empty() &&
+            !NearLine(full.values[k][a], full.values[k][a + n], full.values[k][a + i], u, view.valueStep[k]))
+          return false;
+      if (colors != MovingCurveLayout::kOneColor) {
+        const uint16_t* c = &from.colors[size_t(int64_t(a) + colors) * 4];
+        for (int k = 0; k < 4; ++k)
+          if (!NearLine(FromHalf(c[k]), FromHalf(c[n * 4 + size_t(k)]), FromHalf(c[i * 4 + size_t(k)]), u, 1.0f / 256.0f))
+            return false;
+      }
+    }
+    return true;
+  };
+  const auto runsFrom = [&](size_t point) {
+    return size_t(std::lower_bound(runs.begin(), runs.end(), point,
+                                   [](const MovingCurveRun& r, size_t at) { return r.at < at; }) - runs.begin());
+  };
+  DeformParallelFor(from.pointCount, kPosePointsPerThread, [&](size_t begin, size_t end) {
+    for (size_t r = runsFrom(begin), stop = runsFrom(end); r < stop; ++r) {
+      const MovingCurveRun& run = runs[r];
+      if (from.carriers[run.carrier].balls) {
+        std::fill_n(&keep[run.at], size_t(run.count) * 2, uint8_t{1});
+        continue;
+      }
+      const size_t last = size_t(run.at) + run.count - 1;
+      uint32_t kept = 1;
+      size_t a = run.at;
+      keep[a] = 1;
+      while (a < last) {  // the longest line found by doubling, then halving
+        size_t good = 1, bad = 2;
+        while (a + bad <= last && fits(a, bad, colorOffset[r])) {
+          good = bad;
+          bad *= 2;
+        }
+        bad = std::min(bad, last - a + 1);
+        while (bad - good > 1) {
+          const size_t mid = good + (bad - good) / 2;
+          (fits(a, mid, colorOffset[r]) ? good : bad) = mid;
+        }
+        a += good;
+        keep[a] = 1;
+        ++kept;
+      }
+      to.runs[r].count = kept;
+    }
+  });
+
+  to.records.clear();
+  size_t at = 0, colors = 0;
+  uint32_t segment = 0;
+  for (size_t r = 0; r < runs.size(); ++r) {
+    MovingCurveRun& run = to.runs[r];
+    const bool balls = from.carriers[run.carrier].balls;
+    run.at = static_cast<uint32_t>(at);
+    if (r == 0 || run.carrier != runs[r - 1].carrier)
+      to.records.push_back({segment, colorOffset[r] == MovingCurveLayout::kOneColor
+                                         ? MovingCurveLayout::kOneColor
+                                         : static_cast<int32_t>(int64_t(colors) - int64_t(at))});
+    const size_t n = size_t(run.count) * (balls ? 2 : 1);
+    at += n;
+    if (colorOffset[r] != MovingCurveLayout::kOneColor) colors += n;
+    segment += balls ? run.count : run.count - 1;
+  }
+  to.pointCount = static_cast<uint32_t>(at);
+  to.segmentCount = segment;
+  to.startBits.assign((at + 31) / 32, 0u);
+  for (const MovingCurveRun& run : to.runs) {
+    const bool balls = from.carriers[run.carrier].balls;
+    for (uint32_t i = 0; i < (balls ? run.count : 1u); ++i) {
+      const size_t p = size_t(run.at) + size_t(i) * 2;
+      to.startBits[p >> 5] |= 1u << (p & 31u);
+    }
+  }
+  CountStrands(&to);
+
+  out->points.resize(at * 4);
+  to.colors.resize(colors * 4);
+  for (int k = 0; k < 2; ++k) out->values[k].resize(full.values[k].empty() ? 0 : at);
+  std::vector<int64_t> newColors(runs.size());
+  for (size_t r = 0, k = 0; r < runs.size(); ++r) {
+    if (r && runs[r].carrier != runs[r - 1].carrier) ++k;
+    newColors[r] = to.records[k].colorOffset;
+  }
+  const auto eyeTo = [&](const float* p, const float* q) {  // the nearest point of a segment
+    float dd = 0.0f, ed = 0.0f, far = 0.0f;
+    for (int c = 0; c < 3; ++c) {
+      dd += (q[c] - p[c]) * (q[c] - p[c]);
+      ed += (view.eye[c] - p[c]) * (q[c] - p[c]);
+    }
+    const float u = dd > 0.0f ? std::min(std::max(ed / dd, 0.0f), 1.0f) : 0.0f;
+    for (int c = 0; c < 3; ++c) {
+      const float e = p[c] + u * (q[c] - p[c]) - view.eye[c];
+      far += e * e;
+    }
+    return std::sqrt(far);
+  };
+  DeformParallelFor(from.pointCount, kPosePointsPerThread, [&](size_t begin, size_t end) {
+    for (size_t r = runsFrom(begin), stop = runsFrom(end); r < stop; ++r) {
+      size_t o = to.runs[r].at;
+      const size_t n = size_t(runs[r].count) * (from.carriers[runs[r].carrier].balls ? 2 : 1);
+      for (size_t i = runs[r].at; i < runs[r].at + n; ++i) {
+        if (!keep[i]) continue;
+        std::copy_n(&full.points[i * 4], 4, &out->points[o * 4]);
+        for (int k = 0; k < 2; ++k)
+          if (!full.values[k].empty()) out->values[k][o] = full.values[k][i];
+        if (colorOffset[r] != MovingCurveLayout::kOneColor)
+          std::copy_n(&from.colors[size_t(int64_t(i) + colorOffset[r]) * 4], 4,
+                      &to.colors[size_t(int64_t(o) + newColors[r]) * 4]);
+        ++o;
+      }
+      if (!view.grid) continue;
+      // A point counts for all of its two segments.
+      const bool balls = from.carriers[runs[r].carrier].balls;
+      float before = std::numeric_limits<float>::max();
+      for (size_t i = to.runs[r].at; i < o; ++i) {
+        float* p = &out->points[i * 4];
+        const float after = i + 1 < o && !(balls && (i - to.runs[r].at) % 2) ? eyeTo(p, p + 4)
+                                                                             : std::numeric_limits<float>::max();
+        // The two points of a ball are the same, and stay so.
+        const float cell = room(balls ? eyeTo(p, p) : std::min(before, after)) / 64.0f;
+        before = after;
+        if (!(cell > 0.0f) || !std::isfinite(cell)) continue;
+        const int e = std::ilogb(cell);
+        for (int c = 0; c < 4; ++c) {
+          const float x = std::ldexp(std::nearbyint(std::ldexp(p[c], -e)), e);
+          if (std::isfinite(x) && (c < 3 || x > 0.0f)) p[c] = x;
+        }
+      }
+    }
+  });
+}
+
 bool BuildMovingCurves(const DrawScene& scene, uint32_t mask, MovingCurveLayout* layout,
                        DrawMeshCPU* mesh) {
   *layout = MovingCurveLayout{};
@@ -250,7 +451,6 @@ bool BuildMovingCurves(const DrawScene& scene, uint32_t mask, MovingCurveLayout*
     return false;
   }
   layout->startBits.assign((n + 31) / 32, 0u);
-  layout->ranks.assign((n + 511) / 512, 0u);
   // Room to move: a pose outside this box needs a new scene build.
   const float room = 0.25f * std::max({box[3] - box[0], box[4] - box[1], box[5] - box[2]});
   for (int a = 0; a < 3; ++a) {
@@ -319,11 +519,7 @@ bool BuildMovingCurves(const DrawScene& scene, uint32_t mask, MovingCurveLayout*
     }
   }
   layout->still = !SceneHasMovingCurves(scene);
-  uint32_t strandsSoFar = 0;
-  for (size_t w = 0; w < layout->startBits.size(); ++w) {
-    if (w % 16 == 0) layout->ranks[w / 16] = strandsSoFar;
-    for (uint32_t b = layout->startBits[w]; b; b &= b - 1) ++strandsSoFar;
-  }
+  CountStrands(layout);
   layout->segmentCount = static_cast<uint32_t>(nseg);
   mesh->movingSegments = layout->segmentCount;
   std::copy(layout->box, layout->box + 6, mesh->movingBox);

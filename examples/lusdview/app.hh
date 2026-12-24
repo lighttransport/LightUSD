@@ -194,6 +194,7 @@ class App
       cudaTracer_.setRibbonCurves(o.ribbonCurves);
       cudaTracer_.setMovingCurves(o.movingCurves);
       cudaTracer_.setCurveScalars(!o.curveColorBy.empty() || !o.curveClipBy.empty());
+      cudaTracer_.setCurveLod(o.curveLod);
       gui_.curveData().display = o.curveDisplay;
     }
   }

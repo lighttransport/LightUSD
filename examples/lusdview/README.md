@@ -235,10 +235,10 @@ python3 examples/lusdview/render-motion.py \
   Scenes without textures, material graphs, splats and volumes shade in a smaller
   build of the preview program (`LUSDVIEW_CUDA_LEAN=0`: off), which takes half the GPU
   time or less.
-  GPU memory, traced in hardware: about 80 bytes per segment when nothing moves and
+  GPU memory, traced in hardware: about 75 bytes per segment when nothing moves and
   130 when it does, 8 more per point if colours vary and 4 for each primvar of values,
   and 56 per pixel with one light, 36 more for each other light. 50M still segments
-  with values took 4.9 GB with everything else at the highest, while loading. The tree
+  with values took 4.6 GB with everything else at the highest, while loading. The tree
   of CUDA's own rays takes about 130 bytes per segment more to build.
   Limits: colours stay those of the load time; curves with `normals` (cartoon
   helices and strands) need a new scene build for each pose, as do poses far
@@ -256,6 +256,20 @@ python3 examples/lusdview/render-motion.py \
   `--moving-curves`, whether they move or not. NaN is grey, and hidden by a clip.
   The material's opacity and `displayOpacity` stay in effect.
   Limits: values are those of the load time; values per point need linear curves.
+- **Level of detail for curves (`--cuda --curve-lod PIXELS`)**: Points and round
+  BasisCurves that do not move are traced as with `--moving-curves`, but with only the
+  points along each curve that the view needs: surfaces stay within `PIXELS` of where
+  they were, and values and colours within 1/256 of their range (values of a clip
+  within 1/1024). Strands stay whole, so transparent tubes have no seams; balls all
+  stay. At 0.25 pixels a view of 1M streamline segments of 3 to 8 pixels kept 20% of
+  them, and its image changed less than by moving the camera a quarter of a pixel.
+  This saves GPU memory first of all: 50M segments took 1.8 instead of 4.6 GB at the
+  highest. Opaque curves trace about as fast as before, transparent ones 20 to 35%
+  faster. When the camera has moved by a quarter of its distance to the curves (among
+  them: by 2% of their extent) or zooms in, the points are chosen anew and the tree is
+  rebuilt: about 40 ms for 1M segments, 1 s for 50M, in which the view stands still.
+  Limits: all points stay in host memory; if any curve or point moves, all keep their
+  points.
 - **Transparent Points and curves (`--moving-curves`)** show the outside of each
   strand only: a ray sees a tube twice, however short its segments and wherever it is
   cut. The preview goes on through up to 63 such surfaces. Those behind the first

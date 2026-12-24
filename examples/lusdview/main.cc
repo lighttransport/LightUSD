@@ -453,6 +453,7 @@ int main(int argc, char** argv) {
   bool movingCurves = false;
   std::string curveColorBy, curveClipBy;
   lusdview::CurveDisplay curveDisplay;
+  float curveLod = 0.0f;
   bool curveFlagsOk = true;
   const auto parseRange = [&](const char* text, float range[2]) {  // MIN,MAX
     char* end = nullptr;
@@ -844,6 +845,9 @@ int main(int argc, char** argv) {
     } if (std::strcmp(argv[i], "--curve-trail") == 0 && (i + 1) < argc) {
       curveDisplay.trail = std::strtof(argv[++i], nullptr);
       curveFlagsOk = curveFlagsOk && curveDisplay.trail > 0.0f;
+    } if (std::strcmp(argv[i], "--curve-lod") == 0 && (i + 1) < argc) {
+      curveLod = std::strtof(argv[++i], nullptr);
+      curveFlagsOk = curveFlagsOk && curveLod >= 0.0f && curveLod <= 1000.0f;
     } if (std::strcmp(argv[i], "--curve-colormap") == 0 && (i + 1) < argc) {
       ++i;
       curveDisplay.colormap = -1;
@@ -1601,6 +1605,9 @@ int main(int argc, char** argv) {
           "  --curve-clip MIN,MAX  Show only the parts of the curves with values in the range.\n"
           "  --curve-trail LENGTH  Show only values from LENGTH before the time code up to it, "
           "for instance of a particle's time along its path.\n"
+          "  --curve-lod PIXELS  Trace Points and round BasisCurves that do not move with "
+          "fewer points along each curve, chosen for the camera, so that surfaces stay "
+          "within PIXELS (0.25 is hard to see) of where they were. Implies --moving-curves.\n"
           "  --subdivision-auto  Estimate per-prim subdivision levels from the "
           "auto-fit camera screen coverage and re-convert once. Explicit "
           "--subdivision-prim overrides win.\n"
@@ -2327,14 +2334,15 @@ int main(int argc, char** argv) {
     lo.subdIsolation = subdIsolation;
     lo.ribbonCurves = ribbonCurves;
     if (!curveFlagsOk) {
-      LOGE("bad value for --curve-range, --curve-clip, --curve-trail or --curve-colormap");
+      LOGE("bad value for --curve-range, --curve-clip, --curve-trail, --curve-lod or --curve-colormap");
       return 2;
     }
     const bool curveClips = curveDisplay.clip || curveDisplay.trail > 0.0f;
     if (curveClipBy.empty()) curveClipBy = curveColorBy;
     if (curveClips && curveClipBy.empty())
       LOGW("--curve-clip, --curve-trail: need --curve-clip-by or --curve-color-by; ignored");
-    movingCurves = movingCurves || !curveColorBy.empty() || !curveClipBy.empty();
+    movingCurves = movingCurves || !curveColorBy.empty() || !curveClipBy.empty() || curveLod > 0.0f;
+    lo.curveLod = curveLod;
     lo.curveColorBy = curveColorBy;
     lo.curveClipBy = curveClipBy;
     lo.curveDisplay = curveDisplay;

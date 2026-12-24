@@ -96,6 +96,29 @@ bool SceneHasMovingCurves(const DrawScene& scene);
 bool PackMovingPoints(const DrawScene& scene, const MovingCurveLayout& layout,
                       float* points, float bounds[6]);
 
+// --curve-lod: curves that do not move, whole, in host memory. The GPU gets
+// strands with fewer points, chosen for a view.
+struct CurveSource {
+  MovingCurveLayout layout;    // with its colors
+  std::vector<float> points;   // 4 per point: position, radius
+  std::vector<float> values[2];  // PackCurveScalars: colour, clip
+  float bounds[6]{};
+};
+// How far the surface of a strand may move: at distance d from the eye by
+// base + perDistance * max(d - margin, 0). As long as the eye stays within
+// `margin` of `eye`, that is at most base + perDistance * d there too.
+struct CurveView {
+  float eye[3]{};
+  float base{0.0f}, perDistance{0.0f}, margin{0.0f};
+  float valueStep[2]{};  // and the values between the points
+  // Round positions and radii to powers of two as far below that limit as makes
+  // no difference: the driver compresses such swept spheres better.
+  bool grid{true};
+};
+// The strands of `full` with the points left out that `view` does not need.
+// Balls all stay. Records keep their numbers.
+void SimplifyCurves(const CurveSource& full, const CurveView& view, CurveSource* out);
+
 // The layout and proxy mesh (DrawMeshCPU::movingSegments) of the current pose.
 bool BuildMovingCurves(const DrawScene& scene, uint32_t purposeVisibleMask,
                        MovingCurveLayout* layout, DrawMeshCPU* proxy);

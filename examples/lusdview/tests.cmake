@@ -188,6 +188,13 @@ if(LUSDVIEW_REGISTER_TESTS)
     )
   set_tests_properties(lusdview-cuda-curve-transparency PROPERTIES
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+  add_test(
+    NAME lusdview-cuda-curve-lod
+    COMMAND ${CMAKE_COMMAND} -E env "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-curve-lod.sh"
+    )
+  set_tests_properties(lusdview-cuda-curve-lod PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(
     NAME lusdview-cuda-watertight

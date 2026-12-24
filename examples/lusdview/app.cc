@@ -9535,6 +9535,8 @@ int App::run(const std::string& initialFile, int maxFrames,
           bool posed;
           if (cudaMovingCurves()) {
             posed = reposeCudaScene(sampleTime, &cerr);
+          } else if (!sceneIsCoreDeformable() && !SceneHasAnimatedWorlds(draw_)) {
+            posed = true;  // only the camera moves
           } else {
             poseDrawForCuda(sampleTime);
             posed = buildCudaScene();

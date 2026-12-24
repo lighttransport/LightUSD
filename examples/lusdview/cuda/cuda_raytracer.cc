@@ -766,6 +766,25 @@ bool CudaRayTracer::selectDevice(int index, std::string* err) {
   return false;
 }
 
+// The curves of --moving-curves on the device; what the scene knows of them stays.
+void CudaRayTracer::freeCurves() {
+  const auto F = [](uintptr_t& p) { if (p) cuMemFree(static_cast<CUdeviceptr>(p)); p = 0; };
+  for (int k = 0; k < 2; ++k) {
+    if (curveValuesOwned_[k]) F(dCurveValues_[k]);
+    dCurveValues_[k] = 0;
+    curveValuesOwned_[k] = false;
+  }
+  F(dCurveMap_);
+  F(dCurveRecords_);
+  if (curveColorsOwned_) F(dCurveColors_);
+  dCurveColors_ = 0;
+  curveColorsOwned_ = false;
+  curveMapLoaded_ = -1;
+  curveBytes_ = 0;
+  moving_.destroy();
+  swept_.destroy();
+}
+
 void CudaRayTracer::freeScene() {
   auto F = [](uintptr_t& p) { if (p) { cuMemFree(static_cast<CUdeviceptr>(p)); p = 0; } };
   F(dTris_); F(dNrms_); F(dCols_); F(dGeo_); F(dEmask_); F(dMat_); F(dBackMat_);
@@ -775,20 +794,11 @@ void CudaRayTracer::freeScene() {
   F(dTexels_); F(dTextures_); F(dUV_); F(dUV1_); F(dInfl_); F(dFace_); F(dDomW_); F(dDomJoint_);
   F(dBlasNodes_); F(dTlasNodes_); F(dInstances_); F(dOut_); F(dAccum_);
   F(dSubdWords_); F(dSubdBoxes_); F(dSubdMeshes_);
-  for (int k = 0; k < 2; ++k) {
-    if (curveValuesOwned_[k]) F(dCurveValues_[k]);
-    dCurveValues_[k] = 0;
-    curveValuesOwned_[k] = false;
-  }
-  F(dCurveMap_); F(dCurveRecords_);
-  if (curveColorsOwned_) F(dCurveColors_);
-  dCurveColors_ = 0;
-  curveColorsOwned_ = false;
+  freeCurves();
   layerRecords_.clear();
   layerMaterials_.clear();
-  curveMapLoaded_ = -1;
-  moving_.destroy();
-  swept_.destroy();
+  curveFull_ = CurveSource{};
+  curveViewSet_ = curvesSwept_ = false;
   subdMeshCount_ = 0;
   subdEpsCone_ = -1.0f;
   for (uintptr_t gas : dOptixGases_) {
@@ -1315,7 +1325,7 @@ bool CudaRayTracer::RestIsOpaque(const HostScene& hs, size_t curvesFirst, size_t
   return true;
 }
 
-void CudaRayTracer::createSweptLayers(const HostScene& hs, size_t colorBytes, size_t valueBytes) {
+void CudaRayTracer::createSweptLayers(const HostScene& hs) {
   layerRecords_.clear();
   layerMaterials_.clear();
   if (!swept_.active() || !sceneTransmits_ || hs.numVols != 0 || pointCount_ != 0) return;
@@ -1335,8 +1345,6 @@ void CudaRayTracer::createSweptLayers(const HostScene& hs, size_t colorBytes, si
     const size_t t = size_t(curveFirstTri_) + k;
     const int m = hs.mat[t];
     CudaSweptSpheres::LayerRecord r{};
-    r.segment = movingLayout_.records[k].firstSegment;
-    r.colors = movingLayout_.records[k].colorOffset;
     std::copy(&hs.cols[t * 12], &hs.cols[t * 12] + 4, r.color);
     ok = m >= 0 && m < hs.numMats && plain(size_t(m)) && (hs.backMat.empty() || hs.backMat[t] < 0 || hs.backMat[t] == m) &&
          setLayerMaterial(&r, &hs.matPbr[size_t(m) * 6], &hs.matBase[size_t(m) * 3],
@@ -1344,13 +1352,26 @@ void CudaRayTracer::createSweptLayers(const HostScene& hs, size_t colorBytes, si
     layerRecords_.push_back(r);
     layerMaterials_.push_back(m);
   }
-  if (!ok || !swept_.createLayers(layerRecords_, static_cast<uint64_t>(dCurveColors_), colorBytes,
-                                  static_cast<uint64_t>(dCurveValues_[0]), dCurveValues_[0] ? valueBytes : 0, &why)) {
-    LOGI("CUDA --moving-curves: rays through transparent curves stay on CUDA: %s", why.c_str());
-    layerRecords_.clear();
-    layerMaterials_.clear();
+  if (ok && uploadSweptLayers(&why)) {
+    LOGI("CUDA --moving-curves: rays through transparent curves on hardware swept spheres");
     return;
   }
+  LOGI("CUDA --moving-curves: rays through transparent curves stay on CUDA: %s", why.c_str());
+  layerRecords_.clear();
+  layerMaterials_.clear();
+}
+
+// layerRecords_ (their materials) and the colours and values for the curves on the device.
+bool CudaRayTracer::uploadSweptLayers(std::string* why) {
+  for (size_t k = 0; k < layerRecords_.size(); ++k) {
+    layerRecords_[k].segment = movingLayout_.records[k].firstSegment;
+    layerRecords_[k].colors = movingLayout_.records[k].colorOffset;
+  }
+  const size_t colorBytes = curveColorBytes_;
+  const size_t valueBytes = dCurveValues_[0] ? size_t(movingLayout_.pointCount) * sizeof(float) : 0;
+  if (!swept_.createLayers(layerRecords_, static_cast<uint64_t>(dCurveColors_), colorBytes,
+                           static_cast<uint64_t>(dCurveValues_[0]), valueBytes, why))
+    return false;
   // One copy of the colours and values for both.
   if (colorBytes) {
     if (curveColorsOwned_) cuMemFree(static_cast<CUdeviceptr>(dCurveColors_));
@@ -1364,7 +1385,150 @@ void CudaRayTracer::createSweptLayers(const HostScene& hs, size_t colorBytes, si
     dCurveValues_[0] = static_cast<uintptr_t>(swept_.layerValues());
     curveBytes_ -= valueBytes;
   }
-  LOGI("CUDA --moving-curves: rays through transparent curves on hardware swept spheres");
+  return true;
+}
+
+void CudaRayTracer::logCurveBytes() const {
+  const double bytes = double(moving_.deviceBytes() + swept_.deviceBytes() + curveBytes_);
+  LOGI("CUDA --moving-curves: %u segments, %.1f MiB (%.0f bytes per segment) before frame buffers%s",
+       movingLayout_.segmentCount, bytes / 1048576.0, bytes / movingLayout_.segmentCount,
+       swept_.active() ? "" : " and the tree");
+}
+
+// The curves of movingLayout_ on the device. points, or those of `scene`; values as
+// in CurveSource.
+bool CudaRayTracer::uploadCurves(const DrawScene* scene, const std::vector<float>& points,
+                                 const std::vector<float> values[2], std::string* err) {
+  if (!moving_.create(movingLayout_, compileArch_, stream_, err)) return false;
+  float box[6];
+  if (scene ? !PackMovingPoints(*scene, movingLayout_, moving_.staging(), box) : points.size() != size_t(movingLayout_.pointCount) * 4)
+    return false;
+  if (!scene) std::memcpy(moving_.staging(), points.data(), points.size() * sizeof(float));
+  if (!moving_.pose(err)) return false;
+  const auto up = [&](const void* from, size_t bytes, uintptr_t* to) {
+    CUdeviceptr p = 0;
+    CU_OK(cuMemAlloc(&p, std::max<size_t>(bytes, 1)), "cuMemAlloc(curves)");
+    *to = static_cast<uintptr_t>(p);
+    if (bytes) CU_OK(cuMemcpyHtoD(p, from, bytes), "cuMemcpyHtoD(curves)");
+    curveBytes_ += bytes;
+    return true;
+  };
+  curveColorBytes_ = movingLayout_.colors.size() * sizeof(uint16_t);
+  curveColorsOwned_ = true;
+  if (!up(movingLayout_.records.data(), movingLayout_.records.size() * sizeof(MovingCurveLayout::Record), &dCurveRecords_) ||
+      !up(movingLayout_.colors.data(), curveColorBytes_, &dCurveColors_))
+    return false;
+  std::vector<uint16_t>().swap(movingLayout_.colors);
+  for (int k = 0; k < 2; ++k) {
+    if (values[k].empty()) continue;
+    if (k == 1 && values[0].size() == values[1].size() &&
+        std::memcmp(values[0].data(), values[1].data(), values[1].size() * sizeof(float)) == 0) {
+      dCurveValues_[1] = dCurveValues_[0];
+      continue;
+    }
+    curveValuesOwned_[k] = true;
+    if (!up(values[k].data(), values[k].size() * sizeof(float), &dCurveValues_[k])) return false;
+  }
+  return true;
+}
+
+// curveFull_ for the view; all of it if hardly anything is left, as a tree needs two segments.
+CurveSource CudaRayTracer::simplifiedCurves(const CurveView& view) const {
+  CurveSource out;
+  SimplifyCurves(curveFull_, view, &out);
+  if (out.layout.segmentCount < 2) out = curveFull_;
+  return out;
+}
+
+// --curve-lod: the strands with the detail this view needs, unless they have it.
+bool CudaRayTracer::updateCurveLod(const float invViewProj[16], const float camPos[3], int w, int h, std::string* err) {
+  if (curveFull_.layout.empty()) return true;
+  const auto unproject = [&](float x, float y, float z, float out[3]) {
+    float v[4];
+    for (int r = 0; r < 4; ++r)
+      v[r] = invViewProj[r] * x + invViewProj[4 + r] * y + invViewProj[8 + r] * z + invViewProj[12 + r];
+    const float iw = std::fabs(v[3]) > 1e-30f ? 1.0f / v[3] : 1.0f;
+    for (int c = 0; c < 3; ++c) out[c] = v[c] * iw;
+  };
+  const auto distance = [](const float* a, const float* b) {
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+  };
+  // The size of a pixel at two depths: it grows with the distance, or not at all.
+  float size[2], depth[2], center[2][3], right[3], corner[3];
+  for (int k = 0; k < 2; ++k) {
+    const float z = k ? 0.9f : 0.5f;
+    unproject(0.0f, 0.0f, z, center[k]);
+    unproject(2.0f / float(std::max(w, 1)), 0.0f, z, right);
+    size[k] = distance(center[k], right);
+    unproject(0.0f, 2.0f / float(std::max(h, 1)), z, right);
+    size[k] = std::min(size[k], distance(center[k], right));
+    depth[k] = distance(center[k], camPos);
+  }
+  CurveView view;
+  std::copy(camPos, camPos + 3, view.eye);
+  if (std::fabs(size[1] - size[0]) <= 1.0e-3f * size[0]) {
+    view.base = curveLod_ * size[0];
+  } else if (depth[0] > 0.0f) {
+    // Away from the centre of the image the same distance is more pixels.
+    unproject(1.0f, 1.0f, 0.5f, corner);
+    const float cosine = depth[0] / std::max(distance(corner, camPos), depth[0]);
+    view.perDistance = curveLod_ * size[0] / depth[0] * cosine * cosine;
+  }
+  if (!(view.base + view.perDistance > 0.0f)) return true;
+  float outside = 0.0f, extent = 0.0f;
+  for (int a = 0; a < 3; ++a) {
+    const float d = std::max({curveFull_.bounds[a] - camPos[a], camPos[a] - curveFull_.bounds[3 + a], 0.0f});
+    outside += d * d;
+    extent = std::max(extent, curveFull_.bounds[3 + a] - curveFull_.bounds[a]);
+  }
+  view.margin = std::max(0.25f * std::sqrt(outside), 0.02f * extent);
+  const CurveDisplay& c = curveDisplay_;
+  for (int k = 0; k < 2; ++k) {
+    float range = curveRange_[k][1] - curveRange_[k][0];
+    if (k == 0 && c.haveRange) range = std::min(range, std::fabs(c.range[1] - c.range[0]));
+    if (k == 1 && c.clip) range = std::min(range, std::fabs(c.clipRange[1] - c.clipRange[0]));
+    if (k == 1 && c.trail > 0.0f) range = std::min(range, c.trail);
+    view.valueStep[k] = range / (k ? 1024.0f : 256.0f);
+    if (k == 1 && !c.clip && !(c.trail > 0.0f)) view.valueStep[k] = std::numeric_limits<float>::max();
+  }
+  const CurveView& have = curveView_;
+  // Fewer pixels while the view is dragged are no reason for a new tree.
+  const auto near = [](float want, float had) { return had <= 1.001f * want && want <= 4.001f * had; };
+  if (curveViewSet_ && distance(camPos, have.eye) <= have.margin && near(view.base, have.base) &&
+      near(view.perDistance, have.perDistance) && have.valueStep[0] <= 1.001f * view.valueStep[0] &&
+      have.valueStep[1] <= 1.001f * view.valueStep[1])
+    return true;
+
+  const auto started = std::chrono::steady_clock::now();
+  CurveSource curves = simplifiedCurves(view);
+  const auto simplified = std::chrono::steady_clock::now();
+  CU_OK(cuCtxSynchronize(), "cuCtxSynchronize");
+  curveViewSet_ = false;  // on an error the next frame tries again
+  freeCurves();
+  movingLayout_ = std::move(curves.layout);
+  if (!uploadCurves(nullptr, curves.points, curves.values, err)) {
+    if (err && err->empty()) *err = "CUDA: --curve-lod: cannot upload the curves";
+    return false;
+  }
+  if (curvesSwept_) {
+    createSweptSpheres(curveFirstTri_, curves.values[1]);
+    std::string why;
+    if (!layerRecords_.empty() && (!swept_.active() || !uploadSweptLayers(&why))) {
+      LOGI("CUDA --moving-curves: rays through transparent curves stay on CUDA: %s", why.c_str());
+      layerRecords_.clear();
+      layerMaterials_.clear();
+    }
+  }
+  moving_.releaseStaging();
+  curveView_ = view;
+  curveViewSet_ = true;
+  const auto ms = [](std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+  LOGI("CUDA --curve-lod: %u of %u segments (%.1f%%) for this view, %.1f ms to choose them and %.1f ms to build",
+       movingLayout_.segmentCount, curveFull_.layout.segmentCount,
+       100.0 * movingLayout_.segmentCount / curveFull_.layout.segmentCount, ms(simplified - started),
+       ms(std::chrono::steady_clock::now() - simplified));
+  logCurveBytes();
+  return true;
 }
 
 void CudaRayTracer::poseSweptSpheres() {
@@ -1548,7 +1712,7 @@ void CudaRayTracer::specializeWf2Traversal() {
   for (const std::string& f : ExtraCompileFlags())
     if (f.rfind("-DLU_TRAV_UNIFIED", 0) == 0) return;  // the flags decide
   // A moving curve's hit is the proxy's first triangle + its segment.
-  const bool fits = triCount_ + movingLayout_.segmentCount < (size_t{1} << 26) && instCount_ < (1 << 26);
+  const bool fits = triCount_ + std::max(movingLayout_.segmentCount, curveFull_.layout.segmentCount) < (size_t{1} << 26) && instCount_ < (1 << 26);
   // wfModules_: 2 shadow, 4 shadow-plain, 3 intersect-lean.
   const bool want[3] = {fits && force != 0, fits && force != 0,
                         fits && (force == 1 ||
@@ -2290,38 +2454,35 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
     if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
   }
   if (movingCurves_ && !movingLayout_.empty()) {
-    float box[6];
     movingPurposeMask_ = purposeVisibleMask;
-    if (!moving_.create(movingLayout_, compileArch_, stream_, err) ||
-        !PackMovingPoints(scene, movingLayout_, moving_.staging(), box) || !moving_.pose(err)) {
+    CurveSource curves;
+    for (int k = 0; k < 2; ++k) {
+      PackCurveScalars(scene, movingLayout_, k == 1, &curves.values[k], curveRange_[k]);
+      if (!curves.values[k].empty())
+        LOGI("CUDA --moving-curves: %s values from %g to %g", k ? "clip" : "colour", curveRange_[k][0],
+             curveRange_[k][1]);
+    }
+    bool packed = true;
+    if (curveLod_ > 0.0f && movingLayout_.still) {
+      curves.points.resize(size_t(movingLayout_.pointCount) * 4);
+      packed = PackMovingPoints(scene, movingLayout_, curves.points.data(), curves.bounds);
+      curves.layout = std::move(movingLayout_);
+      curveFull_ = std::move(curves);
+      // The camera is not known yet: something small, until the first frame.
+      CurveView coarse;
+      for (int a = 0; a < 3; ++a)
+        coarse.base = std::max(coarse.base, 1.0e-3f * (curveFull_.bounds[3 + a] - curveFull_.bounds[a]));
+      for (int k = 0; k < 2; ++k) coarse.valueStep[k] = 0.01f * (curveRange_[k][1] - curveRange_[k][0]);
+      curves = CurveSource{};
+      if (packed) curves = simplifiedCurves(coarse);
+      movingLayout_ = std::move(curves.layout);
+    } else if (curveLod_ > 0.0f) {
+      LOGW("--curve-lod: only for curves that do not move; ignored");
+    }
+    if (!packed || !uploadCurves(curves.points.empty() ? &scene : nullptr, curves.points, curves.values, err)) {
       if (err && err->empty()) *err = "CUDA: cannot pack the moving curves";
       freeScene();
       return false;
-    }
-    if (!up(movingLayout_.records.data(), movingLayout_.records.size() * sizeof(MovingCurveLayout::Record),
-            &dCurveRecords_) ||
-        !up(movingLayout_.colors.data(), movingLayout_.colors.size() * 2, &dCurveColors_))
-      return false;
-    curveColorsOwned_ = true;
-    const size_t colorBytes = movingLayout_.colors.size() * 2;
-    curveBytes_ = movingLayout_.records.size() * sizeof(MovingCurveLayout::Record) + movingLayout_.colors.size() * 2;
-    std::vector<uint16_t>().swap(movingLayout_.colors);
-    std::vector<float> clipValues, colorValues;
-    for (int k = 0; k < 2; ++k) {
-      std::vector<float> values;
-      PackCurveScalars(scene, movingLayout_, k == 1, &values, curveRange_[k]);
-      if (values.empty()) continue;
-      if (k == 1 && values.size() == colorValues.size() &&
-          std::memcmp(values.data(), colorValues.data(), values.size() * sizeof(float)) == 0) {
-        dCurveValues_[1] = dCurveValues_[0];
-      } else {
-        if (!up(values.data(), values.size() * sizeof(float), &dCurveValues_[k])) return false;
-        curveValuesOwned_[k] = true;
-        curveBytes_ += values.size() * sizeof(float);
-      }
-      LOGI("CUDA --moving-curves: %s values from %g to %g", k ? "clip" : "colour", curveRange_[k][0],
-           curveRange_[k][1]);
-      (k ? clipValues : colorValues) = std::move(values);
     }
     primaryCurves_[0] = primaryCurves_[1] = -1;
     for (size_t b = 0; b * 4 + 3 < hs.subdBoxes.size(); ++b)
@@ -2355,7 +2516,8 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
     }
     if (cut) freePrimaryPrograms();
     else {
-      createSweptSpheres(curveFirstTri_, clipValues);
+      createSweptSpheres(curveFirstTri_, curves.values[1]);
+      curvesSwept_ = swept_.active();
       primaryRest_ = instCount_ > 1 || hs.subdBoxes.size() > 4;
       shadowLights_ = 0;
       for (int i = 0; i < hs.numLights; ++i) {
@@ -2370,15 +2532,15 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
           sceneLean_ = sceneLean_ && hs.matGraph[m + size_t(route)] < 0.0f;
       loadPrimaryPrograms(primaryRest_, swept_.active(),
                           swept_.active() && shadowLights_ > 0 && shadowLights_ <= kMaxSweptShadowLights);
-      createSweptLayers(hs, colorBytes, colorValues.size() * sizeof(float));
+      createSweptLayers(hs);
     }
   }
   if (moving_.active()) {
     if (movingLayout_.still) moving_.releaseStaging();
-    const double curveBytes = double(moving_.deviceBytes() + swept_.deviceBytes() + curveBytes_);
-    LOGI("CUDA --moving-curves: %u segments, %.1f MiB (%.0f bytes per segment) before frame buffers%s",
-         movingLayout_.segmentCount, curveBytes / 1048576.0, curveBytes / movingLayout_.segmentCount,
-         swept_.active() ? "" : " and the tree");
+    if (!curveFull_.layout.empty())
+      LOGI("CUDA --curve-lod: %u segments until the camera is known", movingLayout_.segmentCount);
+    else
+      logCurveBytes();
   }
   if (g_cudaCurveScalars && !dCurveValues_[0] && !dCurveValues_[1])
     LOGW("no visible Points or round curves have the primvar of --curve-color-by or --curve-clip-by");
@@ -2999,7 +3161,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   // Every frame: programs can be recompiled (WF2 specialization, live
   // reload) after the scene upload, and the clip tolerance follows the view.
   if ((movingCurves_ || ((subdDirect_ || ribbonCurves_) && subdMeshCount_ > 0)) &&
-      (!applyCurveDisplay(sceneFrame, err) || !writeSubdGlobals(err) || !writeSubdEpsCone(invViewProj, camPos, w, err)))
+      (!updateCurveLod(invViewProj, camPos, w, h, err) || !applyCurveDisplay(sceneFrame, err) || !writeSubdGlobals(err) || !writeSubdEpsCone(invViewProj, camPos, w, err)))
     return false;
 #if defined(LUSDVIEW_HAVE_OPTIX)
   // Only when OptiX renders: a launch that faults invalidates the CUDA context,

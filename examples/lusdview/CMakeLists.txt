@@ -455,6 +455,21 @@ if(LIGHTUSD_BUILD_TESTS)
   target_include_directories(lusdview_bvh_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME lusdview_bvh COMMAND lusdview_bvh_test)
 
+  add_executable(lusdview_curve_lod_test tests/curve_lod_test.cc moving_curves.cc)
+  target_compile_features(lusdview_curve_lod_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_curve_lod_test)
+  target_include_directories(lusdview_curve_lod_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${COMMON_DIR}
+      ${COMMON_DIR}/render-material)
+  if(UNIX AND NOT APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(lusdview_curve_lod_test PRIVATE Threads::Threads)
+  endif()
+  add_test(NAME lusdview_curve_lod COMMAND lusdview_curve_lod_test)
+
   add_executable(lusdview_mtlx_graph_opt_test
       tests/mtlx_graph_opt_test.cc
       ${COMMON_DIR}/render-material/mtlx_graph_opt.cc)

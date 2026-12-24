@@ -9106,7 +9106,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         part(pointScalars.color, &dp.scalars.color);
         part(pointScalars.clip, &dp.scalars.clip);
         dp.scalars.still = !carrierMoves(rec);
-        if (!dp.scalars.still || !dp.scalars.color.empty() || !dp.scalars.clip.empty())
+        if (!dp.scalars.still || !dp.scalars.color.empty() || !dp.scalars.clip.empty() || opts.curveLod > 0.0f)
           dp.motion = CarrierMotion::Round;
         if (dp.motion == CarrierMotion::Round)
           dp.materialId = movingCarrierMaterial(dp.materialId, !dp.scalars.color.empty(), &dp.opacities);
@@ -9439,7 +9439,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       }
       dc.scalars.still = !carrierMoves(rec);
       if (!dc.scalars.still) dc.motion = flat ? CarrierMotion::Rebuild : CarrierMotion::Round;
-      else if (!dc.scalars.color.empty() || !dc.scalars.clip.empty()) dc.motion = CarrierMotion::Round;
+      else if (!dc.scalars.color.empty() || !dc.scalars.clip.empty() || (opts.curveLod > 0.0f && !flat))
+        dc.motion = CarrierMotion::Round;
       if (dc.motion == CarrierMotion::Round) {
         dc.materialId = movingCarrierMaterial(dc.materialId, !dc.scalars.color.empty(), &dc.opacities);
         if (!dc.scalars.color.empty() && dc.materialId == 0) dc.materialId = displayColorMaterial();

@@ -162,6 +162,7 @@ struct LoadOptions {
   // --curve-color-by, --curve-clip-by: primvars of Points and BasisCurves, which
   // then count as moving curves even when nothing moves. Empty: off.
   std::string curveColorBy, curveClipBy;
+  float curveLod{0.0f};  // --curve-lod, pixels: still curves are traced like moving ones too
   CurveDisplay curveDisplay;
   std::map<std::string, int> subdivisionPrimLevels;
   // Variant selection overrides: key = prim full path, value = map of

@@ -120,6 +120,9 @@ class CudaRayTracer {
   bool refit(const DrawScene& scene, std::string* err);
   // Compiles for curves with values; before the kernels are compiled.
   void setCurveScalars(bool on);
+  // --curve-lod: curves that do not move get fewer points, so that their surface
+  // stays within this many pixels of where it was. 0: off. Before the scene build.
+  void setCurveLod(float pixels) { curveLod_ = pixels; }
   // For the next trace; not while one runs on another thread.
   void setCurveDisplay(const CurveDisplay& display) { curveDisplay_ = display; }
   const CurveDisplay& curveDisplay() const { return curveDisplay_; }
@@ -184,7 +187,8 @@ class CudaRayTracer {
   void poseSweptSpheres();
   // Rays through transparent curves on the swept spheres too. Per carrier the constants
   // of its layers and its material; layerColors_ holds colour and opacity.
-  void createSweptLayers(const HostScene& hs, size_t colorBytes, size_t valueBytes);
+  void createSweptLayers(const HostScene& hs);
+  bool uploadSweptLayers(std::string* why);
   bool setLayerMaterial(CudaSweptSpheres::LayerRecord* r, const float* pbr, const float* base, const float* lightRt) const;
   std::vector<CudaSweptSpheres::LayerRecord> layerRecords_;
   std::vector<int> layerMaterials_;
@@ -355,7 +359,19 @@ class CudaRayTracer {
   int curveMapLoaded_{-1};
   int curveFirstTri_{0};
   bool applyCurveDisplay(float timeCode, std::string* err);
-  MovingCurveLayout movingLayout_;
+  MovingCurveLayout movingLayout_;  // of the curves on the device
+  float curveLod_{0.0f};
+  CurveSource curveFull_;  // with curveLod_: all points
+  CurveView curveView_;    // that movingLayout_ is for
+  bool curveViewSet_{false};
+  bool curvesSwept_{false};  // swept spheres traced them when the scene was built
+  size_t curveColorBytes_{0};
+  void freeCurves();
+  void logCurveBytes() const;
+  CurveSource simplifiedCurves(const CurveView& view) const;
+  bool uploadCurves(const DrawScene* scene, const std::vector<float>& points, const std::vector<float> values[2],
+                    std::string* err);
+  bool updateCurveLod(const float invViewProj[16], const float camPos[3], int w, int h, std::string* err);
   uint32_t movingPurposeMask_{0};
   uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
   int subdMeshCount_{0};
