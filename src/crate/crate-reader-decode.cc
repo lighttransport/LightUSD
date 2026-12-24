@@ -216,6 +216,32 @@ bool CrateReader::Impl::DecodePathTargets(ValueRep rep,
   return true;
 }
 
+// Nested dictionaries may share one decoded value, so a small file can describe
+// a tree of exponential size. Decoding shares the nodes; printing expands them.
+bool CrateReader::Impl::PrintDictionaryBounded(const Value& dictionary,
+                                               const PrintOptions& print,
+                                               std::string* text) {
+  const uint64_t limit = (uint64_t(1) << 18) + reader()->size();
+  uint64_t count = 0;
+  std::vector<DictView> pending{dictionary.as_dictionary()};
+  while (!pending.empty()) {
+    const DictView dict = pending.back();
+    pending.pop_back();
+    if (!dict) continue;
+    for (const auto& entry : dict->entries()) {
+      const ValueView value = entry.second;
+      count += 1 + (value.is_array() ? value.array_size() : 0);
+      if (count > limit) {
+        AddError("Dictionary expands to too many entries");
+        return false;
+      }
+      if (value.is_dictionary()) pending.push_back(value.as_dictionary());
+    }
+  }
+  *text = PrintValue(dictionary, print);
+  return CheckByteAllocation(text->size(), "Dictionary text");
+}
+
 bool CrateReader::Impl::DecodeReferenceListOp(ValueRep rep, bool is_payload,
                                               std::vector<std::string>& out, int depth) {
   out.clear();
@@ -269,7 +295,7 @@ bool CrateReader::Impl::DecodeReferenceListOp(ValueRep rep, bool is_payload,
         print.float_precision = 9;
         print.double_precision = 17;
         print.sort_dictionary_keys = true;
-        custom_data = PrintValue(dictionary, print);
+        if (!PrintDictionaryBounded(dictionary, print, &custom_data)) return false;
       }
     }
     if (!keep) return true;

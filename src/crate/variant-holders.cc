@@ -99,13 +99,18 @@ void MergeContentRootInto(const PrimSpec& src, PrimSpec* dst) {
   // Prim metadata the option's "__self__" root may carry.
   const PrimMetadata& sm = src.meta();
   if (!sm.kind().empty()) dst->meta().kind() = sm.kind();
-  if (!sm.apiSchemas().empty()) dst->meta().apiSchemas() = sm.apiSchemas();
   if (sm.customData().is_dictionary()) {
     dst->meta().customData() = sm.customData();
   }
   // Preserve the less common authored metadata and property opinions too.
   // The option's own metadata is already on dst and remains stronger.
   Compositor::CopyLocalOpinions(*dst, src);
+  // As authored: the merge above resolves the edits to a plain list.
+  if (sm.apiSchemasAuthored() || !sm.apiSchemas().empty()) {
+    dst->meta().apiSchemas() = sm.apiSchemas();
+    dst->meta().apiSchemasQualifier() = sm.apiSchemasQualifier();
+    dst->meta().apiSchemaEdits() = sm.apiSchemaEdits();
+  }
   if (const ArcListOps* edits = sm.arc_edits()) dst->meta().ensure_arc_edits() = *edits;
   for (const PropSlot& slot : src.properties().slots()) {
     if (const ArcListOp* edit = src.connection_edit(slot.name_id))
@@ -153,6 +158,7 @@ uint32_t AppendVariantHolder(Layer* out, const std::string& owner_path,
   holder.meta().payloads = vd.payloads;
   holder.meta().inherits = vd.inherits;
   holder.meta().specializes = vd.specializes;
+  if (vd.arc_edits) holder.meta().ensure_arc_edits() = *vd.arc_edits;
   if (!vd.variantSelections.empty()) {
     holder.meta().variantSelections() = vd.variantSelections;
   }

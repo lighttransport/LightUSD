@@ -88,6 +88,12 @@ int main() {
     ExpectInertia(b, 8 * 0.04 / 6, 8 * 0.04 / 6, 8 * 0.04 / 6, "cube inertia");
     Check(std::fabs(b.com[0]) < 1e-12 && b.write_mass && b.write_inertia, "cube com and writes");
   }
+  {  // a negative face count is skipped, the rest of the mesh still counts
+    std::string mesh = kBoxMesh;
+    mesh.replace(mesh.find("[4, 4"), 1, "[-3, ");
+    auto r = Run(Body("b", "", mesh));
+    Check(r.bodies.size() == 1 && Near(r.bodies[0].mass, 8.0), "negative face count", r.bodies.empty() ? "" : Num(r.bodies[0].mass));
+  }
   {  // sphere
     const double m = 1000 * 4.0 / 3 * pi * 0.001;
     auto r = Run(Body("b", "", Shape("Sphere", "s", "    double radius = 0.1\n")));

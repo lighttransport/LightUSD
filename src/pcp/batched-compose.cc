@@ -1117,7 +1117,7 @@ bool FlattenToUSDCFileBatched(const std::string &filename,
                                  batch.full_children);
       },
       warn, err);
-  res = writer.FinishBatched();
+  res = writer.FinishBatched(/*complete=*/ran);
   return ran && res.success;
 }
 

@@ -91,6 +91,8 @@ int main() {
   opt.angles_in_degrees = true;
   Check(BuildEpisodeLayer(stage, "time,elbow\n0,10\n1,20\n", opt, &r, &err) && r.layer.find("10") != std::string::npos, "degrees option");
   Check(!BuildEpisodeLayer(stage, "time,nope\n0,1\n", opt, &r, &err), "unknown column rejected");
+  Check(!BuildEpisodeLayer(stage, "time,base.tx,base.tx,base.tx\n0,1,2,3\n", opt, &r, &err) && err.find("repeats") != std::string::npos, "repeated column rejected", err);
+  Check(!BuildEpisodeLayer(stage, "time,elbow,/World/elbow\n0,1,2\n", opt, &r, &err), "same joint under two names rejected");
   Check(!BuildEpisodeLayer(stage, "time,elbow\n1,1\n1,2\n", opt, &r, &err), "non-increasing time rejected");
   Check(!BuildEpisodeLayer(stage, "time,elbow\n0,abc\n", opt, &r, &err), "non-numeric rejected");
   Check(!BuildEpisodeLayer(stage, "time,base.tx\n0,1\n", opt, &r, &err), "partial position rejected");

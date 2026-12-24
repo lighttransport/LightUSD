@@ -165,7 +165,7 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
           const std::string asset = encoded_path["assetPath"].get_string();
           const std::string encoded_prim = encoded_path["primPath"].get_string();
           const std::string path = encoded_prim == "#INVALID#" ? "" : encoded_prim;
-          if ((asset.empty() && path.empty()) || asset.find('@') != std::string::npos ||
+          if ((asset.empty() && path.empty()) ||
               (!path.empty() && !tn::Path(path).is_valid())) {
             if (error) *error = std::string("Invalid Layer JSON ") + field + " target";
             return false;
@@ -181,8 +181,8 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
               if (error) *error = std::string("Invalid Layer JSON ") + field + " offset";
               return false;
             }
-            arc += "?layerOffset=" + std::to_string(encoded_offset.get_double()) +
-                   ":" + std::to_string(encoded_scale.get_double());
+            arc += "?layerOffset=" + tn::dtos(encoded_offset.get_double()) +
+                   ":" + tn::dtos(encoded_scale.get_double());
           }
           if (encoded_path.contains("customData")) {
             tn::Value custom_data;

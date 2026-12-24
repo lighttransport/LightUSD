@@ -106,6 +106,11 @@ bool BuildEpisodeLayer(const Stage& stage, const std::string& csv, const Episode
       ch.axis = axis_of[ch.path];
       ch.degrees = ch.axis == "angular" && !opt.angles_in_degrees;
     }
+    for (const Channel& other : chans)
+      if (other.kind == ch.kind && other.comp == ch.comp && other.path == ch.path) {
+        *err = "column \"" + header[c] + "\" repeats column \"" + header[other.column] + "\"";
+        return false;
+      }
     chans.push_back(ch);
   }
 

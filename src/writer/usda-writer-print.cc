@@ -800,6 +800,199 @@ void WriteRelationship(StreamWriter& os, const std::string& name,
 
 // Forward declaration
 
+namespace {
+
+bool HasDictionaryEntries(const Value& v) {
+  return v.is_dictionary() && v.as_dictionary() && !v.as_dictionary()->empty();
+}
+
+// apiSchemas, relocates, dictionaries and clipSets of a prim or variant option.
+bool HasStructuredPrimMetadata(const PrimMetadata& meta) {
+  return meta.apiSchemasAuthored() || !meta.apiSchemas().empty() ||
+         meta.relocatesAuthored() || !meta.relocates().empty() ||
+         meta.customDataAuthored() || HasDictionaryEntries(meta.customData()) ||
+         meta.assetInfoAuthored() || HasDictionaryEntries(meta.assetInfo()) ||
+         meta.sdrMetadataAuthored() ||
+         HasDictionaryEntries(meta.sdrMetadata()) || meta.clipsAuthored() ||
+         HasDictionaryEntries(meta.clips()) || meta.clipSetEdits().authored;
+}
+
+void WriteStructuredPrimMetadata(StreamWriter& os, const PrimMetadata& meta,
+                                 int md, const USDAWriteOptions& opts) {
+  auto kv = [&](const std::string& s) {
+    if (s.empty()) return;  // e.g. DictMetaLine of an empty dict
+    WriteIndent(os, md, opts.indent);
+    os << s << "\n";
+  };
+  const bool has_customData =
+      meta.customDataAuthored() || HasDictionaryEntries(meta.customData());
+  const bool has_assetInfo =
+      meta.assetInfoAuthored() || HasDictionaryEntries(meta.assetInfo());
+  const bool has_sdr =
+      meta.sdrMetadataAuthored() || HasDictionaryEntries(meta.sdrMetadata());
+  const bool has_clips =
+      meta.clipsAuthored() || HasDictionaryEntries(meta.clips());
+  const bool has_clip_set_edits = meta.clipSetEdits().authored;
+  if (meta.apiSchemasAuthored() || !meta.apiSchemas().empty()) {
+    const StringListOps& edits = meta.apiSchemaEdits();
+    auto write_api_op = [&](const char* qualifier,
+                            const std::vector<std::string>& schemas) {
+      if (schemas.empty()) return;
+      std::string s = qualifier;
+      s += "apiSchemas = [";
+      for (size_t i = 0; i < schemas.size(); ++i) {
+        if (i) s += ", ";
+        s += EscapeUSDAString(schemas[i]);
+      }
+      s += "]";
+      kv(s);
+    };
+    if (edits.authored) {
+      if (opts.composed_stage_output && !edits.is_explicit) {
+        // Composed-stage output: the residual list-op has nothing weaker
+        // left to edit, so publish its composed result as an EXPLICIT list
+        // (pxr UsdStage::Flatten parity).
+        const std::vector<std::string> composed =
+            ApplyStringListOp(edits, {});
+        if (composed.empty()) kv("apiSchemas = None");
+        else write_api_op("", composed);
+      } else if (edits.is_explicit) {
+        if (edits.explicit_items.empty()) kv("apiSchemas = None");
+        else write_api_op("", edits.explicit_items);
+      } else {
+        write_api_op("delete ", edits.deleted);
+        write_api_op("add ", edits.added);
+        write_api_op("prepend ", edits.prepended);
+        write_api_op("append ", edits.appended);
+        write_api_op("reorder ", edits.ordered);
+      }
+    } else {
+      std::string qualifier;
+      if (!opts.composed_stage_output && !meta.apiSchemasQualifier().empty()) {
+        qualifier = meta.apiSchemasQualifier() + " ";
+      }
+      write_api_op(qualifier.c_str(), meta.apiSchemas());
+      if (meta.apiSchemas().empty()) kv("apiSchemas = None");
+    }
+  }
+  if (meta.relocatesAuthored() && meta.relocates().empty()) {
+    kv("relocates = {}");
+  } else if (!meta.relocates().empty()) {
+    WriteIndent(os, md, opts.indent);
+    os << "relocates = {\n";
+    for (const auto& r : meta.relocates()) {
+      WriteIndent(os, md + 1, opts.indent);
+      os << "<" << r.first << ">: <" << r.second << ">,\n";
+    }
+    WriteIndent(os, md, opts.indent);
+    os << "}\n";
+  }
+  if (has_customData) kv(DictMetaLine("customData", meta.customData(), md, opts));
+  if (has_assetInfo) kv(DictMetaLine("assetInfo", meta.assetInfo(), md, opts));
+  if (has_sdr) kv(DictMetaLine("sdrMetadata", meta.sdrMetadata(), md, opts));
+  if (has_clips) kv(DictMetaLine("clips", meta.clips(), md, opts));
+  if (has_clip_set_edits) {
+    const StringListOps& edits = meta.clipSetEdits();
+    auto write_clip_set_op = [&](const char* qualifier,
+                                 const std::vector<std::string>& names) {
+      if (names.empty()) return;
+      std::string s = qualifier;
+      s += "clipSets = [";
+      for (size_t i = 0; i < names.size(); ++i) {
+        if (i) s += ", ";
+        s += EscapeUSDAString(names[i]);
+      }
+      s += "]";
+      kv(s);
+    };
+    if (edits.is_explicit) {
+      if (edits.explicit_items.empty()) kv("clipSets = None");
+      else write_clip_set_op("", edits.explicit_items);
+    } else {
+      write_clip_set_op("delete ", edits.deleted);
+      write_clip_set_op("add ", edits.added);
+      write_clip_set_op("prepend ", edits.prepended);
+      write_clip_set_op("append ", edits.appended);
+      write_clip_set_op("reorder ", edits.ordered);
+    }
+  }
+}
+
+// One composition-arc field, restating its authored list-op qualifiers.
+void WriteArcField(StreamWriter& os, const char* field,
+                   const std::vector<std::string>& inl, const ArcListOp* e,
+                   int md, const USDAWriteOptions& opts) {
+  auto emit = [&](const char* qual, const std::vector<std::string>& items) {
+    if (items.empty()) return;
+    WriteIndent(os, md, opts.indent);
+    // pxr prints a single arc target without list brackets.
+    if (items.size() == 1) {
+      os << qual << field << " = " << FormatArcRef(items[0]) << "\n";
+      return;
+    }
+    os << qual << field << " = [\n";
+    for (const auto& a : items) {
+      WriteIndent(os, md + 1, opts.indent);
+      os << FormatArcRef(a) << ",\n";
+    }
+    WriteIndent(os, md, opts.indent);
+    os << "]\n";
+  };
+  if (!e || !e->authored || e->is_explicit) {
+    if (e && e->authored && e->is_explicit && inl.empty()) {
+      // Authored explicit-clear (`references = None`).
+      WriteIndent(os, md, opts.indent);
+      os << field << " = None\n";
+    } else {
+      emit("", inl);  // bare/explicit list
+    }
+  } else {
+    emit("add ", e->added);
+    emit("prepend ", e->prepended);
+    emit("append ", e->appended);
+    emit("delete ", e->deleted);
+    emit("reorder ", e->ordered);
+  }
+}
+
+// The metadata a variant option keeps on its content root or holder prim, i.e.
+// everything WriteVariantSets does not print from the option's own fields.
+bool HasOptionExtraMetadata(const PrimMetadata& meta,
+                            const USDAWriteOptions& opts) {
+  return meta.instanceable || meta.instanceable_authored ||
+         !meta.permission().empty() || meta.displayNameAuthored() ||
+         !meta.displayName().empty() || meta.displayGroupOrderAuthored() ||
+         !meta.displayGroupOrder().empty() ||
+         (opts.include_comments &&
+          (meta.comment_authored() || !meta.comment().empty())) ||
+         HasStructuredPrimMetadata(meta);
+}
+
+void WriteOptionExtraMetadata(StreamWriter& os, const PrimMetadata& meta,
+                              int md, const USDAWriteOptions& opts) {
+  auto kv = [&](const std::string& s) {
+    WriteIndent(os, md, opts.indent);
+    os << s << "\n";
+  };
+  if (meta.instanceable) kv("instanceable = true");
+  else if (meta.instanceable_authored) kv("instanceable = false");
+  if (!meta.permission().empty()) kv("permission = " + meta.permission());
+  if (meta.displayNameAuthored() || !meta.displayName().empty())
+    kv("displayName = " + EscapeUSDAString(meta.displayName()));
+  if (meta.displayGroupOrderAuthored() || !meta.displayGroupOrder().empty()) {
+    WriteIndent(os, md, opts.indent);
+    os << "displayGroupOrder = ";
+    WriteNameVectorUSDA(os, meta.displayGroupOrder());
+    os << "\n";
+  }
+  if (opts.include_comments &&
+      (meta.comment_authored() || !meta.comment().empty()))
+    kv(EscapeUSDAString(meta.comment()));
+  WriteStructuredPrimMetadata(os, meta, md, opts);
+}
+
+}  // namespace
+
 // Emit `variantSet "name" = { "opt" (meta) { body } ... }` blocks at `depth`.
 // Bodies merge two representations: inline PrimVariantData (USDA parse /
 // authoring: properties, relationships, arcs, nested sets, content sub-layer)
@@ -963,7 +1156,22 @@ void WriteVariantSets(StreamWriter& os,
       const std::vector<DecodedExtensionField>& o_fields =
           !var.unknownFields.empty() || !hmeta ? var.unknownFields
                                                : hmeta->unknownFields();
-      const bool has_opt_meta = !o_fields.empty() ||
+      const PrimSpec* content_root =
+          var.content ? var.content->prim_at_path("/__self__") : nullptr;
+      // Crate layers keep the option's typed metadata on the holder, USDA ones
+      // on the content root.
+      const PrimMetadata* extra =
+          hmeta ? hmeta : (content_root ? &content_root->meta() : nullptr);
+      const bool has_extra = extra && HasOptionExtraMetadata(*extra, opts);
+      const ArcListOps* o_edits =
+          var.arc_edits ? var.arc_edits.get()
+                        : (extra ? extra->arc_edits() : nullptr);
+      const bool has_opt_arcs =
+          o_edits && (o_edits->references.has_authored_opinion() ||
+                      o_edits->payloads.has_authored_opinion() ||
+                      o_edits->inherits.has_authored_opinion() ||
+                      o_edits->specializes.has_authored_opinion());
+      const bool has_opt_meta = !o_fields.empty() || has_extra || has_opt_arcs ||
                                 o_active_true || !o_kind.empty() ||
                                 o_has_vs_edits ||
                                 !o_refs.empty() || !o_pls.empty() ||
@@ -975,16 +1183,24 @@ void WriteVariantSets(StreamWriter& os,
       if (has_opt_meta) {
         os << " (\n";
         auto arc_line = [&](const char* keyword,
-                            const std::vector<std::string>& arcs) {
-          for (const std::string& a : arcs) {
-            WriteIndent(os, depth + 2, opts.indent);
-            os << "prepend " << keyword << " = " << FormatArcRef(a) << "\n";
+                            const std::vector<std::string>& arcs,
+                            const ArcListOp* edit) {
+          ArcListOp prepend;
+          if (!edit || !edit->authored) {
+            if (arcs.empty()) return;
+            prepend.authored = true;
+            prepend.is_explicit = false;
+            prepend.prepended = arcs;
+            edit = &prepend;
           }
+          WriteArcField(os, keyword, arcs, edit, depth + 2, opts);
         };
-        arc_line("references", o_refs);
-        arc_line("payload", o_pls);
-        arc_line("inherits", o_inh);
-        arc_line("specializes", o_spz);
+        arc_line("references", o_refs, o_edits ? &o_edits->references : nullptr);
+        arc_line("payload", o_pls, o_edits ? &o_edits->payloads : nullptr);
+        arc_line("inherits", o_inh, o_edits ? &o_edits->inherits : nullptr);
+        arc_line("specializes", o_spz,
+                 o_edits ? &o_edits->specializes : nullptr);
+        if (has_extra) WriteOptionExtraMetadata(os, *extra, depth + 2, opts);
         if (o_inactive) {
           WriteIndent(os, depth + 2, opts.indent);
           os << "active = false\n";
@@ -1070,8 +1286,21 @@ void WriteVariantSets(StreamWriter& os,
           if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
       }
       if (opts.sort_properties) std::sort(names.begin(), names.end(), DictionaryLess);
-      const PrimSpec* self = var.content
-          ? var.content->prim_at_path("/__self__") : nullptr;
+      const PrimSpec* self = content_root;
+      const PrimMetadata* order_meta =
+          hmeta ? hmeta : (self ? &self->meta() : nullptr);
+      if (order_meta) {
+        auto write_order = [&](const char* field,
+                               const std::vector<std::string>& order) {
+          if (order.empty()) return;
+          WriteIndent(os, depth + 2, opts.indent);
+          os << "reorder " << field << " = ";
+          WriteNameVectorUSDA(os, order);
+          os << "\n";
+        };
+        write_order("properties", order_meta->propertyOrder());
+        write_order("nameChildren", order_meta->primOrder());
+      }
       for (const auto& name : names) {
         const auto property = std::find_if(var.properties.begin(), var.properties.end(),
             [&](const VariantProperty& value) { return value.name == name; });
@@ -1090,7 +1319,7 @@ void WriteVariantSets(StreamWriter& os,
           os << "\n";
           if (self) {
             const PropSlot* extra = self->property(name);
-            if (extra && extra->is_time_sampled())
+            if (extra && !extra->is_relationship())
               WriteProperty(os, *extra, *self, depth + 2, opts, segsink);
           }
         } else if (var.relationships.count(name)) {
@@ -1269,17 +1498,6 @@ void WritePrimSpecOpen(StreamWriter& os, const PrimSpec& spec,
   const bool has_comment =
       (meta.comment_authored() || !meta.comment().empty()) &&
       opts.include_comments;
-  auto has_dict = [](const Value& v) {
-    return v.is_dictionary() && v.as_dictionary() && !v.as_dictionary()->empty();
-  };
-  const bool has_customData =
-      meta.customDataAuthored() || has_dict(meta.customData());
-  const bool has_assetInfo =
-      meta.assetInfoAuthored() || has_dict(meta.assetInfo());
-  const bool has_sdr =
-      meta.sdrMetadataAuthored() || has_dict(meta.sdrMetadata());
-  const bool has_clips = meta.clipsAuthored() || has_dict(meta.clips());
-  const bool has_clip_set_edits = meta.clipSetEdits().authored;
   // An authored arc EDIT with empty inline lists still needs the metadata
   // block: explicit-clear (`references = None`) has no items but is a real
   // opinion.
@@ -1300,14 +1518,10 @@ void WritePrimSpecOpen(StreamWriter& os, const PrimSpec& spec,
                   meta.kindAuthored() || meta.displayNameAuthored() ||
                   meta.displayGroupOrderAuthored() ||
                   !meta.kind().empty() || !meta.displayName().empty() ||
-                  has_doc || has_comment || meta.apiSchemasAuthored() ||
-                  !meta.apiSchemas().empty() ||
-                  has_customData || has_assetInfo || has_sdr || has_clips ||
-                  has_clip_set_edits ||
+                  has_doc || has_comment || HasStructuredPrimMetadata(meta) ||
                   !meta.references.empty() || !meta.payloads.empty() ||
                   !meta.inherits.empty() || !meta.specializes.empty() ||
-                  has_arc_edits || meta.relocatesAuthored() ||
-                  !meta.relocates().empty() ||
+                  has_arc_edits ||
                   meta.variantSelectionsAuthored() ||
                   !meta.variantSelections().empty() ||
                   !meta.variantSelection.empty() ||
@@ -1346,89 +1560,7 @@ void WritePrimSpecOpen(StreamWriter& os, const PrimSpec& spec,
     if (has_doc) kv("doc = " + EscapeUSDAString(meta.doc()));
     // Bare string literal = comment (pxr 26.x rejects `comment = "..."`).
     if (has_comment) kv(EscapeUSDAString(meta.comment()));
-    if (meta.apiSchemasAuthored() || !meta.apiSchemas().empty()) {
-      const StringListOps& edits = meta.apiSchemaEdits();
-      auto write_api_op = [&](const char* qualifier,
-                              const std::vector<std::string>& schemas) {
-        if (schemas.empty()) return;
-        std::string s = qualifier;
-        s += "apiSchemas = [";
-        for (size_t i = 0; i < schemas.size(); ++i) {
-          if (i) s += ", ";
-          s += EscapeUSDAString(schemas[i]);
-        }
-        s += "]";
-        kv(s);
-      };
-      if (edits.authored) {
-        if (opts.composed_stage_output && !edits.is_explicit) {
-          // Composed-stage output: the residual list-op has nothing weaker
-          // left to edit, so publish its composed result as an EXPLICIT list
-          // (pxr UsdStage::Flatten parity).
-          const std::vector<std::string> composed =
-              ApplyStringListOp(edits, {});
-          if (composed.empty()) kv("apiSchemas = None");
-          else write_api_op("", composed);
-        } else if (edits.is_explicit) {
-          if (edits.explicit_items.empty()) kv("apiSchemas = None");
-          else write_api_op("", edits.explicit_items);
-        } else {
-          write_api_op("delete ", edits.deleted);
-          write_api_op("add ", edits.added);
-          write_api_op("prepend ", edits.prepended);
-          write_api_op("append ", edits.appended);
-          write_api_op("reorder ", edits.ordered);
-        }
-      } else {
-        std::string qualifier;
-        if (!opts.composed_stage_output && !meta.apiSchemasQualifier().empty()) {
-          qualifier = meta.apiSchemasQualifier() + " ";
-        }
-        write_api_op(qualifier.c_str(), meta.apiSchemas());
-        if (meta.apiSchemas().empty()) kv("apiSchemas = None");
-      }
-    }
-    if (meta.relocatesAuthored() && meta.relocates().empty()) {
-      kv("relocates = {}");
-    } else if (!meta.relocates().empty()) {
-      WriteIndent(os, md, opts.indent);
-      os << "relocates = {\n";
-      for (const auto& r : meta.relocates()) {
-        WriteIndent(os, md + 1, opts.indent);
-        os << "<" << r.first << ">: <" << r.second << ">,\n";
-      }
-      WriteIndent(os, md, opts.indent);
-      os << "}\n";
-    }
-    if (has_customData) kv(DictMetaLine("customData", meta.customData(), md, opts));
-    if (has_assetInfo) kv(DictMetaLine("assetInfo", meta.assetInfo(), md, opts));
-    if (has_sdr) kv(DictMetaLine("sdrMetadata", meta.sdrMetadata(), md, opts));
-    if (has_clips) kv(DictMetaLine("clips", meta.clips(), md, opts));
-    if (has_clip_set_edits) {
-      const StringListOps& edits = meta.clipSetEdits();
-      auto write_clip_set_op = [&](const char* qualifier,
-                                   const std::vector<std::string>& names) {
-        if (names.empty()) return;
-        std::string s = qualifier;
-        s += "clipSets = [";
-        for (size_t i = 0; i < names.size(); ++i) {
-          if (i) s += ", ";
-          s += EscapeUSDAString(names[i]);
-        }
-        s += "]";
-        kv(s);
-      };
-      if (edits.is_explicit) {
-        if (edits.explicit_items.empty()) kv("clipSets = None");
-        else write_clip_set_op("", edits.explicit_items);
-      } else {
-        write_clip_set_op("delete ", edits.deleted);
-        write_clip_set_op("add ", edits.added);
-        write_clip_set_op("prepend ", edits.prepended);
-        write_clip_set_op("append ", edits.appended);
-        write_clip_set_op("reorder ", edits.ordered);
-      }
-    }
+    WriteStructuredPrimMetadata(os, meta, md, opts);
     // Unknown (unmodeled) metadata preserved by the parser: re-emit the raw
     // authored value text verbatim (it re-parses back into unknownMeta).
     for (const auto& um : meta.unknownMeta()) {
@@ -1443,46 +1575,14 @@ void WritePrimSpecOpen(StreamWriter& os, const PrimSpec& spec,
     // prepend/append/delete sublists. With no recorded edit the inline list is
     // an implicit explicit (bare) list.
     const ArcListOps* edits = meta.arc_edits();
-    auto write_arc = [&](const char* field, const std::vector<std::string>& inl,
-                         const ArcListOp* e) {
-      auto emit = [&](const char* qual, const std::vector<std::string>& items) {
-        if (items.empty()) return;
-        WriteIndent(os, md, opts.indent);
-        // pxr prints a single arc target without list brackets.
-        if (items.size() == 1) {
-          os << qual << field << " = " << FormatArcRef(items[0]) << "\n";
-          return;
-        }
-        os << qual << field << " = [\n";
-        for (const auto& a : items) {
-          WriteIndent(os, md + 1, opts.indent);
-          os << FormatArcRef(a) << ",\n";
-        }
-        WriteIndent(os, md, opts.indent);
-        os << "]\n";
-      };
-      if (!e || !e->authored || e->is_explicit) {
-        if (e && e->authored && e->is_explicit && inl.empty()) {
-          // Authored explicit-clear (`references = None`).
-          WriteIndent(os, md, opts.indent);
-          os << field << " = None\n";
-        } else {
-          emit("", inl);  // bare/explicit list
-        }
-      } else {
-        emit("add ", e->added);
-        emit("prepend ", e->prepended);
-        emit("append ", e->appended);
-        emit("delete ", e->deleted);
-        emit("reorder ", e->ordered);
-      }
-    };
-    write_arc("references", meta.references,
-              edits ? &edits->references : nullptr);
-    write_arc("payload", meta.payloads, edits ? &edits->payloads : nullptr);
-    write_arc("inherits", meta.inherits, edits ? &edits->inherits : nullptr);
-    write_arc("specializes", meta.specializes,
-              edits ? &edits->specializes : nullptr);
+    WriteArcField(os, "references", meta.references,
+                  edits ? &edits->references : nullptr, md, opts);
+    WriteArcField(os, "payload", meta.payloads,
+                  edits ? &edits->payloads : nullptr, md, opts);
+    WriteArcField(os, "inherits", meta.inherits,
+                  edits ? &edits->inherits : nullptr, md, opts);
+    WriteArcField(os, "specializes", meta.specializes,
+                  edits ? &edits->specializes : nullptr, md, opts);
 
     // Variant selections: `variants = { string <set> = "<sel>" }`.
     auto write_variants = [&](const std::vector<std::pair<std::string, std::string>>& sels) {

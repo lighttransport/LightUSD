@@ -1116,6 +1116,9 @@ void PrintValue(StreamWriter& out, const Value& value, const PrintOptions& opts)
   }
   std::string tmp;
   PrintValueInto(tmp, value, opts);
+  // The elements could not be decoded (a corrupt lazy block): "[]" would
+  // silently replace them.
+  if (tmp == "[]" && ArrayElementCount(value) != 0) out.fail();
   out.write(tmp);
 }
 
@@ -1233,7 +1236,8 @@ bool PrintArrayRangeToStream(StreamWriter& os, const Value& value,
                       [&](int32_t v) { out.append_int(v); });
       return done();
     }
-    case TypeId::UInt: {
+    case TypeId::UInt:
+    case TypeId::UChar: {
       ArrayScratch<uint32_t> scratch;
       ArrayView<uint32_t> view;
       if (!GetUIntArrayView(value, &scratch, &view)) return false;
@@ -1259,7 +1263,8 @@ bool PrintArrayRangeToStream(StreamWriter& os, const Value& value,
     }
     default: {
       const TypeId component = GetComponentType(type_id);
-      const bool dbl = (component == TypeId::Double) || type_id == TypeId::Double;
+      const bool dbl = (component == TypeId::Double) ||
+                       type_id == TypeId::Double || type_id == TypeId::TimeCode;
       // Half-backed types widen to float via as_float_array (see IsChunkableType).
       const bool half = (component == TypeId::Half) || type_id == TypeId::Half;
       const bool flt = (component == TypeId::Float) || type_id == TypeId::Float ||

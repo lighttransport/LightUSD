@@ -508,6 +508,7 @@ bool EncodeDeltaU32Column(const ValueAt& value_at, size_t count, size_t nt,
           c.add(d, 1);
           continue;
         }
+        if (c.keys.empty()) continue;  // no wide delta survived the summaries
         for (size_t k = WideDeltaCounts::Hash(d) & mask;; k = (k + 1) & mask) {
           if (c.keys[k] == d) {
             ++c.counts[k];

@@ -6,6 +6,7 @@
 // fieldsets, specs, VALUE data section, time samples, metadata.
 
 #include "core/native-io.hh"
+#include "core/replacing-output-file.hh"
 #include "crate-writer.hh"
 #include "layer/int64-listop.hh"
 #include "layer/listop-field-table.hh"
@@ -163,7 +164,7 @@ class BufferedFileSink {
 
 // Output file of a batched write (CrateWriter::BeginBatchedFile).
 struct CrateWriter::BatchedFile {
-  std::string filename;
+  ReplacingOutputFile output;
   std::ofstream ofs;
   std::unique_ptr<BufferedFileSink> file_sink;
   CrateWriteSink sink;
@@ -195,12 +196,8 @@ CrateWriteResult CrateWriter::WritePreparedFile(
   if (!BeginBatchedFile(filename))
     return impl_->PreparedFailure(std::string("cannot open output file: ") + filename);
   const bool replayed = impl_->ReplayPrepared(cleared_prototypes);
-  CrateWriteResult result = FinishBatched();
+  CrateWriteResult result = FinishBatched(replayed);
   impl_->ReleasePreparedLog();
-  if (!replayed && result.success) {
-    result.success = false;
-    result.error = "prepared writer replay failed";
-  }
   return result;
 }
 
@@ -210,9 +207,9 @@ bool CrateWriter::BeginBatchedFile(const char* filename) {
   if (!filename) return false;
   batched_file_.reset(new BatchedFile());
   BatchedFile& f = *batched_file_;
-  f.filename = filename;
-  f.ofs.open(filename, std::ios::out | std::ios::binary | std::ios::trunc);
-  if (!f.ofs) return false;
+  if (!f.output.Prepare(filename) ||
+      !f.output.Open(&f.ofs))
+    return false;
   f.file_sink.reset(new BufferedFileSink(&f.ofs));
   BufferedFileSink* fs = f.file_sink.get();
   f.sink = [fs](const uint8_t* data, size_t size) { return fs->Write(data, size); };
@@ -230,13 +227,18 @@ bool CrateWriter::WriteBatch(
   return impl_->StreamWriteBatch(batch, spine, repeated, full_children);
 }
 
-CrateWriteResult CrateWriter::FinishBatched() {
+CrateWriteResult CrateWriter::FinishBatched(bool complete) {
   CrateWriteResult result;
   if (!batched_file_) {
     result.error = "batched write was not started";
     return result;
   }
   BatchedFile& f = *batched_file_;
+  if (!f.file_sink) {
+    result.error = "Failed to open file";
+    batched_file_.reset();
+    return result;
+  }
   result = impl_->StreamFinish(&f.sink, &f.patch);
   const bool flushed = f.file_sink->Flush();
   f.ofs.close();
@@ -244,7 +246,11 @@ CrateWriteResult CrateWriter::FinishBatched() {
     result.success = false;
     result.error = "Failed to write";
   }
-  if (!result.success) std::remove(f.filename.c_str());
+  if (!complete && result.success) {
+    result.success = false;
+    result.error = "batched write is incomplete";
+  }
+  if (result.success && !f.output.Commit(&result.error)) result.success = false;
   batched_file_.reset();
   return result;
 }
@@ -273,8 +279,12 @@ CrateWriteResult CrateWriter::WriteLayerToFile(const char* filename, const Layer
   // Stream straight to the file (byte-identical to WriteLayerToMemory): the
   // VALUE section is copied block by block from its sources instead of first
   // being staged, with the whole crate, in one output buffer.
-  std::ofstream ofs(filename, std::ios::out | std::ios::binary | std::ios::trunc);
-  if (!ofs) { CrateWriteResult r; r.error = "Failed to open file"; return r; }
+  ReplacingOutputFile output;
+  std::ofstream ofs;
+  if (!output.Prepare(filename) ||
+      !output.Open(&ofs)) {
+    CrateWriteResult r; r.error = "Failed to open file"; return r;
+  }
   BufferedFileSink file_sink(&ofs);
   CrateWriteSink sink = [&file_sink](const uint8_t* data, size_t size) {
     return file_sink.Write(data, size);
@@ -292,10 +302,8 @@ CrateWriteResult CrateWriter::WriteLayerToFile(const char* filename, const Layer
     result.success = false;
     result.error = "Failed to write";
   }
-  if (!result.success) {
-    // Do not leave a truncated crate behind.
-    std::remove(filename);
-  }
+  // On failure the destination keeps its previous content.
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 

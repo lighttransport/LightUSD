@@ -110,10 +110,10 @@ Moments MeshMoments(const std::vector<double>& pts, const std::vector<double>& i
   const size_t n = pts.size() / 3;
   size_t at = 0;
   for (double c : counts) {
-    const size_t k = static_cast<size_t>(c);
+    const size_t k = phys::FaceCount(c);
     if (k >= 3 && at + k <= idx.size()) {
       for (size_t i = 1; i + 1 < k; ++i) {
-        const size_t ia = static_cast<size_t>(idx[at]), ib = static_cast<size_t>(idx[at + i]), ic = static_cast<size_t>(idx[at + i + 1]);
+        const size_t ia = phys::FaceIndex(idx[at]), ib = phys::FaceIndex(idx[at + i]), ic = phys::FaceIndex(idx[at + i + 1]);
         if (ia >= n || ib >= n || ic >= n) continue;
         const double *a = &pts[3 * ia], *b = &pts[3 * ib], *d = &pts[3 * ic];
         const double det = a[0] * (b[1] * d[2] - b[2] * d[1]) - a[1] * (b[0] * d[2] - b[2] * d[0]) + a[2] * (b[0] * d[1] - b[1] * d[0]);
@@ -140,9 +140,9 @@ bool WatertightMesh(const std::vector<double>& idx, const std::vector<double>& c
   std::map<std::pair<size_t, size_t>, int> edges;
   size_t at = 0;
   for (double c : counts) {
-    const size_t k = static_cast<size_t>(c);
+    const size_t k = phys::FaceCount(c);
     if (k >= 3 && at + k <= idx.size())
-      for (size_t i = 0; i < k; ++i) ++edges[{static_cast<size_t>(idx[at + i]), static_cast<size_t>(idx[at + (i + 1) % k])}];
+      for (size_t i = 0; i < k; ++i) ++edges[{phys::FaceIndex(idx[at + i]), phys::FaceIndex(idx[at + (i + 1) % k])}];
     at += k;
   }
   if (edges.empty()) return false;

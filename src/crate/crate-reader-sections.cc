@@ -1380,6 +1380,9 @@ bool CrateReader::Impl::ReadPaths() {
     node_off[i] = total_bytes;
     total_bytes += plen[i] + (is_prop_node(i) ? 1 : 0);
   }
+  // A chain of nested nodes repeats its prefix in every path, so a small
+  // section can expand quadratically.
+  if (!CheckByteAllocation(total_bytes, "Path table")) return false;
   paths_.resize_blob(static_cast<size_t>(total_bytes));
 
   timer.lap("lengths");

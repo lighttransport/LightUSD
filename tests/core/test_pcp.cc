@@ -2947,10 +2947,10 @@ static void test_authored_arc_fidelity_fixture() {
                 prim->meta().payloads[0].find("</InternalPayload>") == 0 &&
                 prim->meta().payloads[1].find("@payload-a.usda@") == 0,
             "reorder payloads must reorder existing inline arcs without adding duplicates");
-  PCP_CHECK(edits->references.prepended[0].find("?layerOffset=2.000000:0.500000") !=
+  PCP_CHECK(edits->references.prepended[0].find("?layerOffset=2:0.5") !=
                 std::string::npos,
             "reference layer offset must survive authored parsing");
-  PCP_CHECK(edits->payloads.prepended[0].find("?layerOffset=-1.000000:2.000000") !=
+  PCP_CHECK(edits->payloads.prepended[0].find("?layerOffset=-1:2") !=
                 std::string::npos,
             "payload layer offset must survive authored parsing");
 

@@ -222,11 +222,11 @@ bool SensorScene::Build(const Stage& stage, double time, SensorScene* out, std::
       const size_t nv = pts.size() / 3;
       size_t at = 0;
       for (double cd : counts) {
-        const size_t c = static_cast<size_t>(cd);
+        const size_t c = phys::FaceCount(cd);
         if (c >= 3 && at + c <= idx.size()) {
           double v[3][3];
           auto load = [&](size_t k, double* dst) {
-            const size_t i = static_cast<size_t>(idx[at + k]);
+            const size_t i = phys::FaceIndex(idx[at + k]);
             if (i >= nv) return false;
             XformPoint(o.world, &pts[3 * i], dst);
             return true;

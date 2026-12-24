@@ -125,6 +125,7 @@ set(LIGHTUSD_CORE_SOURCES
     parser/extension-field.cc
     usdz/material-optimize.cc
     usdz/geometry-optimize.cc
+    core/replacing-output-file.cc
     writer/usda-writer.cc
     writer/usda-writer-print.cc
     writer/usdc-writer.cc
@@ -1038,6 +1039,10 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_crate_limits.cc
     )
     target_link_libraries(test_crate_limits PRIVATE lightusd_core)
+    add_executable(test_data_loss
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_data_loss.cc
+    )
+    target_link_libraries(test_data_loss PRIVATE lightusd_core)
     add_executable(test_spill_array
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_spill_array.cc
     )
@@ -2190,6 +2195,8 @@ if(LIGHTUSD_BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_crate_limits COMMAND test_crate_limits
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_data_loss COMMAND test_data_loss
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_spill_array COMMAND test_spill_array
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_load_rules COMMAND test_load_rules
@@ -2276,6 +2283,7 @@ if(LIGHTUSD_BUILD_TESTS)
         core_test_crash_regressions
         core_test_usdc_malformed
          core_test_crate_limits
+         core_test_data_loss
          core_test_spill_array
          core_test_load_rules
          core_test_path_expression_c_core

@@ -140,7 +140,7 @@
       double offset = 0.0, scale = 1.0;
       std::string str = ArcReferenceBody(arc);
       if (!str.empty() && str[0] == '@') {
-        size_t end = str.find('@', 1);
+        const size_t end = ArcAssetEnd(str);
         if (end != std::string::npos) {
           asset = str.substr(1, end - 1);
           str = str.substr(end + 1);

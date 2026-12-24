@@ -1,4 +1,5 @@
 #include "core/native-io.hh"
+#include "core/replacing-output-file.hh"
 #include "usdz-writer.hh"
 #include "usdc-writer.hh"
 
@@ -367,8 +368,10 @@ USDZWriteResult WriteUSDZToFile(const std::string& filename, const Stage& stage,
   write_options.crate_options.max_memory_bytes = options.max_memory_bytes;
   auto usdc_result = WriteUSDCToMemory(usdc, stage, write_options);
   if (!usdc_result.success) { result.error = usdc_result.error; return result; }
-  std::ofstream ofs(filename, std::ios::binary);
-  if (!ofs) {
+  ReplacingOutputFile output;
+  std::ofstream ofs;
+  if (!output.Prepare(filename) ||
+      !output.Open(&ofs)) {
     result.success = false;
     result.error = "Failed to open file for writing: " + filename;
     return result;
@@ -385,6 +388,12 @@ USDZWriteResult WriteUSDZToFile(const std::string& filename, const Stage& stage,
     result.error = "Write failed (disk full?) for file: " + filename;
   }
   result.bytes_written = FilePositionOrZero(ofs);
+  ofs.close();
+  if (result.success && ofs.fail()) {
+    result.success = false;
+    result.error = "Write failed (disk full?) for file: " + filename;
+  }
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 
@@ -648,8 +657,10 @@ USDZWriteResult WriteUSDZFromUSDCToFile(const std::string& filename,
   if (!::lightusd::NativeIOEnabled()) { USDZWriteResult r; r.error = ::lightusd::NativeIOUnavailableMessage(); return r; }
 
   USDZWriteResult result;
-  std::ofstream ofs(filename, std::ios::binary);
-  if (!ofs) {
+  ReplacingOutputFile output;
+  std::ofstream ofs;
+  if (!output.Prepare(filename) ||
+      !output.Open(&ofs)) {
     result.success = false;
     result.error = "Failed to open file for writing: " + filename;
     return result;
@@ -666,6 +677,12 @@ USDZWriteResult WriteUSDZFromUSDCToFile(const std::string& filename,
     result.error = "Write failed (disk full?) for file: " + filename;
   }
   result.bytes_written = FilePositionOrZero(ofs);
+  ofs.close();
+  if (result.success && ofs.fail()) {
+    result.success = false;
+    result.error = "Write failed (disk full?) for file: " + filename;
+  }
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 

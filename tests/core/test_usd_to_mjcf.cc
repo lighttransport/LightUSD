@@ -144,7 +144,54 @@ def Xform "World"
 )";
 }  // namespace
 
+namespace {
+// A plain scene (UsdPhysics gravity fallbacks), a body that is its own shape, and malformed meshes.
+void TestFallbacksAndMalformedMeshes() {
+  const char* path = "test_usd_to_mjcf_plain.usda";
+  {
+    std::ofstream f(path, std::ios::binary);
+    f << R"(#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 0.01
+)
+def PhysicsScene "scene"
+{
+}
+def Cube "crate" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"])
+{
+    double size = 2
+    float3 xformOp:scale = (1, 2, 3)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+}
+def Mesh "negative" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+{
+    int[] faceVertexCounts = [-3, 3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}
+def Mesh "outside" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, -1, 9]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}
+)";
+  }
+  lightusd::Stage stage;
+  std::string warn, err;
+  Check(lightusd::LoadUSDComposed(path, &stage, &warn, &err), "load plain", err);
+  lightusd::tydra::MjcfExportResult r;
+  Check(lightusd::tydra::ExportMjcf(stage, {}, &r, &err), "export plain", err);
+  Check(Has(r.xml, "gravity=\"0 -981 0\""), "gravity falls back to the down axis in stage units", r.xml);
+  Check(!Has(r.xml, "nan") && !Has(r.xml, "inf"), "no NaN in the MJCF", r.xml);
+  Check(Has(r.xml, "type=\"box\" size=\"1 2 3\""), "a body that is a Cube keeps its scaled shape", r.xml);
+  Check(r.meshes.size() == 1, "only the mesh with a valid face is written", std::to_string(r.meshes.size()));
+}
+}  // namespace
+
 int main() {
+  TestFallbacksAndMalformedMeshes();
   const char* path = "test_usd_to_mjcf_stage.usda";
   {
     std::ofstream f(path, std::ios::binary);

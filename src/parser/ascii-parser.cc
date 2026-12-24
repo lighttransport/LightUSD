@@ -11,6 +11,7 @@
 #include "strfmt.hh"
 #include "usda-lazy-source.hh"
 #include "value-parser.hh"
+#include "writer/dtoa.hh"
 #include "writer/value-printer.hh"
 #include "external/fast_float/include/fast_float/fast_float.h"
 
@@ -788,7 +789,7 @@ bool AsciiParser::Impl::ReadArcRef(std::string* out) {
       scl = 1.0;
     }
     if (off != 0.0 || scl != 1.0) {
-      ref += "?layerOffset=" + std::to_string(off) + ":" + std::to_string(scl);
+      ref += "?layerOffset=" + dtos(off) + ":" + dtos(scl);
     }
     if (!custom_data.empty()) ref += '\x1f' + custom_data;
   }
@@ -1068,8 +1069,9 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
           }
           if (prim) {
             std::string absolute_source, absolute_target;
-            if (!ResolveRelocatePath(src, prim->path().str(), &absolute_source) ||
-                !ResolveRelocatePath(dst, prim->path().str(), &absolute_target)) return false;
+            const std::string anchor = ResolveTarget(prim->path().str(), ".");
+            if (!ResolveRelocatePath(src, anchor, &absolute_source) ||
+                !ResolveRelocatePath(dst, anchor, &absolute_target)) return false;
             prim->meta().relocates().emplace_back(std::move(absolute_source), std::move(absolute_target));
           }
           Match(TokenType::Comma);

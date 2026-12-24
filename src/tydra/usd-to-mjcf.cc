@@ -278,6 +278,8 @@ class Exporter {
         b.world = World(p);
         body_index_[p.GetPath().str()] = static_cast<int>(bodies_.size());
         bodies_.push_back(std::move(b));
+        // A rigid body may itself be the shape (a Cube with PhysicsRigidBodyAPI).
+        if (IsGeomType(t)) bodies_.back().geoms.push_back(p);
       } else if (IsJointType(t)) {
         joints.push_back(p);
       } else if (IsGeomType(t)) {
@@ -423,11 +425,24 @@ class Exporter {
     Line(1, compiler + "/>");
     if (!scene_) return;
     std::string option = "<option";
-    double g[3] = {0, 0, -9.81}, dir[3];
-    double mag = 9.81;
-    if (Vec(Prop(scene_, "physics:gravityDirection"), 3, dir)) {
-      GetNum(scene_, "physics:gravityMagnitude", &mag);
-      for (int i = 0; i < 3; ++i) g[i] = dir[i] * mag;
+    // UsdPhysics fallbacks: a zero direction is the stage's down axis, and a
+    // negative (or infinite) magnitude is Earth gravity in stage units.
+    const StageMeta& meta = stage_.GetMeta();
+    double dir[3] = {0, 0, 0};
+    double mag = -1;
+    const bool has_dir = Vec(Prop(scene_, "physics:gravityDirection"), 3, dir);
+    const bool has_mag = GetNum(scene_, "physics:gravityMagnitude", &mag);
+    if (has_dir || has_mag) {
+      double length = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+      if (!(length > 0) || !std::isfinite(length)) {
+        dir[0] = dir[1] = dir[2] = 0;
+        const std::string up = meta.upAxis;
+        dir[up == "Z" ? 2 : up == "X" ? 0 : 1] = -1;
+        length = 1;
+      }
+      if (!(mag >= 0) || !std::isfinite(mag)) mag = meta.metersPerUnit > 0 ? 9.81 / meta.metersPerUnit : 9.81;
+      double g[3];
+      for (int i = 0; i < 3; ++i) g[i] = std::fabs(length - 1) > 1e-6 ? dir[i] / length * mag : dir[i] * mag;
       option += " gravity=\"" + Join(g, 3) + "\"";
     }
     if (GetNum(scene_, "mjc:option:timestep", &v)) option += " timestep=\"" + F(v) + "\"";
@@ -653,10 +668,15 @@ class Exporter {
       obj += buf;
     }
     size_t at = 0;
+    bool any_face = false;
     const bool flip = scale[0] * scale[1] * scale[2] < 0;
     for (double c : counts) {
-      const size_t n = static_cast<size_t>(c);
+      const size_t n = phys::FaceCount(c);
       if (n < 3 || at + n > idx.size()) { at += n; continue; }
+      bool in_range = true;
+      for (size_t k = 0; k < n; ++k) in_range = in_range && phys::FaceIndex(idx[at + k]) < pts.size() / 3;
+      if (!in_range) { at += n; continue; }
+      any_face = true;
       for (size_t k = 1; k + 1 < n; ++k) {
         const size_t a = static_cast<size_t>(idx[at]) + 1, b = static_cast<size_t>(idx[at + k]) + 1,
                      d = static_cast<size_t>(idx[at + k + 1]) + 1;
@@ -665,6 +685,7 @@ class Exporter {
       }
       at += n;
     }
+    if (!any_face) return {};
     // Visual-only meshes never contribute inertia; "shell" lets MuJoCo accept open or flat meshes that have no volume.
     std::string inertia = GetTok(prim, "mjc:inertia");
     if (!HasApi(prim, "PhysicsCollisionAPI") && (inertia.empty() || inertia == "legacy")) inertia = "shell";
@@ -690,6 +711,11 @@ class Exporter {
       if (Invert(body_world, &inv)) rel = Mul(rel, inv);
     }
     Pose pose = Decompose(rel);
+    if (body && g.GetPath() == body->prim.GetPath()) {
+      // The shape is the body prim: MJCF bodies have no scale, so it goes to the geom.
+      const Pose own = Decompose(body_world);
+      for (int i = 0; i < 3; ++i) pose.scale[i] = own.scale[i];
+    }
     const bool collider = HasApi(g, "PhysicsCollisionAPI");
     bool collision_enabled = true;
     GetBool(g, "physics:collisionEnabled", &collision_enabled);

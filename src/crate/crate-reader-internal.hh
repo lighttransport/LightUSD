@@ -14,6 +14,7 @@
 #include "layer/prim-spec-variant-data.hh"
 #include "execution.hh"
 #include "layer/layer.hh"
+#include "writer/value-printer.hh"
 
 #include <limits>
 #include <memory>
@@ -432,6 +433,9 @@ class CrateReader::Impl {
   std::shared_ptr<CrateAllocationBudget> allocation_budget_;
 
   bool CheckByteAllocation(uint64_t bytes, const char* what);
+  // Print a decoded dictionary; false (error added) when it expands too far.
+  bool PrintDictionaryBounded(const Value& dictionary,
+                              const PrintOptions& print, std::string* text);
   bool CheckIntegerWorkspace(size_t count, const uint8_t* data, size_t size);
   bool CheckElementAllocation(uint64_t count, size_t elem_size,
                               const char* what);

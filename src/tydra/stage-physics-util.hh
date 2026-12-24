@@ -27,6 +27,13 @@ inline bool Num(const Value* v, double* out) {
   return false;
 }
 
+// A face vertex count or index read as double: a negative (malformed) value
+// becomes 0 for a count, so the face is skipped, and out of range for an index.
+inline size_t FaceCount(double v) { return v > 0 ? static_cast<size_t>(v) : 0; }
+inline size_t FaceIndex(double v) {
+  return v >= 0 ? static_cast<size_t>(v) : static_cast<size_t>(-1);
+}
+
 // 2..4 component vectors, quaternions (w, x, y, z) included.
 inline bool Vec(const Value* v, size_t n, double* out) {
   if (!v) return false;

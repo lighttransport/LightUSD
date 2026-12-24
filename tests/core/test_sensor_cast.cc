@@ -32,6 +32,12 @@ def Xform "World"
         double3 xformOp:translate = (5, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
+    def Mesh "malformed"
+    {
+        int[] faceVertexCounts = [-3, 3]
+        int[] faceVertexIndices = [0, -1, 9]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    }
     def Sphere "ball"
     {
         double radius = 1

@@ -1,4 +1,8 @@
 #include "core/native-io.hh"
+#include "core/replacing-output-file.hh"
+#ifdef _WIN32
+#include "external/filesystem/include/ghc/filesystem.hpp"
+#endif
 #include "escape-string.hh"
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
@@ -16,6 +20,7 @@
 #include "crate/crate-timing.hh"
 #include "strfmt.hh"
 #include "layer/property-index.hh"
+#include <atomic>
 #include <cstdio>
 #include <algorithm>
 #include <cstring>
@@ -273,8 +278,9 @@ void WriteStageBodyParallel(StreamWriter& os, const Layer& layer,
           std::string().swap(t.text);  // free structure bytes once copied
           break;
         case WriteTask::Kind::Chunk:
-          PrintArrayRangeToStream(sw, t.slot ? t.slot->get() : *t.value, po,
-                                  t.lo, t.hi, t.open, t.close);
+          if (!PrintArrayRangeToStream(sw, t.slot ? t.slot->get() : *t.value,
+                                       po, t.lo, t.hi, t.open, t.close))
+            sw.fail();
           break;
         case WriteTask::Kind::WholeValue:
           PrintValue(sw, *t.value, po);  // worker emits the full `[ ... ]`
@@ -312,6 +318,7 @@ void WriteStageBodyParallel(StreamWriter& os, const Layer& layer,
   // churn was most of the writer's kernel time). An outlier-sized buffer (a
   // giant unsplittable value) is released instead of pooled.
   std::vector<std::string> buf_pool;
+  std::atomic<bool> format_failed{false};
   constexpr size_t kMaxPooledCapacity = 4u * (4u << 20);
   // Worker sums overlap in time. Update under the scheduler's existing lock.
   double build_work_ms = 0.0, format_work_ms = 0.0;
@@ -341,6 +348,7 @@ void WriteStageBodyParallel(StreamWriter& os, const Layer& layer,
         {
           StreamWriter sw(&buf);
           format_segment_to(ro, sg, sw);
+          if (!sw.good()) format_failed.store(true);
         }
         const double format_ms = elapsed(format_start);
         lk.lock();
@@ -447,6 +455,7 @@ void WriteStageBodyParallel(StreamWriter& os, const Layer& layer,
   }
 
   for (auto& th : pool) th.join();
+  if (format_failed.load()) os.fail();
   timer.lap("pipeline");
   if (opts.enable_timing) {
     LIGHTUSD_LOG_I("[core_usda_write] build_work=" << build_work_ms
@@ -577,6 +586,16 @@ std::string WriteUSDAToString(const Stage& stage, const USDAWriteOptions& option
   return out;
 }
 
+static std::FILE* OpenForReplace(ReplacingOutputFile* output,
+                                 const std::string& filename) {
+  if (!output->Prepare(filename)) return nullptr;
+#ifdef _WIN32
+  return _wfopen(ghc::filesystem::path(output->path()).wstring().c_str(), L"wb");
+#else
+  return std::fopen(output->path().c_str(), "wb");
+#endif
+}
+
 USDAWriteResult WriteUSDAToFile(const std::string& filename, const Stage& stage,
                                  const USDAWriteOptions& options) {
   return WriteUSDAToFile(filename.c_str(), stage, options);
@@ -595,7 +614,8 @@ USDAWriteResult WriteUSDAToFile(const char* filename, const Stage& stage,
 
   // Native default backend: C stdio with a large (StreamWriter) buffer + blocked
   // writes, so library file output reaches disk at device speed.
-  std::FILE* fp = std::fopen(filename, "wb");
+  ReplacingOutputFile output;
+  std::FILE* fp = OpenForReplace(&output, filename);
   if (!fp) {
     result.error = "Failed to open file for writing: ";
     result.error += filename;
@@ -609,6 +629,7 @@ USDAWriteResult WriteUSDAToFile(const char* filename, const Stage& stage,
     result.success = false;
     result.error = "Error writing to file";
   }
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 
@@ -661,7 +682,8 @@ USDAWriteResult WriteLayerToFile(const std::string& filename, const Layer& layer
 
   USDAWriteResult result;
 
-  std::FILE* fp = std::fopen(filename.c_str(), "wb");
+  ReplacingOutputFile output;
+  std::FILE* fp = OpenForReplace(&output, filename);
   if (!fp) {
     result.error = "Failed to open file for writing: " + filename;
     return result;
@@ -674,6 +696,7 @@ USDAWriteResult WriteLayerToFile(const std::string& filename, const Layer& layer
     result.success = false;
     result.error = "Error writing to file";
   }
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 

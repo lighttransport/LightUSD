@@ -216,7 +216,8 @@ public:
                   const std::vector<uint8_t>& repeated,
                   const std::unordered_map<std::string, std::vector<std::string>>&
                       full_children);
-  CrateWriteResult FinishBatched();
+  /// Pass complete = false when a batch failed: the output is discarded.
+  CrateWriteResult FinishBatched(bool complete = true);
 
 private:
   class Impl;
