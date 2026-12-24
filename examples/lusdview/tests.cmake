@@ -1056,6 +1056,16 @@ if(LUSDVIEW_REGISTER_TESTS)
   set_tests_properties(lusdview-opencl-render
                        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                                   LABELS "lusdview;gpu;opencl")
+  add_test(
+    NAME lusdview-opencl-watertight
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=opencl
+            ${LIGHTUSD_BASH_CMD}
+            "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+  )
+  set_tests_properties(lusdview-opencl-watertight
+                       PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900
+                                  LABELS "lusdview;gpu;opencl;rt")
   endif()
 
   if(LUSDR_PYTHON)

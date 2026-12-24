@@ -1206,10 +1206,10 @@ int main(int argc, char** argv) {
       // (LUSDVIEW_WITH_METAL_RT, metal/metal_hip_shim.mm).
       wantHip = true;
     } if (std::strcmp(argv[i], "--capture-backend") == 0 && (i + 1) < argc) {
-      const std::string backend = argv[++i];
-      if (backend == "lusdrender") {
+      const std::string captureBackend = argv[++i];
+      if (captureBackend == "lusdrender") {
         lusdrenderCapture = true;
-      } else if (backend != "viewer") {
+      } else if (captureBackend != "viewer") {
         std::fprintf(stderr, "--capture-backend: expected viewer or lusdrender\n");
         return 2;
       }

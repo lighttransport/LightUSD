@@ -365,6 +365,7 @@ function(lusdview_set_warning_flags target)
         -Wno-c++98-compat -Wno-c++98-compat-pedantic
         -Wno-documentation -Wno-documentation-unknown-command
         -Wno-unused-member-function -Wno-switch-enum -Wno-exit-time-destructors
+        -Wno-global-constructors
         -Wno-sign-conversion -Wno-float-equal -Wno-old-style-cast
         -Wno-double-promotion -Wno-missing-prototypes
         -Wno-covered-switch-default -Wno-zero-as-null-pointer-constant
@@ -1047,7 +1048,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   set(LUSDVIEW_CXX_FLAGS
-      "-Weverything -Wno-poison-system-directories -Wno-padded -Wno-c++98-compat -Wno-c++98-compat-pedantic -Wno-documentation -Wno-documentation-unknown-command -Wno-unused-member-function -Wno-switch-enum -Wno-exit-time-destructors -Wno-sign-conversion -Wno-float-equal -Wno-old-style-cast -Wno-double-promotion -Wno-missing-prototypes -Wno-covered-switch-default -Wno-zero-as-null-pointer-constant -Wno-nrvo -Wno-weak-vtables -Wno-reserved-macro-identifier -Wno-reserved-identifier -Wno-tautological-unsigned-zero-compare -Wno-unknown-warning-option -Wno-undef -Wno-implicit-int-float-conversion -Wno-implicit-float-conversion -Wno-shorten-64-to-32 -Wno-ms-bitfield-padding -Wno-mismatched-tags"
+      "-Weverything -Wno-poison-system-directories -Wno-padded -Wno-c++98-compat -Wno-c++98-compat-pedantic -Wno-documentation -Wno-documentation-unknown-command -Wno-unused-member-function -Wno-switch-enum -Wno-exit-time-destructors -Wno-global-constructors -Wno-sign-conversion -Wno-float-equal -Wno-old-style-cast -Wno-double-promotion -Wno-missing-prototypes -Wno-covered-switch-default -Wno-zero-as-null-pointer-constant -Wno-nrvo -Wno-weak-vtables -Wno-reserved-macro-identifier -Wno-reserved-identifier -Wno-tautological-unsigned-zero-compare -Wno-unknown-warning-option -Wno-undef -Wno-implicit-int-float-conversion -Wno-implicit-float-conversion -Wno-shorten-64-to-32 -Wno-ms-bitfield-padding -Wno-mismatched-tags"
   )
   if(${CMAKE_CXX_COMPILER_VERSION} VERSION_GREATER 16)
     set(LUSDVIEW_CXX_FLAGS "${LUSDVIEW_CXX_FLAGS} -Wno-unsafe-buffer-usage")
@@ -1091,4 +1092,33 @@ set_target_properties(${EXAMPLE_TARGET} PROPERTIES
 
 if(LIGHTUSD_BUILD_TESTS)
   include(${CMAKE_CURRENT_LIST_DIR}/tests.cmake)
+endif()
+
+# macOS is outside the Linux/Windows lusdview test matrix: register the
+# watertight checks for the two Apple GPU path tracers here.
+if(APPLE AND LIGHTUSD_BUILD_TESTS)
+  if(LUSDVIEW_WITH_METAL_RT)
+    add_test(
+      NAME lusdview-metal-watertight
+      COMMAND ${CMAKE_COMMAND} -E env
+              "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=metal
+              ${LIGHTUSD_BASH_CMD}
+              "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+    set_tests_properties(lusdview-metal-watertight PROPERTIES
+                         SKIP_RETURN_CODE 77 TIMEOUT 900
+                         LABELS "lusdview;metal;rt")
+  endif()
+  if(LUSDVIEW_WITH_OPENCL_RT)
+    add_test(
+      NAME lusdview-opencl-watertight
+      COMMAND ${CMAKE_COMMAND} -E env
+              "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=opencl
+              ${LIGHTUSD_BASH_CMD}
+              "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+    set_tests_properties(lusdview-opencl-watertight PROPERTIES
+                         SKIP_RETURN_CODE 77 TIMEOUT 900
+                         LABELS "lusdview;gpu;opencl;rt")
+  endif()
 endif()

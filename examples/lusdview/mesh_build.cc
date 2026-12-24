@@ -51,8 +51,6 @@ using lvmath::value::matrix4d;
 
 namespace {
 
-constexpr int kInfluenceTexWidth = 1024;
-
 
 
 

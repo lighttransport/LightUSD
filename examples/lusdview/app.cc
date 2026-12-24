@@ -4315,15 +4315,9 @@ void App::startLoadAsync(const std::string& path) {
     opts.textureOptions.caps.bc5 = rc.supportsBC5;
     opts.textureOptions.caps.bc6h = rc.supportsBC6H;
   }
-  const double requestedTime = opts.timecode;
-  const bool gpuRestLoad = std::isfinite(requestedTime) && wantsGpuSkinningLoad();
-  if (gpuRestLoad) {
+  if (std::isfinite(opts.timecode) && wantsGpuSkinningLoad()) {
     opts.timecode = std::numeric_limits<double>::quiet_NaN();
   }
-  const bool rendererGpuSkinning =
-      renderer_ && renderer_->caps().supportsGpuSkinning;
-  const bool rendererExtendedGpuSkinning =
-      renderer_ && renderer_->caps().supportsExtendedGpuSkinning;
   const bool useCore = useCoreLoader_;
   bool renderThreadOwnsContext = false;
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
@@ -4379,10 +4373,8 @@ void App::startLoadAsync(const std::string& path) {
       tessQuality_,
       camDolly_,
       std::max(1, autoH)};
-  loadThread_ = std::thread([this, path, opts, lp, dp, rt, stream,
-                             autoSubdivView, requestedTime, gpuRestLoad,
-                             rendererGpuSkinning,
-                             rendererExtendedGpuSkinning]() {
+  loadThread_ = std::thread([this, path, opts, lp, dp, stream,
+                             autoSubdivView]() {
     {
       lp->ok = LoadUSDViaCore(path, opts, dp, &lp->warn, &lp->err, &loadCtrl_,
                               &pendingCoreSession_, &pendingCoreChanges_,
@@ -4858,11 +4850,11 @@ void App::stepScenePreviewLods() {
           request.options.progress =
               [cancel, last = std::chrono::steady_clock::now()](
                   const std::string& phase, uint64_t count) mutable {
-                const auto now = std::chrono::steady_clock::now();
-                if (now - last > std::chrono::seconds(5)) {
+                const auto stamp = std::chrono::steady_clock::now();
+                if (stamp - last > std::chrono::seconds(5)) {
                   LOGI("source refinement: %s %llu", phase.c_str(),
                        static_cast<unsigned long long>(count));
-                  last = now;
+                  last = stamp;
                 }
                 return !cancel->load();
               };
@@ -8726,8 +8718,8 @@ int App::run(const std::string& initialFile, int maxFrames,
           LOGE("direct volume: %s", error.c_str());
           return finishRun(1);
         }
-        postGpu([this, rgba = std::move(rgba), width, height] {
-          renderer_->uploadViewportImage(rgba.data(), width, height);
+        postGpu([this, image = std::move(rgba), width, height] {
+          renderer_->uploadViewportImage(image.data(), width, height);
         });
       } else
         gui_.renderViewportScene(pkt.get());

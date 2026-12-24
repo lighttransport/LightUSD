@@ -2,9 +2,10 @@
 # lusdview ray tracing: no camera ray may slip through the edges and vertices shared
 # by the triangles of a mesh. The walls below fill the view, with edges placed
 # exactly on the rays through the pixel centers, so the background must not show.
-# WATERTIGHT_BACKEND: cuda (default), hip, or swbvh, Vulkan's compute-BVH tracer.
-# hip: LUSDVIEW_HIP_HWBVH=8 tests triangles in hardware (RDNA4), 4 only boxes, 0 nothing.
-# Skips (77) without the device. Also: `ctest -R watertight`.
+# WATERTIGHT_BACKEND: cuda (default), hip, metal, opencl, or swbvh, Vulkan's
+# compute-BVH tracer. hip: LUSDVIEW_HIP_HWBVH=8 tests triangles in hardware
+# (RDNA4), 4 only boxes, 0 nothing. metal/opencl use the HIP host path with
+# the Metal/OpenCL shim. Skips (77) without the device. Also: `ctest -R watertight`.
 set -uo pipefail
 SKIP=77
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +18,8 @@ echo '{}' > "$TMP/config.json"
 case "${WATERTIGHT_BACKEND:-cuda}" in
   cuda) ARGS=(--cuda); DONE="CUDA RT wrote"; NONE="CUDA ray tracing unavailable" ;;
   hip) ARGS=(--hip); DONE="HIP RT wrote"; NONE="HIP ray tracing unavailable" ;;
+  metal) ARGS=(--metal-rt); DONE="HIP RT wrote"; NONE="HIP ray tracing unavailable" ;;
+  opencl) ARGS=(--opencl-rt); DONE="HIP RT wrote"; NONE="HIP ray tracing unavailable" ;;
   swbvh) ARGS=(--backend vk --rt); DONE="renderer: Vulkan (compute BVH)"; NONE="."
          export LUSDVIEW_RT_FORCE_SW=1 ;;
   *) echo "FAIL: unknown WATERTIGHT_BACKEND"; exit 1 ;;

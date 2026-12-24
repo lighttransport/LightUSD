@@ -444,12 +444,6 @@ inline matrix4d Mat4dFromArray(const double d[16]) {
   return m;
 }
 
-inline void RowMatrixToColumnMajor(const double src[16], float dst[16]) {
-  for (int row = 0; row < 4; ++row)
-    for (int col = 0; col < 4; ++col)
-      dst[col * 4 + row] = static_cast<float>(src[row * 4 + col]);
-}
-
 inline void TransformRowPoint(const double m[16], float x, float y, float z,
                               float out[3]) {
   out[0] = static_cast<float>(x * m[0] + y * m[4] + z * m[8] + m[12]);
@@ -1814,15 +1808,15 @@ bool ExpandPtexCorners(const tydn::RenderMesh& source, DrawMeshCPU* mesh) {
     const size_t refinedFace = size_t(authored) / 4u;
     const float su0 = faceU0[refinedFace], sv0 = faceV0[refinedFace];
     const float su1 = faceU1[refinedFace], sv1 = faceV1[refinedFace];
-    const float corners[4][2] = {
+    const float faceCorners[4][2] = {
         {su0, sv1}, {su1, sv1}, {su1, sv0}, {su0, sv0}};
     expanded.indices.push_back(static_cast<uint32_t>(i));
     expanded.vertices.push_back(mesh->vertices[old]);
     // Ptex materials use intrinsic face coordinates, not an authored primvar.
     // Isolated Ptex batches therefore carry these in the ordinary UV0 lane so
     // every existing raster and RT interpolation path sees the same values.
-    expanded.vertices.back().u = corners[ordinal][0];
-    expanded.vertices.back().v = corners[ordinal][1];
+    expanded.vertices.back().u = faceCorners[ordinal][0];
+    expanded.vertices.back().v = faceCorners[ordinal][1];
     newToOld.push_back(old);
     if (hasColor) {
       for (size_t k = 0; k < 3; ++k)
@@ -3890,9 +3884,9 @@ void SettleCoreTextures(CoreTexCache& tc, int upTo = -1) {
                            static_cast<size_t>(src.image.height);
       auto task = std::make_shared<std::packaged_task<void()>>(
           [tex = b.tex, from = src.image.data.data(), count,
-           srgb = src.srgb, correction = correction] {
+           srcSrgb = src.srgb, transferCorrection = correction] {
             uint8_t lut[256];
-            MaterialXTransferOverrideLut(srgb, correction, lut);
+            MaterialXTransferOverrideLut(srcSrgb, transferCorrection, lut);
             tex->image.data.resize(count * 4u);
             MaterialXTransferOverrideTexels(from, count, lut,
                                             tex->image.data.data());
@@ -8516,11 +8510,11 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // The catalog lists invisible prims too.
   std::unordered_map<std::string, bool> hiddenPaths;
   auto hidden = [&](lightusd_prim prim) {
-    std::vector<std::string> path;
+    std::vector<std::string> primPath;
     bool result = false;
     for (; lightusd_prim_is_valid(prim); prim = lightusd_prim_parent(prim)) {
-      path.push_back(PublicString(lightusd_prim_path(prim)));
-      const auto known = hiddenPaths.find(path.back());
+      primPath.push_back(PublicString(lightusd_prim_path(prim)));
+      const auto known = hiddenPaths.find(primPath.back());
       if (known != hiddenPaths.end()) { result = known->second; break; }
       lightusd::api::Value visibility;
       lightusd_sv value{};
@@ -8529,7 +8523,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
           lightusd::api::ValueString(visibility, &value) == LIGHTUSD_OK &&
           PublicString(value) == "invisible") { result = true; break; }
     }
-    for (const std::string& p : path) hiddenPaths[p] = result;
+    for (const std::string& p : primPath) hiddenPaths[p] = result;
     return result;
   };
   for (std::vector<PublicRenderRecord>* records : {&extracted.points, &extracted.curves})
@@ -8607,10 +8601,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
            lightusd_attr_timesample_count(prim, "widths") > 1;
   };
   // The values of a carrier's scalar primvar; vectors give their length.
-  auto readScalars = [&](const std::string& path, const std::string& name, std::vector<float>* out) {
+  auto readScalars = [&](const std::string& primPath, const std::string& name, std::vector<float>* out) {
     if (name.empty()) return;
     const std::string property = name.find(':') == std::string::npos ? "primvars:" + name : name;
-    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), path.c_str());
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), primPath.c_str());
     lightusd::api::Value value;
     lightusd_value_view view{};
     if (lightusd_attr_eval_ex(stage_owner.get(), prim, property.c_str(), time, 1, 0, value.put()) != LIGHTUSD_OK ||
@@ -8620,7 +8614,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                i32 = view.storage == LIGHTUSD_COMP_INT32;
     const size_t comps = std::max<size_t>(view.components, 1);
     if (!dbl && !flt && !i32) {
-      draw->skipped.push_back("'" + path + "': " + property + " is not float, double or int");
+      draw->skipped.push_back("'" + primPath + "': " + property + " is not float, double or int");
       return;
     }
     const auto* bytes = static_cast<const unsigned char*>(view.data);
@@ -12350,17 +12344,18 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   }
   if (timeBatch) {
     std::fprintf(stderr,
-                 "[batch] loop=%.3fs wait=%.3fs stage=%.3fs plain=%.3fs "
-                 "mat=%.3fs skin=%.3fs morph=%.3fs append=%.3fs bounds=%.3fs "
-                 "flush=%.3fs other=%.3fs\n",
+                 "[batch] loop=%.3fs wait=%.3fs stage=%.3fs setup=%.3fs "
+                 "plain=%.3fs mat=%.3fs skin=%.3fs morph=%.3fs append=%.3fs "
+                 "bounds=%.3fs flush=%.3fs other=%.3fs\n",
                  batchLoopSeconds, parallelConvertSeconds, batchStageSeconds,
-                 batchPlainSeconds, batchMaterialSeconds, batchSkinSeconds,
-                 batchMorphSeconds, batchAppendSeconds, batchBoundsSeconds,
-                 batchFlushSeconds,
+                 batchSetupSeconds, batchPlainSeconds, batchMaterialSeconds,
+                 batchSkinSeconds, batchMorphSeconds, batchAppendSeconds,
+                 batchBoundsSeconds, batchFlushSeconds,
                  batchLoopSeconds - parallelConvertSeconds - batchStageSeconds -
-                     batchPlainSeconds - batchMaterialSeconds -
-                     batchSkinSeconds - batchMorphSeconds -
-                     batchAppendSeconds - batchBoundsSeconds);
+                     batchSetupSeconds - batchPlainSeconds -
+                     batchMaterialSeconds - batchSkinSeconds -
+                     batchMorphSeconds - batchAppendSeconds -
+                     batchBoundsSeconds);
   }
   if (std::getenv("LUSDVIEW_TIME_SKIN")) {
     LOGI("skin joint table: %ld hits, %ld misses",
