@@ -188,6 +188,8 @@ class CudaRayTracer {
   bool setLayerMaterial(CudaSweptSpheres::LayerRecord* r, const float* pbr, const float* base, const float* lightRt) const;
   std::vector<CudaSweptSpheres::LayerRecord> layerRecords_;
   std::vector<int> layerMaterials_;
+  // Whether all but the curves is opaque or has holes: then it ends the layers.
+  static bool RestIsOpaque(const HostScene& hs, size_t curvesFirst, size_t curvesCount, int curvesInstance);
   float layerTint_[4] = {1, 1, 1, 1};  // of the curves' instance
   void freePrimaryPrograms();
   // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.

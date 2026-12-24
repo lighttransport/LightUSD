@@ -166,7 +166,45 @@ light = '''def DistantLight "L" {
   uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
 }
 '''
-scene("bundle", bundle("A", 1, 30, vertex) + bundle("B", 2, 30, lambda n: "  color3f[] primvars:displayColor = [(0.1, 0.8, 0.2)]\n") + bundle("C", 3, 20, lambda n: "") + light, .4)
+curves = bundle("A", 1, 30, vertex) + bundle("B", 2, 30, lambda n: "  color3f[] primvars:displayColor = [(0.1, 0.8, 0.2)]\n") + bundle("C", 3, 20, lambda n: "") + light
+scene("bundle", curves, .4)
+# The same around and through meshes: a textured wall behind, a box among them, and with clear a pane in front.
+import struct, zlib
+chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+rows = b"".join(b"\0" + b"".join(bytes((250, 40, 30) if (x + y) % 2 else (30, 60, 240)) for x in range(8)) for y in range(8))
+open(out + "/checks.png", "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+surface = lambda name, inputs, more="": '''def Material "%s" {
+  token outputs:surface.connect = </%s/S.outputs:surface>
+  def Shader "S" {
+    uniform token info:id = "UsdPreviewSurface"
+%s    token outputs:surface
+  }
+%s}
+''' % (name, name, inputs, more)
+materials = surface("Checks", "    color3f inputs:diffuseColor.connect = </Checks/T.outputs:rgb>\n", '''  def Shader "T" {
+    uniform token info:id = "UsdUVTexture"
+    asset inputs:file = @./checks.png@
+    float2 inputs:st.connect = </Checks/R.outputs:result>
+    float3 outputs:rgb
+  }
+  def Shader "R" {
+    uniform token info:id = "UsdPrimvarReader_float2"
+    string inputs:varname = "st"
+    float2 outputs:result
+  }
+''') + surface("Plain", "    color3f inputs:diffuseColor = (0.9, 0.5, 0.1)\n") + surface("Clear", "    color3f inputs:diffuseColor = (0.2, 0.7, 0.9)\n    float inputs:opacity = 0.3\n    float inputs:ior = 1\n")
+quad = lambda name, material, points: '''def Mesh "%s" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+  rel material:binding = </%s>
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = [0, 1, 2, 3]
+  point3f[] points = [%s]
+  texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+}
+''' % (name, material, points)
+meshes = materials + quad("Wall", "Checks", "(-1, -1, -0.6), (0.6, -1, -0.6), (0.6, 1, -0.6), (-1, 1, -0.6)") + quad("Slope", "Plain", "(-0.2, -0.7, 0.9), (0.9, -0.7, -0.9), (0.9, 0.3, -0.9), (-0.2, 0.3, 0.9)")
+scene("meshes", curves + meshes, .4)
+scene("wall", materials + quad("Pane", "Clear", "(-1, -1, 0.2), (1, -1, 0.2), (1, 1, 0.2), (-1, 1, 0.2)") + quad("Wall", "None", "(-1, -1, -0.6), (1, -1, -0.6), (1, 1, -0.6), (-1, 1, -0.6)").replace("  rel material:binding = </None>\n", "  color3f[] primvars:displayColor = [(1, 0.1, 0.1)]\n") + light, .4)
+scene("pane", curves + meshes + quad("Pane", "Clear", "(-0.9, -0.9, 0.2), (0.9, -0.9, 0.2), (0.9, 0.9, 0.2), (-0.9, 0.9, 0.2)"), .4)
 PY
 
 render first.ppm two.usda --mode shaded || {
@@ -180,15 +218,20 @@ for hw in 0 1; do (
     render $k$hw.ppm $k.usda --curve-clip-by s --curve-clip "$(clip $k)" --mode shaded || exit 1
   done
   for k in zigzag coil rough; do render plain-$k$hw.ppm $k.usda --curve-clip-by s --mode shaded || exit 1; done
-  render bundle$hw.ppm bundle.usda --curve-clip-by s --mode shaded ) &
+  for k in bundle meshes pane; do render $k$hw.ppm $k.usda --curve-clip-by s --mode shaded || exit 1; done ) &
   jobs[$hw]=$!
 done
 # Still curves are tubes of the curve tracer only with --curve-clip-by or --curve-color-by.
 for hw in 0 1; do wait ${jobs[$hw]} || fail "an image, hardware=$hw"; done
 grep -q "moving-curves: clip values" "$TMP/bundle0.ppm.log" || fail "the curves are not traced as curves" bundle0.ppm
 if grep -q "shadow rays on hardware swept spheres" "$TMP/bundle1.ppm.log"; then
-  grep -q "through transparent curves on hardware" "$TMP/bundle1.ppm.log" || fail "the swept spheres do not trace the layers" bundle1.ppm
+  for k in bundle meshes; do
+    grep -q "through transparent curves on hardware" "$TMP/${k}1.ppm.log" || fail "the swept spheres do not trace the layers" ${k}1.ppm
+  done
+  grep -q "through transparent curves stay on CUDA: a transparent mesh" "$TMP/pane1.ppm.log" || fail "layers with a transparent mesh are for CUDA" pane1.ppm
 fi
+sed 's/(1, 0.1, 0.1)/(0.1, 0.1, 1)/' "$TMP/wall.usda" > "$TMP/wallblue.usda"
+for k in wall wallblue; do render $k.ppm $k.usda --mode shaded || fail "$k" $k.ppm; done
 for k in two zigzag cut; do
   render pt-$k.ppm $k.usda --curve-clip-by s --curve-clip "$(clip $k)" --path-trace --rt-samples 256 --pt-denoise off || fail "path traced $k" pt-$k.ppm
 done
@@ -213,10 +256,16 @@ for hw in "01":
             wrong = max(wrong, sum(int((abs(image("plain-" + kind + hw)[..., 0][n == c] - v) > 2).sum()) for c, v in want.items()))
         print("%s, hardware=%s: %d of %d pixels with another number of surfaces" % (kind, hw, wrong, seen))
         if seen < 500 or wrong > .006 * seen: bad.append(kind)
-a, b = image("bundle0"), image("bundle1")
-d, seen = abs(a - b).max(2), int((abs(a - a[0, 0]).max(2) > 4).sum())
-print("colours and light: %d of %d pixels differ between CUDA and the hardware, by %d at most" % ((d > 4).sum(), seen, d.max()))
-if seen < 4000 or (d > 4).sum() > .01 * seen: bad.append("colours")
+for k in ("bundle", "meshes", "pane"):
+    a, b = image(k + "0"), image(k + "1")
+    d, seen = abs(a - b).max(2), int((abs(a - a[0, 0]).max(2) > 4).sum())
+    print("%s, coloured and lit: %d of %d pixels differ between CUDA and the hardware, by %d at most" % (k, (d > 4).sum(), seen, d.max()))
+    if seen < 4000 or (d > 4).sum() > .01 * seen: bad.append(k)
+if abs(image("meshes1") - image("bundle1")).max(2).mean() < 5: bad.append("no meshes")
+# A red and a blue wall by displayColor alone, through a clear pane.
+wall = image("wall")[80, 80] - image("wallblue")[80, 80]
+print("displayColor through a pane, red minus blue wall: %s" % wall)
+if wall[0] < 15 or wall[2] > -15: bad.append("displayColor behind")
 def light(f, where):
     v = image(f)[..., 0][where] / 255
     return np.where(v <= .04045, v / 12.92, ((v + .055) / 1.055) ** 2.4).mean()

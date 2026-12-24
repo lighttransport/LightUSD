@@ -130,11 +130,11 @@ bool more;  // there are segments behind the queue's last
 struct Run { int lo, hi, segIn, segOut, state; float tin, tout, slack; };  // state 0: free, 1: ahead, 2: inside, 3: passed
 Run runs[RUNS];
 
-void gather(vec3 o, vec3 d, float tmin) {
+void gather(vec3 o, vec3 d, float tmin, float tmax) {
   rayQueryEXT q;
   queued = 0;
   more = false;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT, 0xFF, o, tmin, d, 1e30);
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT, 0xFF, o, tmin, d, tmax);
   while (rayQueryProceedEXT(q)) {
     const float t = rayQueryGetIntersectionTEXT(q, false);
     if (queued == QUEUE) {
@@ -249,18 +249,19 @@ bool layerAt(int seg, vec3 at, out vec4 c) {
   c = vec4(records[lo_].tint.rgb * c.rgb + records[lo_].glow.rgb, clamp(records[lo_].tint.w * c.w, 0.0, 1.0));
   return records[lo_].mode != 0u;
 }
-// The first surface's segment and t, or -1; what is behind it goes to `behind`.
-int traceLayers(vec3 o, float tmin, vec3 d, out float hitT, out vec4 behind) {
+// The first surface's segment and t, or -1; what is behind it goes to `behind`. Other
+// geometry, if any, is at tmax.
+int traceLayers(vec3 o, float tmin, vec3 d, float tmax, out float hitT, out vec4 behind) {
   int hit = -1, next = 0, seen = 0;
   float now = tmin;
   hitT = 1e30;
   behind = vec4(0.0, 0.0, 0.0, 1.0);
   for (int k = 0; k < RUNS; ++k) runs[k].state = 0;
-  gather(o, d, tmin);
+  gather(o, d, tmin, tmax);
   for (int step = 0; step < 4096; ++step) {
     if (next == queued && more) {
       // The next float: the queue's last must not come again.
-      gather(o, d, uintBitsToFloat(floatBitsToUint(queueT[QUEUE - 1]) + 1u));
+      gather(o, d, uintBitsToFloat(floatBitsToUint(queueT[QUEUE - 1]) + 1u), tmax);
       next = 0;
     }
     const float ahead = next < queued ? queueT[next] : 1e30;
@@ -292,6 +293,7 @@ int traceLayers(vec3 o, float tmin, vec3 d, out float hitT, out vec4 behind) {
       }
       continue;
     }
+    if (t >= tmax) break;
     const int seg = runs[run].state == 1 ? runs[run].segIn : runs[run].segOut;
     ++runs[run].state;
     now = t;
@@ -338,7 +340,7 @@ void main() {
   int seg = -1, tri = -1, hitInst = -1;
   if (LAYERS) {
     vec4 behind;
-    seg = traceLayers(o, rays[at].o.w, d, t, behind);
+    seg = traceLayers(o, rays[at].o.w, d, rays[at].d.w, t, behind);
     layers[at] = behind;
   } else if (clip != 0u) {
     seg = traceClipped(o, rays[at].o.w, d, 1e30, false, t);

@@ -260,10 +260,11 @@ python3 examples/lusdview/render-motion.py \
   strand only: a ray sees a tube twice, however short its segments and wherever it is
   cut. The preview goes on through up to 63 such surfaces. Those behind the first
   one have flat shading, as with meshes, and shadows are those of opaque curves.
-  On swept spheres the hardware traces these surfaces too, for scenes of such curves
-  only, without textures, material graphs, volumes, glass or more than 4 lights with
-  shadows: about 63 ms of GPU time for 1M segments with an opacity of 0.3 at 1080p on
-  an RTX 5060 Ti (CUDA on 8 of its 36 SMs). Otherwise CUDA traces them: 1.3 s.
+  On swept spheres the hardware traces these surfaces too: about 63 ms of GPU time
+  for 1M segments with an opacity of 0.3 at 1080p on an RTX 5060 Ti (CUDA on 8 of its
+  36 SMs) instead of 1.3 s, and 80 ms instead of 670 with a mesh among them that hides
+  a part. CUDA traces them in scenes with transparent meshes, volumes, splats or more than 4 lights
+  with shadows, and if a curve's material has textures, a graph or transmission.
   With `--path-trace`, `--pt-denoise off` keeps thin transparent tubes sharp.
 - Gaussian splat point carriers use analytic ellipses on Vulkan ray query and
   CUDA/HIP. Their BVH metadata is chunked; when point records exceed

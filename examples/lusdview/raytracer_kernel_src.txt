@@ -1485,9 +1485,13 @@ __device__ __noinline__ F3 luCurveColor(int tri, float u, F3 c){
 struct LuPrimaryHit { float t,bu,bv; int tri,inst; };
 __device__ inline float3 luF3(F3 v){ return make_float3(v.x,v.y,v.z); }
 __device__ LuPrimaryHit* luPrimary;
+// With luLayers and other geometry: its hits, traced before the curves, which then
+// are only traced up to there.
+__device__ LuPrimaryHit* luBehind;
 // Swept spheres leave 1<<31 | segment in bu, and a t that is not exact.
 __device__ __noinline__ LuPrimaryHit luPrimaryLoad(size_t at, const Inst* insts, F3 o, F3 d){
   LuPrimaryHit h=luPrimary[at];
+  if (h.tri<0 && luBehind) return luBehind[at];
   const unsigned solve=__float_as_uint(h.bu);
   if (h.tri>=0 && (solve>>31)) {
     h.bu=0.f;
@@ -4551,12 +4555,10 @@ __device__ __noinline__ F3 approxPrimaryLayer(
                                 textures, numTextures);
       emission = mk(fmaxf(g.x, 0.f), fmaxf(g.y, 0.f), fmaxf(g.z, 0.f));
     }
-#if defined(LU_MOVING_CURVES)
-    if (luIsCurve(ht)) {  // swept_spheres.comp has the same shading
+    if (cols) {  // swept_spheres.comp has the same shading for curves
       const F4 c = luVertexColor(ht, ha, bu, bv, cols);
       base = mk(base.x * c.x, base.y * c.y, base.z * c.z);
     }
-#endif
     if (insts) {
       base = mk(base.x * insts[hitInst].tint[0],
                 base.y * insts[hitInst].tint[1],
@@ -4959,11 +4961,13 @@ extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
   luPrimaryRays[(size_t)py*W+px]=LuPrimaryRay{{oo.x,oo.y,oo.z},tmin,{od.x,od.y,od.z},1e30f};
 #else
   LuPrimaryHit h;
-  const float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,luPrimary[(size_t)py*W+px].t,&h.tri,&h.bu,&h.bv,
+  const float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,luBehind?1e30f:luPrimary[(size_t)py*W+px].t,&h.tri,&h.bu,&h.bv,
                      &h.inst LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
                      LU_SAL(numMats) LU_SAL(matTex)
                      LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
-  if (h.tri>=0) { h.t=t; luPrimary[(size_t)py*W+px]=h; }
+  h.t=t;
+  if (luBehind) { luBehind[(size_t)py*W+px]=h; luPrimaryRays[(size_t)py*W+px].tmax=t; }
+  else if (h.tri>=0) luPrimary[(size_t)py*W+px]=h;
 #endif
 }
 #endif
@@ -5822,7 +5826,16 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
 #if defined(LU_MOVING_CURVES)
       else if (luLayers && alphaMode > 1.5f && materialOpacity < 1.f) {
         const float4 l=luLayers[(size_t)py*W+px];
-        outc=add(scale(outc,materialOpacity),add(mk(l.x,l.y,l.z),scale(bg,l.w)));
+        F3 last=bg;
+        if (luBehind && l.w>0.f) {
+          const LuPrimaryHit b=luBehind[(size_t)py*W+px];
+          if (b.tri>=0)
+            last=approxPrimaryLayer(b.tri,b.bu,b.bv,b.inst LU_SAL(cols) LU_SAL(mats),matBase
+                                    LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+                                    LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                    LU_SAL(uvs) LU_SAL(insts));
+        }
+        outc=add(scale(outc,materialOpacity),add(mk(l.x,l.y,l.z),scale(last,l.w)));
       }
 #endif
 #if !defined(LU_LEAN)
