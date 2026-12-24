@@ -1,6 +1,7 @@
 // Map simple layer string/export and flatten operations to core document/session workflows.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {legacyFields} from './layer-json-contract.mjs';
 
 const read = name => JSON.parse(fs.readFileSync(new URL(`./${name}`, import.meta.url)));
 const legacy = read('lightusd-loader-api-inventory.json');
@@ -198,7 +199,7 @@ try {
     oldJSON.metas.unregisteredMetas = {pipelineTag: 'reviewed'};
     const importResult = jsonNext.loadJSON(JSON.stringify(oldJSON));
     assert.equal(importResult.success, true, importResult.error);
-    const importedPrimSpecs = JSON.parse(jsonNext.exportJSON().text).primSpecs;
+    const importedPrimSpecs = legacyFields(JSON.parse(jsonNext.exportJSON().text)).primSpecs;
     assert.deepEqual(importedPrimSpecs, oldJSON.primSpecs,
       'legacy JSON import preserves the tested prim-spec subset');
     const importedUSDA = jsonNext.exportUSDA();
@@ -277,12 +278,17 @@ try {
       assert.equal(typedAssetLegacy.loadLayerFromJSON(typedAssetJSON), true,
         typedAssetLegacy.error());
       assert.equal(typedAssetNext.loadJSON(typedAssetJSON).success, true);
-      assert.deepEqual(JSON.parse(typedAssetNext.exportJSON().text).metas,
+      assert.deepEqual(legacyFields(JSON.parse(typedAssetNext.exportJSON().text)).metas,
         JSON.parse(typedAssetLegacy.layerToJSON()).metas,
         'typed asset metadata imports the authored path like legacy');
       assert.match(typedAssetNext.exportUSDA().text,
         /asset inputFile = @foo\.usda@/,
         'typed asset metadata remains an asset in USDA');
+      const plainAsset = typedAssetNext.exportJSON().text;
+      assert.equal(JSON.parse(plainAsset).metas.customLayerDataTypes.inputFile, 'asset');
+      assert.equal(typedAssetNext.loadJSON(plainAsset).success, true);
+      assert.match(typedAssetNext.exportUSDA().text, /asset inputFile = @foo\.usda@/,
+        'a type hint keeps plain scalar metadata an asset');
       const typedDictionaryJSON = JSON.stringify({typeName: 'Layer',
         metas: {customLayerData: {settings: {type: 'dictionary', value: {
           count: {type: 'int', value: 3},
@@ -296,7 +302,7 @@ try {
       assert.equal(legacyDictionary.customLayerData.settings.type, 'dictionary');
       const importedDictionary = typedAssetNext.loadJSON(typedDictionaryJSON);
       assert.equal(importedDictionary.success, true, importedDictionary.error);
-      assert.deepEqual(JSON.parse(typedAssetNext.exportJSON().text).metas,
+      assert.deepEqual(legacyFields(JSON.parse(typedAssetNext.exportJSON().text)).metas,
         legacyDictionary, 'typed dictionary wrapper and children match legacy');
       const malformedDictionary = JSON.parse(typedDictionaryJSON);
       malformedDictionary.metas.customLayerData.settings.value.count = 3;
@@ -333,12 +339,12 @@ try {
       assert.equal(propertyMetaNext.load(propertyMetaUSDA).success, true);
       const oldProperties = JSON.parse(propertyMetaLegacy.layerToJSON())
         .primSpecs.Root.properties;
-      assert.deepEqual(JSON.parse(propertyMetaNext.exportJSON().text)
+      assert.deepEqual(legacyFields(JSON.parse(propertyMetaNext.exportJSON().text))
         .primSpecs.Root.properties, oldProperties,
       'connection emptiness and canonical property metadata match legacy');
       assert.equal(propertyMetaNext.loadJSON(propertyMetaLegacy.layerToJSON())
         .success, true, 'legacy metadata JSON imports into core');
-      assert.deepEqual(JSON.parse(propertyMetaNext.exportJSON().text)
+      assert.deepEqual(legacyFields(JSON.parse(propertyMetaNext.exportJSON().text))
         .primSpecs.Root.properties, oldProperties,
       'legacy metadata JSON preserves its authored types on core re-export');
     } finally { propertyMetaLegacy.delete(); propertyMetaNext.delete(); }
@@ -352,11 +358,11 @@ try {
       multilineLegacy.error());
       assert.equal(multilineNext.load(multilineMetaBytes).success, true);
       const legacyMeta = JSON.parse(multilineLegacy.layerToJSON()).primSpecs;
-      assert.deepEqual(JSON.parse(multilineNext.exportJSON().text).primSpecs,
+      assert.deepEqual(legacyFields(JSON.parse(multilineNext.exportJSON().text)).primSpecs,
         legacyMeta, 'multiline property documentation matches legacy JSON');
       assert.equal(multilineNext.loadJSON(multilineLegacy.layerToJSON()).success,
         true, 'legacy triple-quoted documentation imports into core');
-      assert.deepEqual(JSON.parse(multilineNext.exportJSON().text).primSpecs,
+      assert.deepEqual(legacyFields(JSON.parse(multilineNext.exportJSON().text)).primSpecs,
         legacyMeta, 'multiline documentation retains its canonical JSON form');
     } finally { multilineLegacy.delete(); multilineNext.delete(); }
     const customSamplesBytes = new Uint8Array(fs.readFileSync(new URL(
@@ -368,7 +374,7 @@ try {
         customSamplesBytes, 'c-core-animation-queries.usda'), true,
       customSamplesLegacy.error());
       assert.equal(customSamplesNext.load(customSamplesBytes).success, true);
-      const actualSamples = JSON.parse(customSamplesNext.exportJSON().text).primSpecs;
+      const actualSamples = legacyFields(JSON.parse(customSamplesNext.exportJSON().text)).primSpecs;
       const legacySamples = JSON.parse(customSamplesLegacy.layerToJSON()).primSpecs;
       // The valid fixture declares custom attributes separately from their
       // samples. Legacy JSON loses the inner attribute name for that form;
@@ -391,7 +397,7 @@ try {
         relationshipBytes, 'c-core-relationships.usda'), true,
       relationshipLegacy.error());
       assert.equal(relationshipNext.load(relationshipBytes).success, true);
-      assert.deepEqual(JSON.parse(relationshipNext.exportJSON().text).primSpecs,
+      assert.deepEqual(legacyFields(JSON.parse(relationshipNext.exportJSON().text)).primSpecs,
         JSON.parse(relationshipLegacy.layerToJSON()).primSpecs,
       'multi-target relationships expose the legacy first-target alias');
     } finally { relationshipLegacy.delete(); relationshipNext.delete(); }
@@ -459,12 +465,12 @@ try {
     } finally { referenceDoc.delete(); }
     assert.equal(oldJSON.primSpecs.Root.properties.label.isCustom, true);
     assert.equal(importedPrimSpecs.Root.properties.label.isCustom, true);
-    assert.deepEqual(JSON.parse(jsonNext.exportJSON().text).metas,
+    assert.deepEqual(legacyFields(JSON.parse(jsonNext.exportJSON().text)).metas,
       oldJSON.metas, 'legacy Layer JSON metadata fields round-trip through core');
     assert.equal(jsonNext.load(jsonSource).success, true);
     const newJSON = jsonNext.exportJSON();
     assert.equal(newJSON.success, true, newJSON.error);
-    const currentJSON = JSON.parse(newJSON.text);
+    const currentJSON = legacyFields(JSON.parse(newJSON.text));
     assert.deepEqual(currentJSON.primSpecs, oldJSON.primSpecs,
       'core layer JSON preserves the legacy prim-spec/property JSON shape');
     assert.deepEqual(currentJSON.metas, originalMetas,
@@ -475,7 +481,7 @@ try {
         'legacy Layer PrimSpec arrays stay in canonical USD text in each JSON mode');
       const newOptioned = jsonNext.exportJSONWithOptions(true, mode);
       assert.equal(newOptioned.success, true, newOptioned.error);
-      const optioned = JSON.parse(newOptioned.text);
+      const optioned = legacyFields(JSON.parse(newOptioned.text));
       assert.deepEqual(optioned.primSpecs, oldOptioned.primSpecs,
         `core layer JSON preserves the legacy prim-spec schema in ${mode} mode`);
       assert.deepEqual(optioned.metas, oldOptioned.metas,

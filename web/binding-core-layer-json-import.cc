@@ -6,6 +6,8 @@
 #include "layer/layer.hh"
 #include "layer/prim-spec.hh"
 #include "layer/arc-reference.hh"
+#include "layer/int64-listop.hh"
+#include "layer/listop-field-table.hh"
 #include "types/type-info.hh"
 #include <algorithm>
 #include <cmath>
@@ -17,6 +19,7 @@ namespace tn = lightusd;
 #include "parser/lexer.hh"
 #include "parser/value-parser.hh"
 #include "parser/ascii-parser.hh"
+#include "writer/dtoa.hh"
 #include "writer/value-printer.hh"
 #include <string_view>
 
@@ -107,10 +110,466 @@ bool ValidateLayerJSONTables(const minijson::Value& root, std::string* error) {
   return true;
 }
 
+// A metadata dictionary and its optional `<key>Types` hints.
+bool ParseDictionaryField(const minijson::Value& record, const std::string& key,
+                          tn::Value* out) {
+  const minijson::Value& field = record[key];
+  size_t value_count = 0;
+  tn::Value parsed;
+  if (!field.is_object() ||
+      !ParseLayerJSONMetadataValue(field, &parsed, 0, &value_count,
+                                   record.find(key + "Types")) ||
+      !parsed.as_dictionary()) return false;
+  *out = std::move(parsed);
+  return true;
+}
+
+bool ParseStringArray(const minijson::Value& encoded,
+                      std::vector<std::string>* out) {
+  if (!encoded.is_array()) return false;
+  out->clear();
+  for (const minijson::Value& item : encoded) {
+    if (!item.is_string()) return false;
+    out->push_back(item.get_string());
+  }
+  return true;
+}
+
+template <class Ops>
+std::vector<std::string>* ListEditItems(const std::string& op, Ops* edits) {
+  return op == "add" ? &edits->added
+      : op == "prepend" ? &edits->prepended
+      : op == "append" ? &edits->appended
+      : op == "delete" ? &edits->deleted
+      : op == "order" ? &edits->ordered : nullptr;
+}
+
+// `[{op, items}]` string list edits, as written by the exporter.
+bool ParseStringListOps(const minijson::Value& operations,
+                        tn::StringListOps* edits) {
+  if (!operations.is_array() || operations.size() == 0) return false;
+  for (const minijson::Value& operation : operations) {
+    std::vector<std::string> items;
+    if (!operation.is_object() || !operation["op"].is_string() ||
+        !ParseStringArray(operation["items"], &items)) return false;
+    const std::string op = operation["op"].get_string();
+    const bool is_explicit = op.empty() || op == "resetToExplicit";
+    if (is_explicit || edits->is_explicit) *edits = tn::StringListOps();
+    edits->authored = true;
+    edits->is_explicit = is_explicit;
+    std::vector<std::string>* list =
+        is_explicit ? &edits->explicit_items : ListEditItems(op, edits);
+    if (!list) return false;
+    list->insert(list->end(), items.begin(), items.end());
+  }
+  return true;
+}
+
+// `unregisteredMetas` and `extensionFields` of a layer, prim or property.
+bool ParseUnknownMetadata(
+    const minijson::Value& record,
+    std::vector<std::pair<std::string, std::string>>* raw,
+    std::vector<tn::DecodedExtensionField>* fields, std::string* error) {
+  const auto fail = [error](const char* message) {
+    if (error) *error = message;
+    return false;
+  };
+  const minijson::Value& unregistered = record["unregisteredMetas"];
+  if (!unregistered.is_null()) {
+    if (!unregistered.is_object())
+      return fail("Layer JSON unregisteredMetas must be an object");
+    for (const auto& entry : *unregistered.object_items()) {
+      if (!entry.value().is_string())
+        return fail("Unregistered Layer JSON metadata must be strings");
+      raw->emplace_back(entry.key, entry.value().get_string());
+    }
+  }
+  const minijson::Value& extensions = record["extensionFields"];
+  if (extensions.is_null()) return true;
+  if (!extensions.is_array())
+    return fail("Layer JSON extensionFields must be an array");
+  for (const minijson::Value& item : extensions) {
+    if (!item.is_object() || !item["name"].is_string() ||
+        item["name"].get_string().empty())
+      return fail("Invalid Layer JSON extension field");
+    tn::DecodedExtensionField field;
+    field.name = item["name"].get_string();
+    field.unregistered =
+        item["unregistered"].is_boolean() && item["unregistered"].get_bool();
+    if (item["source"].is_string())
+      field.unregistered_source = item["source"].get_string();
+    const minijson::Value& list_ops = item["int64ListOps"];
+    if (!list_ops.is_null()) {
+      if (!list_ops.is_array() || list_ops.size() == 0)
+        return fail("Invalid Layer JSON int64 list edits");
+      auto stack = std::make_shared<tn::Int64ListOpStack>();
+      for (const minijson::Value& encoded_op : list_ops) {
+        uint64_t bits = 0;
+        const minijson::Value& lists = encoded_op["lists"];
+        tn::Int64ListOp op;
+        if (!encoded_op["bits"].as_uint64(&bits) || bits > 0x7f ||
+            !lists.is_array() || lists.size() != op.items.size())
+          return fail("Invalid Layer JSON int64 list edits");
+        op.bits = static_cast<uint8_t>(bits);
+        for (size_t i = 0; i < op.items.size(); ++i) {
+          const minijson::Value& list = lists[i];
+          if (list.is_null() && !(op.bits & tn::kInt64ListOpBits[i])) continue;
+          if (!list.is_array())
+            return fail("Invalid Layer JSON int64 list edits");
+          std::vector<int64_t> values;
+          for (const minijson::Value& number : list) {
+            int64_t value = 0;
+            if (!number.as_int64(&value))
+              return fail("Invalid Layer JSON int64 list edits");
+            values.push_back(value);
+          }
+          op.items[i] = tn::Value::MakeInt64Array(
+              tn::ValueArrayView<const int64_t>(values.data(), values.size()));
+        }
+        stack->ops.push_back(std::move(op));
+      }
+      field.value = tn::ApplyInt64ListOps(*stack);
+      field.int64_list_op = std::move(stack);
+    } else if (!item["value"].is_null()) {
+      size_t value_count = 0;
+      const minijson::Value& value = item["value"];
+      if (!value.is_object() || !value["type"].is_string() ||
+          !value.contains("value") ||
+          !ParseLayerJSONMetadataValue(value, &field.value, 0, &value_count))
+        return fail("Invalid Layer JSON extension field value");
+    }
+    fields->push_back(std::move(field));
+  }
+  return true;
+}
+
+// The prim-level `metas` object: metadata other than arcs and variants.
+bool ParsePrimMetadata(const minijson::Value& metas, tn::PrimMetadata* meta,
+                       std::string* error) {
+  const auto fail = [error](const char* message) {
+    if (error) *error = message;
+    return false;
+  };
+  if (metas.is_null()) return true;
+  if (!metas.is_object()) return fail("Layer JSON prim metas must be an object");
+  const auto read_bool = [&](const char* key, bool* out, bool* authored) {
+    const minijson::Value& field = metas[key];
+    if (field.is_null()) return true;
+    if (!field.is_boolean()) return false;
+    *out = field.get_bool();
+    *authored = true;
+    return true;
+  };
+  if (!read_bool("active", &meta->active, &meta->active_authored) ||
+      !read_bool("hidden", &meta->hidden, &meta->hidden_authored) ||
+      !read_bool("instanceable", &meta->instanceable,
+                 &meta->instanceable_authored))
+    return fail("Invalid Layer JSON prim boolean metadata");
+  for (const char* key : {"kind", "doc", "comment", "displayName", "permission"}) {
+    if (!metas[key].is_null() && !metas[key].is_string())
+      return fail("Invalid Layer JSON prim string metadata");
+  }
+  if (metas["kind"].is_string()) {
+    meta->kind() = metas["kind"].get_string();
+    meta->setKindAuthored();
+  }
+  if (metas["doc"].is_string()) {
+    meta->doc() = metas["doc"].get_string();
+    meta->set_doc_authored();
+  }
+  if (metas["comment"].is_string()) {
+    meta->comment() = metas["comment"].get_string();
+    meta->set_comment_authored();
+  }
+  if (metas["displayName"].is_string()) {
+    meta->displayName() = metas["displayName"].get_string();
+    meta->setDisplayNameAuthored();
+  }
+  if (metas["permission"].is_string()) {
+    // Printed as a bare token in USDA.
+    const std::string permission = metas["permission"].get_string();
+    if (permission != "public" && permission != "private")
+      return fail("Invalid Layer JSON prim permission");
+    meta->permission() = permission;
+  }
+  if (!metas["displayGroupOrder"].is_null()) {
+    if (!ParseStringArray(metas["displayGroupOrder"],
+                          &meta->editDisplayGroupOrder()))
+      return fail("Invalid Layer JSON displayGroupOrder");
+    meta->setDisplayGroupOrderAuthored();
+  }
+  if (!metas["primOrder"].is_null()) {
+    if (!ParseStringArray(metas["primOrder"], &meta->editPrimOrder()))
+      return fail("Invalid Layer JSON primOrder");
+    meta->setPrimOrderAuthored();
+  }
+  if (!metas["propertyOrder"].is_null()) {
+    if (!ParseStringArray(metas["propertyOrder"], &meta->editPropertyOrder()))
+      return fail("Invalid Layer JSON propertyOrder");
+    meta->setPropertyOrderAuthored();
+  }
+  if (!metas["apiSchemas"].is_null()) {
+    tn::StringListOps edits;
+    if (!ParseStringListOps(metas["apiSchemas"], &edits))
+      return fail("Invalid Layer JSON apiSchemas list edits");
+    if (!edits.is_explicit) {
+      meta->apiSchemasQualifier() = !edits.prepended.empty() ? "prepend"
+          : !edits.appended.empty() || !edits.added.empty() ? "append"
+          : !edits.deleted.empty() ? "delete" : "prepend";
+    }
+    meta->apiSchemas() = tn::ApplyStringListOp(edits, {});
+    meta->apiSchemaEdits() = std::move(edits);
+    meta->setApiSchemasAuthored();
+  }
+  if (!metas["clipSets"].is_null() &&
+      !ParseStringListOps(metas["clipSets"], &meta->clipSetEdits()))
+    return fail("Invalid Layer JSON clipSets list edits");
+  const minijson::Value& relocates = metas["relocates"];
+  if (!relocates.is_null()) {
+    if (!relocates.is_array())
+      return fail("Layer JSON relocates must be an array");
+    for (const minijson::Value& relocate : relocates) {
+      if (!relocate.is_object() || !relocate["source"].is_string() ||
+          !relocate["target"].is_string())
+        return fail("Invalid Layer JSON relocation record");
+      meta->relocates().emplace_back(relocate["source"].get_string(),
+                                     relocate["target"].get_string());
+    }
+    meta->setRelocatesAuthored();
+  }
+  if (!metas["customData"].is_null()) {
+    if (!ParseDictionaryField(metas, "customData", &meta->customData()))
+      return fail("Invalid Layer JSON prim customData");
+    meta->setCustomDataAuthored();
+  }
+  if (!metas["assetInfo"].is_null()) {
+    if (!ParseDictionaryField(metas, "assetInfo", &meta->assetInfo()))
+      return fail("Invalid Layer JSON prim assetInfo");
+    meta->setAssetInfoAuthored();
+  }
+  if (!metas["sdrMetadata"].is_null()) {
+    if (!ParseDictionaryField(metas, "sdrMetadata", &meta->sdrMetadata()))
+      return fail("Invalid Layer JSON prim sdrMetadata");
+    meta->setSdrMetadataAuthored();
+  }
+  if (!metas["clips"].is_null()) {
+    if (!ParseDictionaryField(metas, "clips", &meta->clips()))
+      return fail("Invalid Layer JSON prim clips");
+    meta->setClipsAuthored();
+  }
+  if (metas["unregisteredMetas"].is_null() && metas["extensionFields"].is_null())
+    return true;
+  return ParseUnknownMetadata(metas, &meta->unknownMeta(),
+                              &meta->unknownFields(), error);
+}
+
+// Spline text is stored and written as is: require one balanced `{...}`.
+bool IsSplineText(const std::string& text) {
+  tn::Lexer lexer(text.data(), text.size());
+  size_t depth = 0;
+  while (true) {
+    const tn::TokenType type = lexer.next().type;
+    if (type == tn::TokenType::OpenBrace) ++depth;
+    else if (type == tn::TokenType::Eof || type == tn::TokenType::Invalid ||
+             depth == 0) return false;
+    else if (type == tn::TokenType::CloseBrace && --depth == 0)
+      return lexer.peek().type == tn::TokenType::Eof;
+  }
+}
+
+// An identifier with an optional `[]`: type names are written to USDA as is.
+bool IsTypeNameText(const std::string& text) {
+  size_t size = text.size();
+  if (size > 2 && text.compare(size - 2, 2, "[]") == 0) size -= 2;
+  if (size == 0 || (text[0] >= '0' && text[0] <= '9')) return false;
+  return std::all_of(text.begin(), text.begin() + static_cast<ptrdiff_t>(size),
+      [](char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9');
+      });
+}
+
+// Every operation of a relationship or connection edit. `apply` receives each
+// one to update the effective targets, in the exporter's order.
+template <class Apply>
+bool ParseTargetEdits(const minijson::Value& operations, tn::ArcListOp* edit,
+                      const Apply& apply) {
+  if (!operations.is_array() || operations.size() == 0) return false;
+  *edit = tn::ArcListOp();
+  edit->authored = true;
+  edit->is_explicit = false;
+  for (const minijson::Value& operation : operations) {
+    std::vector<std::string> items;
+    if (!operation.is_object() || !operation["op"].is_string() ||
+        !ParseStringArray(operation["items"], &items)) return false;
+    const std::string op = operation["op"].get_string();
+    std::vector<std::string>* list = ListEditItems(op, edit);
+    if (!list) return false;
+    std::vector<tn::Path> targets;
+    for (const std::string& item : items) {
+      tn::Path path(item);
+      if (!path.is_valid()) return false;
+      list->push_back(path.str());
+      targets.push_back(std::move(path));
+    }
+    using Op = tn::PrimSpec::RelationshipListOp;
+    apply(targets, op == "add" ? Op::Add : op == "prepend" ? Op::Prepend
+        : op == "append" ? Op::Append : op == "delete" ? Op::Delete
+        : Op::Reorder);
+  }
+  return true;
+}
+
+// Metadata shared by attributes and relationships.
+bool ParsePropertyMetadata(const minijson::Value& metadata, tn::PropMeta* out_meta,
+                           std::string* error) {
+  if (!metadata.is_object()) {
+    if (error) *error = "Layer JSON property metadata must be an object";
+    return false;
+  }
+  tn::PropMeta& meta = *out_meta;
+  const auto copy_string = [&](const char* key, uint32_t flag,
+                               std::string* out, bool canonical = false) {
+    const minijson::Value& field = metadata[key];
+    if (field.is_null()) return true;
+    if (!field.is_string()) return false;
+    if (canonical && !field.get_string().empty() &&
+        field.get_string().front() == '"') {
+      tn::Value parsed;
+      bool parsed_array = false;
+      if (!ParseLayerJSONValue(field, "string", &parsed,
+                               &parsed_array, nullptr)) return false;
+      auto text = parsed.as_string();
+      if (!text) return false;
+      *out = *text;
+    } else {
+      *out = field.get_string();
+    }
+    meta.authored |= flag;
+    return true;
+  };
+  if (!copy_string("interpolation", tn::PropMeta::kInterpolation, &meta.interpolation, true) ||
+      !copy_string("colorSpace", tn::PropMeta::kColorSpace, &meta.colorSpace, true) ||
+      !copy_string("displayName", tn::PropMeta::kDisplayName, &meta.displayName, true) ||
+      !copy_string("displayGroup", tn::PropMeta::kDisplayGroup, &meta.displayGroup, true) ||
+      !copy_string("documentation", tn::PropMeta::kDoc, &meta.doc, true) ||
+      !copy_string("doc", tn::PropMeta::kDoc, &meta.doc, true) ||
+      !copy_string("comment", tn::PropMeta::kComment, &meta.comment, true) ||
+      !copy_string("renderType", tn::PropMeta::kRenderType, &meta.renderType, true) ||
+      !copy_string("connectability", tn::PropMeta::kConnectability, &meta.connectability, true) ||
+      !copy_string("outputName", tn::PropMeta::kOutputName, &meta.outputName, true) ||
+      !copy_string("bindMaterialAs", tn::PropMeta::kBindMaterialAs, &meta.bindMaterialAs, true) ||
+      !copy_string("kind", tn::PropMeta::kKind, &meta.kind, true) ||
+      !copy_string("permission", tn::PropMeta::kPermission, &meta.permission, true)) {
+    if (error) *error = "Invalid Layer JSON string metadata";
+    return false;
+  }
+  const auto copy_bool = [&](const char* key, uint32_t flag, bool* out) {
+    const minijson::Value& field = metadata[key];
+    if (field.is_null()) return true;
+    if (field.is_boolean()) *out = field.get_bool();
+    else if (field.is_string() &&
+             (field.get_string() == "0" || field.get_string() == "1"))
+      *out = field.get_string() == "1";
+    else return false;
+    meta.authored |= flag;
+    return true;
+  };
+  if (!copy_bool("hidden", tn::PropMeta::kHidden, &meta.hidden)) {
+    if (error) *error = "Invalid Layer JSON boolean metadata";
+    return false;
+  }
+  const auto read_int = [&](const char* key, int32_t* out) {
+    const minijson::Value& field = metadata[key];
+    if (field.is_number_integer()) {
+      *out = field.get_int();
+      return true;
+    }
+    if (!field.is_string()) return false;
+    tn::Value parsed;
+    bool parsed_array = false;
+    if (!ParseLayerJSONValue(field, "int", &parsed, &parsed_array, nullptr) ||
+        !parsed.as_int()) return false;
+    *out = *parsed.as_int();
+    return true;
+  };
+  if (!metadata["elementSize"].is_null()) {
+    if (!read_int("elementSize", &meta.elementSize)) {
+      if (error) *error = "Invalid Layer JSON elementSize";
+      return false;
+    }
+    meta.authored |= tn::PropMeta::kElementSize;
+  }
+  if (!metadata["weight"].is_null()) {
+    const minijson::Value& field = metadata["weight"];
+    if (field.is_number()) meta.weight = field.get_double();
+    else if (field.is_string()) {
+      tn::Value parsed;
+      bool parsed_array = false;
+      if (!ParseLayerJSONValue(field, "double", &parsed,
+                               &parsed_array, nullptr) || !parsed.as_double()) {
+        if (error) *error = "Invalid Layer JSON weight";
+        return false;
+      }
+      meta.weight = *parsed.as_double();
+    } else {
+      if (error) *error = "Invalid Layer JSON weight";
+      return false;
+    }
+    meta.authored |= tn::PropMeta::kWeight;
+  }
+  if (!metadata["unauthoredValuesIndex"].is_null()) {
+    if (!read_int("unauthoredValuesIndex", &meta.unauthoredValuesIndex)) {
+      if (error) *error = "Invalid Layer JSON unauthoredValuesIndex";
+      return false;
+    }
+    meta.authored |= tn::PropMeta::kUnauthoredIdx;
+  }
+  const minijson::Value& allowed_tokens = metadata["allowedTokens"];
+  if (!allowed_tokens.is_null()) {
+    if (!allowed_tokens.is_array()) {
+      if (error) *error = "Layer JSON allowedTokens must be an array";
+      return false;
+    }
+    for (const minijson::Value& token : allowed_tokens) {
+      if (!token.is_string()) {
+        if (error) *error = "Layer JSON allowedTokens must contain strings";
+        return false;
+      }
+      meta.allowedTokens.push_back(token.get_string());
+    }
+    meta.authored |= tn::PropMeta::kAllowedTokens;
+  }
+  const auto copy_dictionary = [&](const char* key, uint32_t flag,
+                                   tn::Value* out) {
+    const minijson::Value& field = metadata[key];
+    if (field.is_null()) return true;
+    if (!ParseDictionaryField(metadata, key, out)) return false;
+    meta.authored |= flag;
+    return true;
+  };
+  if (!copy_dictionary("customData", tn::PropMeta::kCustomData,
+                       &meta.customData) ||
+      !copy_dictionary("assetInfo", tn::PropMeta::kAssetInfo,
+                       &meta.assetInfo) ||
+      !copy_dictionary("sdrMetadata", tn::PropMeta::kSdrMetadata,
+                       &meta.sdrMetadata)) {
+    if (error) *error = "Invalid Layer JSON property dictionary metadata";
+    return false;
+  }
+  if (!ParseUnknownMetadata(metadata, &meta.unknownMeta, &meta.unknownFields,
+                            error)) return false;
+  if (!meta.unknownMeta.empty() || !meta.unknownFields.empty())
+    meta.authored |= tn::PropMeta::kUnknownMeta;
+  return true;
+}
+
+// Opens the prim (or the root of a variant option) and reads its own opinions,
+// leaving it open. Children and variant contents are up to the caller.
 bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builder,
-                        size_t depth, size_t* prim_count, size_t prim_limit,
-                        std::string* error) {
-  if (!encoded.is_object() || !builder || depth > 1024 || !prim_count ||
+                        const char* root_name, size_t* prim_count,
+                        size_t prim_limit, std::string* error) {
+  if (!encoded.is_object() || !builder || !prim_count ||
       ++*prim_count > prim_limit) {
     if (error) *error = "Invalid Layer JSON prim or nesting/count limit exceeded";
     return false;
@@ -131,11 +590,16 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
     if (error) *error = "Invalid Layer JSON prim specifier";
     return false;
   }
-  if (name.empty() || builder->begin_prim(name, type_name, specifier) == UINT32_MAX) {
+  if (name.empty() || builder->begin_prim(root_name ? root_name : name, type_name,
+                                          specifier) == UINT32_MAX) {
     if (error) *error = "Invalid Layer JSON prim name or hierarchy";
     return false;
   }
   tn::PrimSpec* prim = builder->current();
+  if (!ParsePrimMetadata(encoded["metas"], &prim->meta(), error)) {
+    builder->end_prim();
+    return false;
+  }
   const auto parse_path_ops = [&](const char* field,
                                   std::vector<std::string>* effective,
                                   tn::ArcListOp* edit,
@@ -165,13 +629,15 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
           const std::string asset = encoded_path["assetPath"].get_string();
           const std::string encoded_prim = encoded_path["primPath"].get_string();
           const std::string path = encoded_prim == "#INVALID#" ? "" : encoded_prim;
-          if ((asset.empty() && path.empty()) ||
+          // `<>` targets the default prim of the referencing layer.
+          const bool self_reference = asset.empty() && encoded_prim == "#INVALID#";
+          if ((asset.empty() && path.empty() && !self_reference) ||
               (!path.empty() && !tn::Path(path).is_valid())) {
             if (error) *error = std::string("Invalid Layer JSON ") + field + " target";
             return false;
           }
           std::string arc = asset.empty() ? "" : "@" + asset + "@";
-          if (!path.empty()) arc += "<" + path + ">";
+          if (!path.empty() || self_reference) arc += "<" + path + ">";
           if (!encoded_path["offset"].is_null() || !encoded_path["scale"].is_null()) {
             const minijson::Value& encoded_offset = encoded_path["offset"];
             const minijson::Value& encoded_scale = encoded_path["scale"];
@@ -186,11 +652,9 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
           }
           if (encoded_path.contains("customData")) {
             tn::Value custom_data;
-            size_t value_count = 0;
             if (std::strcmp(field, "references") != 0 ||
-                !encoded_path["customData"].is_object() ||
-                !ParseLayerJSONMetadataValue(encoded_path["customData"],
-                    &custom_data, 0, &value_count) || !custom_data.as_dictionary()) {
+                !ParseDictionaryField(encoded_path, "customData",
+                                      &custom_data)) {
               if (error) *error = "Invalid Layer JSON reference customData";
               return false;
             }
@@ -341,6 +805,28 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
       prim->meta().variantSets().push_back(std::move(set));
     }
   }
+  const minijson::Value& set_options = encoded["variantSetOptions"];
+  if (!set_options.is_null()) {
+    // The caller fills in the options; sets without a declaration start here.
+    bool valid = set_options.is_array();
+    for (const minijson::Value& item : set_options) {
+      valid = valid && item.is_object() && item["name"].is_string() &&
+              !item["name"].get_string().empty() && item["options"].is_array();
+      if (!valid) break;
+      const std::string set_name = item["name"].get_string();
+      auto& sets = prim->meta().variantSets();
+      if (std::none_of(sets.begin(), sets.end(),
+              [&](const tn::PrimVariantSetData& set) { return set.name == set_name; })) {
+        sets.emplace_back();
+        sets.back().name = set_name;
+      }
+    }
+    if (!valid) {
+      if (error) *error = "Invalid Layer JSON variantSetOptions";
+      builder->end_prim();
+      return false;
+    }
+  }
   const minijson::Value& encoded_variants = encoded["variants"];
   if (!encoded_variants.is_null()) {
     if (!encoded_variants.is_object()) {
@@ -372,6 +858,16 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
     builder->end_prim();
     return false;
   }
+  const auto parse_spline = [&](const minijson::Value& spline,
+                                const std::string& prop_name) {
+    if (spline.is_null()) return true;
+    if (!spline.is_string() || !IsSplineText(spline.get_string())) {
+      if (error) *error = "Invalid Layer JSON spline";
+      return false;
+    }
+    prim->set_spline_source(prop_name, spline.get_string());
+    return true;
+  };
   if (const auto* items = properties.object_items()) {
     for (const auto& item : *items) {
       const std::string& prop_name = item.key;
@@ -449,27 +945,59 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
         }
         const bool explicit_empty = targets.empty() &&
             (blocked || value_type == "pathVector");
-        prim->set_relationship_targets(prop_name, std::move(targets));
-        if (explicit_empty) {
+        prim->set_relationship_targets(prop_name, {});
+        const auto apply = [&](const std::vector<tn::Path>& items,
+                               tn::PrimSpec::RelationshipListOp op) {
+          prim->apply_relationship_list_op(prop_name, items, op);
+        };
+        if (!relation["listEdits"].is_null()) {
+          if (!ParseTargetEdits(relation["listEdits"],
+                                &prim->ensure_relationship_edit(prop_name),
+                                apply)) {
+            if (error) *error = "Invalid Layer JSON relationship list edits";
+            builder->end_prim();
+            return false;
+          }
+        } else if (explicit_empty) {
           tn::ArcListOp& edit = prim->ensure_relationship_edit(prop_name);
           edit.authored = true;
           edit.is_explicit = true;
           edit.is_value_block = blocked;
         } else if (list_qualifier != "resetToExplicit") {
           tn::ArcListOp& edit = prim->ensure_relationship_edit(prop_name);
+          edit = tn::ArcListOp();
           edit.authored = true;
           edit.is_explicit = false;
-          const std::vector<tn::Path>* authored_targets = prim->relationship(prop_name);
-          std::vector<std::string>* operation = list_qualifier == "add" ? &edit.added
-              : list_qualifier == "append" ? &edit.appended
-              : list_qualifier == "prepend" ? &edit.prepended
-              : list_qualifier == "delete" ? &edit.deleted : &edit.ordered;
-          if (authored_targets) {
-            for (const tn::Path& target : *authored_targets)
-              operation->push_back(target.str());
-          }
+          std::vector<std::string>* operation =
+              ListEditItems(list_qualifier, &edit);
+          for (const tn::Path& target : targets)
+            operation->push_back(target.str());
+          using Op = tn::PrimSpec::RelationshipListOp;
+          apply(targets, list_qualifier == "add" ? Op::Add
+              : list_qualifier == "append" ? Op::Append
+              : list_qualifier == "prepend" ? Op::Prepend
+              : list_qualifier == "delete" ? Op::Delete : Op::Reorder);
+        } else {
+          prim->set_relationship_targets(prop_name, std::move(targets));
         }
-        prim->set_relationship_flags(prop_name, custom ? tn::PropSlot::kFlagCustom : 0);
+        uint16_t rel_flags = custom ? tn::PropSlot::kFlagCustom : 0;
+        if (relation["variability"].is_string() &&
+            relation["variability"].get_string() == "varying")
+          rel_flags |= tn::PropSlot::kFlagVariabilityAuthored |
+                       tn::PropSlot::kFlagVarying;
+        prim->set_relationship_flags(prop_name, rel_flags);
+        const minijson::Value& rel_metadata = relation["metadata"];
+        if (!rel_metadata.is_null() &&
+            !ParsePropertyMetadata(rel_metadata,
+                &prim->ensure_property_meta(prop_name), error)) {
+          builder->end_prim();
+          return false;
+        }
+        if (relation["default"].is_string()) {
+          tn::PropMeta& meta = prim->ensure_property_meta(prop_name);
+          meta.relDefault = relation["default"].get_string();
+          meta.authored |= tn::PropMeta::kRelDefault;
+        }
         continue;
       }
       if (property_type == "emptyAttribute") {
@@ -481,16 +1009,29 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
         const std::string attr_type = prop["typeName"].get_string();
         bool is_array = false;
         const tn::TypeId type = tn::ParseTypeName(attr_type, is_array);
-        if (type == tn::TypeId::Invalid) {
+        // A declaration may name an extension type; there is no value to read.
+        if (type == tn::TypeId::Invalid && !IsTypeNameText(attr_type)) {
           if (error) *error = "Unsupported Layer JSON empty attribute type";
           builder->end_prim();
           return false;
         }
         const tn::PropNameId name_id = tn::GetPropNameTable().intern(prop_name);
+        const bool uniform = prop["variability"].is_string() &&
+                             prop["variability"].get_string() == "uniform";
         prim->add_property_slot(name_id, type,
             static_cast<uint16_t>((custom ? tn::PropSlot::kFlagCustom : 0) |
+                (uniform ? tn::PropSlot::kFlagUniform : 0) |
                 (is_array ? tn::PropSlot::kFlagArray : 0)));
         prim->set_property_type_name(prop_name, attr_type);
+        if (prop["timeSamples"].is_array())
+          prim->mark_property_time_sampled(name_id);
+        if ((!prop["metadata"].is_null() &&
+             !ParsePropertyMetadata(prop["metadata"],
+                 &prim->ensure_property_meta(prop_name), error)) ||
+            !parse_spline(prop["spline"], prop_name)) {
+          builder->end_prim();
+          return false;
+        }
         continue;
       }
       if (property_type != "attribute" && property_type != "connection") {
@@ -507,11 +1048,6 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
       const std::string attr_type = attribute["typeName"].get_string();
       bool is_array = false;
       const tn::TypeId type = tn::ParseTypeName(attr_type, is_array);
-      if (type == tn::TypeId::Invalid) {
-        if (error) *error = "Unsupported Layer JSON attribute type: " + attr_type;
-        builder->end_prim();
-        return false;
-      }
       uint16_t flags = custom ? tn::PropSlot::kFlagCustom : 0;
       if (is_array) flags |= tn::PropSlot::kFlagArray;
       if (attribute["variability"].is_string() &&
@@ -524,6 +1060,13 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
                                  attribute["valueType"].get_string() == "blocked";
       const bool has_samples = attribute["hasTimeSamples"].is_boolean() &&
                                attribute["hasTimeSamples"].get_bool();
+      // Connections and blocks do not need a type that has a value codec.
+      if (type == tn::TypeId::Invalid &&
+          (has_value || has_samples || !IsTypeNameText(attr_type))) {
+        if (error) *error = "Unsupported Layer JSON attribute type: " + attr_type;
+        builder->end_prim();
+        return false;
+      }
       std::string edit_text;
       tn::ArrayEditData edit_data;
       bool array_edit = false;
@@ -567,7 +1110,9 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
         prim->add_property_slot(name_id, type, flags);
         if (has_samples) prim->mark_property_time_sampled(name_id);
       }
-      prim->set_property_type_name(prop_name, attr_type);
+      // "unknown" is the exporter's name for a block without a declared type.
+      if (type != tn::TypeId::Invalid || attr_type != "unknown")
+        prim->set_property_type_name(prop_name, attr_type);
       if (property_type == "connection") {
         std::vector<tn::Path> targets;
         if (attribute["connection"].is_string()) {
@@ -596,166 +1141,51 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
         }
         // Legacy exports an attribute authoring both a value and `.connect`
         // as a targetless "connection" record carrying only the value.
-        if (targets.empty() && !has_value && !blocked_value && !has_samples) {
+        const minijson::Value& edits = attribute["connectionEdits"];
+        const bool connection_block =
+            attribute["connectionBlocked"].is_boolean() &&
+            attribute["connectionBlocked"].get_bool();
+        if (!edits.is_null()) {
+          prim->set_connection_targets(prop_name, {});
+          if (!ParseTargetEdits(edits, &prim->ensure_connection_edit(prop_name),
+                  [&](const std::vector<tn::Path>& items,
+                      tn::PrimSpec::RelationshipListOp op) {
+                    prim->apply_connection_list_op(prop_name, items, op);
+                  })) {
+            if (error) *error = "Invalid Layer JSON connection list edits";
+            builder->end_prim();
+            return false;
+          }
+        } else if (targets.empty() && connection_block) {
+          prim->set_connection_block(prop_name);
+          tn::ArcListOp& edit = prim->ensure_connection_edit(prop_name);
+          edit.authored = true;
+          edit.is_explicit = true;
+        } else if (targets.empty() && !has_value && !blocked_value &&
+                   !has_samples) {
           if (error) *error = "Layer JSON connection has no targets";
           builder->end_prim();
           return false;
         }
-        if (!targets.empty())
+        if (edits.is_null() && !targets.empty())
           prim->set_connection_targets(prop_name, std::move(targets));
       }
       const minijson::Value& metadata = attribute["metadata"];
       if (!metadata.is_null()) {
-        if (!metadata.is_object()) {
-          if (error) *error = "Layer JSON attribute metadata must be an object";
-          builder->end_prim();
-          return false;
-        }
-        tn::PropMeta& meta = prim->ensure_property_meta(prop_name);
-        const auto copy_string = [&](const char* key, uint32_t flag,
-                                     std::string* out, bool canonical = false) {
-          const minijson::Value& field = metadata[key];
-          if (field.is_null()) return true;
-          if (!field.is_string()) return false;
-          if (canonical && !field.get_string().empty() &&
-              field.get_string().front() == '"') {
-            tn::Value parsed;
-            bool parsed_array = false;
-            if (!ParseLayerJSONValue(field, "string", &parsed,
-                                     &parsed_array, nullptr)) return false;
-            auto text = parsed.as_string();
-            if (!text) return false;
-            *out = *text;
-          } else {
-            *out = field.get_string();
-          }
-          meta.authored |= flag;
-          return true;
-        };
-        if (!copy_string("interpolation", tn::PropMeta::kInterpolation, &meta.interpolation, true) ||
-            !copy_string("colorSpace", tn::PropMeta::kColorSpace, &meta.colorSpace, true) ||
-            !copy_string("displayName", tn::PropMeta::kDisplayName, &meta.displayName, true) ||
-            !copy_string("displayGroup", tn::PropMeta::kDisplayGroup, &meta.displayGroup, true) ||
-            !copy_string("documentation", tn::PropMeta::kDoc, &meta.doc, true) ||
-            !copy_string("doc", tn::PropMeta::kDoc, &meta.doc, true) ||
-            !copy_string("comment", tn::PropMeta::kComment, &meta.comment, true) ||
-            !copy_string("renderType", tn::PropMeta::kRenderType, &meta.renderType, true) ||
-            !copy_string("connectability", tn::PropMeta::kConnectability, &meta.connectability, true) ||
-            !copy_string("outputName", tn::PropMeta::kOutputName, &meta.outputName, true) ||
-            !copy_string("bindMaterialAs", tn::PropMeta::kBindMaterialAs, &meta.bindMaterialAs, true) ||
-            !copy_string("kind", tn::PropMeta::kKind, &meta.kind, true) ||
-            !copy_string("permission", tn::PropMeta::kPermission, &meta.permission, true)) {
-          if (error) *error = "Invalid Layer JSON string metadata";
-          builder->end_prim();
-          return false;
-        }
-        const auto copy_bool = [&](const char* key, uint32_t flag, bool* out) {
-          const minijson::Value& field = metadata[key];
-          if (field.is_null()) return true;
-          if (field.is_boolean()) *out = field.get_bool();
-          else if (field.is_string() &&
-                   (field.get_string() == "0" || field.get_string() == "1"))
-            *out = field.get_string() == "1";
-          else return false;
-          meta.authored |= flag;
-          return true;
-        };
-        if (!copy_bool("hidden", tn::PropMeta::kHidden, &meta.hidden)) {
-          if (error) *error = "Invalid Layer JSON boolean metadata";
-          builder->end_prim();
-          return false;
-        }
-        const auto read_int = [&](const char* key, int32_t* out) {
-          const minijson::Value& field = metadata[key];
-          if (field.is_number_integer()) {
-            *out = field.get_int();
-            return true;
-          }
-          if (!field.is_string()) return false;
-          tn::Value parsed;
-          bool parsed_array = false;
-          if (!ParseLayerJSONValue(field, "int", &parsed, &parsed_array, nullptr) ||
-              !parsed.as_int()) return false;
-          *out = *parsed.as_int();
-          return true;
-        };
-        if (!metadata["elementSize"].is_null()) {
-          if (!read_int("elementSize", &meta.elementSize)) {
-            if (error) *error = "Invalid Layer JSON elementSize";
-            builder->end_prim();
-            return false;
-          }
-          meta.authored |= tn::PropMeta::kElementSize;
-        }
-        if (!metadata["weight"].is_null()) {
-          const minijson::Value& field = metadata["weight"];
-          if (field.is_number()) meta.weight = field.get_double();
-          else if (field.is_string()) {
-            tn::Value parsed;
-            bool parsed_array = false;
-            if (!ParseLayerJSONValue(field, "double", &parsed,
-                                     &parsed_array, nullptr) || !parsed.as_double()) {
-              if (error) *error = "Invalid Layer JSON weight";
-              builder->end_prim();
-              return false;
-            }
-            meta.weight = *parsed.as_double();
-          } else {
-            if (error) *error = "Invalid Layer JSON weight";
-            builder->end_prim();
-            return false;
-          }
-          meta.authored |= tn::PropMeta::kWeight;
-        }
-        if (!metadata["unauthoredValuesIndex"].is_null()) {
-          if (!read_int("unauthoredValuesIndex", &meta.unauthoredValuesIndex)) {
-            if (error) *error = "Invalid Layer JSON unauthoredValuesIndex";
-            builder->end_prim();
-            return false;
-          }
-          meta.authored |= tn::PropMeta::kUnauthoredIdx;
-        }
-        const minijson::Value& allowed_tokens = metadata["allowedTokens"];
-        if (!allowed_tokens.is_null()) {
-          if (!allowed_tokens.is_array()) {
-            if (error) *error = "Layer JSON allowedTokens must be an array";
-            builder->end_prim();
-            return false;
-          }
-          for (const minijson::Value& token : allowed_tokens) {
-            if (!token.is_string()) {
-              if (error) *error = "Layer JSON allowedTokens must contain strings";
-              builder->end_prim();
-              return false;
-            }
-            meta.allowedTokens.push_back(token.get_string());
-          }
-          meta.authored |= tn::PropMeta::kAllowedTokens;
-        }
-        const auto copy_dictionary = [&](const char* key, uint32_t flag,
-                                         tn::Value* out) {
-          const minijson::Value& field = metadata[key];
-          if (field.is_null()) return true;
-          size_t value_count = 0;
-          tn::Value parsed;
-          if (!field.is_object() ||
-              !ParseLayerJSONMetadataValue(field, &parsed, 0, &value_count) ||
-              !parsed.as_dictionary()) return false;
-          *out = std::move(parsed);
-          meta.authored |= flag;
-          return true;
-        };
-        if (!copy_dictionary("customData", tn::PropMeta::kCustomData,
-                             &meta.customData) ||
-            !copy_dictionary("assetInfo", tn::PropMeta::kAssetInfo,
-                             &meta.assetInfo) ||
-            !copy_dictionary("sdrMetadata", tn::PropMeta::kSdrMetadata,
-                             &meta.sdrMetadata)) {
-          if (error) *error = "Invalid Layer JSON property dictionary metadata";
+        if (!ParsePropertyMetadata(metadata,
+                                   &prim->ensure_property_meta(prop_name),
+                                   error)) {
           builder->end_prim();
           return false;
         }
       }
+      if (!parse_spline(attribute["spline"], prop_name)) {
+        builder->end_prim();
+        return false;
+      }
+      if (!has_samples && attribute["timeSamples"].is_array())
+        prim->mark_property_time_sampled(
+            tn::GetPropNameTable().intern(prop_name));
       if (has_samples) {
         const minijson::Value& samples = attribute["timeSamples"];
         if (!samples.is_array()) {
@@ -786,25 +1216,177 @@ bool ParseLayerJSONPrim(const minijson::Value& encoded, tn::LayerBuilder* builde
       }
     }
   }
-  const minijson::Value& children = encoded["children"];
-  if (!children.is_null()) {
-    if (!children.is_object()) {
-      if (error) *error = "Layer JSON children must be an object";
-      builder->end_prim();
-      return false;
+  return true;
+}
+
+// Moves the opinions of a finished option root into the option itself, where
+// the USDA parser puts them. What stays on `root` needs a content layer.
+void LiftVariantOption(tn::PrimSpec* root, tn::PrimVariantData* out) {
+  tn::PrimMetadata& meta = root->meta();
+  out->authoredPropertyNames = root->authored_property_names();
+  if (meta.active_authored) {
+    out->active = std::exchange(meta.active, true);
+    out->active_authored = std::exchange(meta.active_authored, false);
+  }
+  if (meta.hidden_authored) {
+    out->hidden = std::exchange(meta.hidden, false);
+    out->hidden_authored = std::exchange(meta.hidden_authored, false);
+  }
+  out->references = meta.references.get();
+  out->payloads = meta.payloads.get();
+  out->inherits = meta.inherits.get();
+  out->specializes = meta.specializes.get();
+  meta.references.clear();
+  meta.payloads.clear();
+  meta.inherits.clear();
+  meta.specializes.clear();
+  if (meta.arc_edits()) {
+    out->arc_edits = std::make_shared<const tn::ArcListOps>(*meta.arc_edits());
+    meta.clear_arc_edits();
+  }
+  if (meta.has_ext()) {
+    if (!meta.doc().empty()) {
+      out->doc = std::exchange(meta.doc(), std::string());
+      meta.set_doc_authored(false);
     }
-    if (const auto* items = children.object_items()) {
-      for (const auto& child : *items) {
-        if (child.key != child.value()["name"].get_string() ||
-            !ParseLayerJSONPrim(child.value(), builder, depth + 1, prim_count,
-                                prim_limit, error)) {
-          builder->end_prim();
-          return false;
-        }
+    if (!meta.kind().empty()) {
+      out->kind = std::exchange(meta.kind(), std::string());
+      meta.setKindAuthored(false);
+    }
+    out->variantSelections = std::move(meta.variantSelections());
+    meta.variantSelections().clear();
+    meta.setVariantSelectionsAuthored(false);
+    meta.variantSelection.clear();
+    // Nested sets are the ones with contents; the rest is only the edit.
+    for (tn::PrimVariantSetData& set : meta.variantSets()) {
+      if (!set.variants.empty()) out->variantSets.push_back(std::move(set));
+    }
+    meta.variantSets().clear();
+    out->variantSetNameEdits =
+        std::exchange(meta.variantSetNameEdits(), tn::StringListOps());
+    out->unknownMeta = std::move(meta.unknownMeta());
+    out->unknownFields = std::move(meta.unknownFields());
+    meta.unknownMeta().clear();
+    meta.unknownFields().clear();
+    meta.trim_ext();
+  }
+  const std::vector<tn::PropSlot> slots = root->properties().slots();
+  for (const tn::PropSlot& slot : slots) {
+    const tn::Value* value = root->property_value(slot.name_id);
+    const std::string* declared = root->property_type_name(slot.name_id);
+    if (!value || (value->is_block() && declared) || slot.is_time_sampled() ||
+        root->property_meta(slot.name_id) || root->connection(slot.name_id) ||
+        root->connection_edit(slot.name_id) ||
+        root->spline_source(slot.name_id) ||
+        (declared && *declared !=
+             tn::PrintTypeName(value->type_id(), value->is_array())))
+      continue;
+    const std::string name(tn::GetPropNameTable().get(slot.name_id));
+    out->properties.emplace_back(name, *value, slot.flags);
+    root->remove_property(slot.name_id);
+  }
+  for (const std::string& name : root->relationship_names()) {
+    const auto* targets = root->relationship(name);
+    if (!targets || targets->empty() || root->property_meta(name) ||
+        root->relationship_edits().count(name)) continue;
+    out->relationships[name] = *targets;
+    if (const uint16_t flags = root->relationship_flags(name))
+      out->relationshipFlags[name] = flags;
+    root->remove_relationship(name);
+  }
+}
+
+// A prim subtree with its variant contents, walked with an explicit stack. The
+// body of each option is built in a layer of its own under "/__self__".
+bool ParseLayerJSONPrimTree(const minijson::Value& root, tn::LayerBuilder* builder,
+                            size_t* prim_count, size_t prim_limit,
+                            std::string* error) {
+  struct Frame {
+    const minijson::Value* encoded = nullptr;
+    tn::LayerBuilder* builder = nullptr;
+    // Variant options only.
+    std::unique_ptr<tn::Layer> layer;
+    std::unique_ptr<tn::LayerBuilder> layer_builder;
+    std::string set_name;
+    size_t set_index = 0, option_index = 0, child_index = 0;
+  };
+  std::vector<Frame> stack;
+  const auto fail = [error](const char* message) {
+    if (error) *error = message;
+    return false;
+  };
+  const auto open = [&](Frame frame) {
+    if (stack.size() > 1024)
+      return fail("Invalid Layer JSON prim or nesting/count limit exceeded");
+    if (!ParseLayerJSONPrim(*frame.encoded, frame.builder,
+                            frame.layer ? "__self__" : nullptr, prim_count,
+                            prim_limit, error)) return false;
+    const minijson::Value& children = (*frame.encoded)["children"];
+    if (!children.is_null() && !children.is_object())
+      return fail("Layer JSON children must be an object");
+    stack.push_back(std::move(frame));
+    return true;
+  };
+  Frame first;
+  first.encoded = &root;
+  first.builder = builder;
+  if (!open(std::move(first))) return false;
+  while (!stack.empty()) {
+    Frame& frame = stack.back();
+    const minijson::Value& sets = (*frame.encoded)["variantSetOptions"];
+    if (frame.set_index < sets.size()) {
+      const minijson::Value& set = sets[frame.set_index];
+      const minijson::Value& options = set["options"];
+      if (frame.option_index >= options.size()) {
+        frame.option_index = 0;
+        ++frame.set_index;
+        continue;
       }
+      Frame option;
+      option.encoded = &options[frame.option_index++];
+      option.layer = std::make_unique<tn::Layer>();
+      option.layer_builder = std::make_unique<tn::LayerBuilder>(*option.layer);
+      option.builder = option.layer_builder.get();
+      option.set_name = set["name"].get_string();
+      if (!open(std::move(option))) return false;
+      continue;
+    }
+    const auto* children = (*frame.encoded)["children"].object_items();
+    if (children && frame.child_index < children->size()) {
+      const auto& child = (*children)[frame.child_index++];
+      if (child.key != child.value()["name"].get_string())
+        return fail("Layer JSON child prim key must match its name");
+      Frame next;
+      next.encoded = &child.value();
+      next.builder = frame.builder;
+      if (!open(std::move(next))) return false;
+      continue;
+    }
+    if (!frame.layer) {
+      frame.builder->end_prim();
+      stack.pop_back();
+      continue;
+    }
+    tn::PrimVariantData data;
+    data.name = (*frame.encoded)["name"].get_string();
+    tn::PrimSpec* self = frame.builder->current();
+    LiftVariantOption(self, &data);
+    const bool has_content = self->child_count() != 0 ||
+        !self->type_name().empty() || !self->properties().slots().empty() ||
+        !self->relationship_names().empty() || self->meta().has_ext() ||
+        self->meta().instanceable_authored;
+    frame.builder->end_prim();
+    frame.builder->finalize();
+    if (has_content) data.content = std::shared_ptr<tn::Layer>(std::move(frame.layer));
+    const std::string set_name = std::move(frame.set_name);
+    stack.pop_back();
+    for (tn::PrimVariantSetData& set :
+         stack.back().builder->current()->meta().variantSets()) {
+      if (set.name != set_name) continue;
+      set.variants.push_back(std::move(data));
+      break;
     }
   }
-  builder->end_prim();
   return true;
 }
 
@@ -943,31 +1525,25 @@ int32_t LayerDocument::loadJSON(const uint8_t* bytes, uint32_t size) {
             !relocate["target"].is_string())
           return failJSON_("Invalid Layer JSON relocation record");
         tn::Path source = tn::Path::Parse(relocate["source"].get_string());
-        tn::Path target = tn::Path::Parse(relocate["target"].get_string());
-        if (!source.is_valid() || !target.is_valid())
+        // An empty target removes the source prim.
+        const std::string target_text = relocate["target"].get_string();
+        tn::Path target = tn::Path::Parse(target_text);
+        if (!source.is_valid() || (!target_text.empty() && !target.is_valid()))
           return failJSON_("Invalid Layer JSON relocation path");
-        meta.relocates.emplace_back(source.str(), target.str());
+        meta.relocates.emplace_back(
+            source.str(), target_text.empty() ? std::string() : target.str());
       }
       meta.relocates_set = true;
     }
-    const minijson::Value& unregistered = metadata["unregisteredMetas"];
-    if (!unregistered.is_null()) {
-      if (!unregistered.is_object())
-        return failJSON_("Layer JSON unregisteredMetas must be an object");
-      for (const auto& entry : *unregistered.object_items()) {
-        if (!entry.value().is_string())
-          return failJSON_("Unregistered Layer JSON metadata must be strings");
-        meta.unknownMeta.emplace_back(entry.key, entry.value().get_string());
-      }
-    }
+    std::string unknown_error;
+    if (!ParseUnknownMetadata(metadata, &meta.unknownMeta, &meta.unknownFields,
+                              &unknown_error))
+      return failJSON_(unknown_error.c_str());
     const auto read_dictionary = [&](const char* key, tn::Value* value,
                                      bool* authored) {
       const minijson::Value& field = metadata[key];
       if (field.is_null()) return true;
-      if (!field.is_object()) return false;
-      size_t value_count = 0;
-      if (!ParseLayerJSONMetadataValue(field, value, 0, &value_count))
-        return false;
+      if (!ParseDictionaryField(metadata, key, value)) return false;
       *authored = true;
       return true;
     };
@@ -989,8 +1565,8 @@ int32_t LayerDocument::loadJSON(const uint8_t* bytes, uint32_t size) {
           item.key != item.value()["name"].get_string())
         return failJSON_("Layer JSON root prim key must match its name");
       std::string error;
-      if (!ParseLayerJSONPrim(item.value(), &builder, 0, &prim_count,
-                              1000000, &error))
+      if (!ParseLayerJSONPrimTree(item.value(), &builder, &prim_count, 1000000,
+                                  &error))
         return failJSON_(error.c_str());
     }
   }

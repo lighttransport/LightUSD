@@ -1047,6 +1047,17 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_data_loss.cc
     )
     target_link_libraries(test_data_loss PRIVATE lightusd_core)
+    # The importer is part of the WASM binding; it builds natively as well.
+    add_executable(test_layer_json
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_layer_json.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-assets.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-layer.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-layer-json-export.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-layer-json-import.cc
+    )
+    target_include_directories(test_layer_json PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/c-api)
+    target_link_libraries(test_layer_json PRIVATE lightusd_c lightusd_core)
     add_executable(test_spill_array
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_spill_array.cc
     )
@@ -2203,6 +2214,8 @@ if(LIGHTUSD_BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_data_loss COMMAND test_data_loss
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_layer_json COMMAND test_layer_json
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_spill_array COMMAND test_spill_array
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_load_rules COMMAND test_load_rules
@@ -2291,6 +2304,7 @@ if(LIGHTUSD_BUILD_TESTS)
          core_test_crate_limits
          core_test_usd_io
          core_test_data_loss
+         core_test_layer_json
          core_test_spill_array
          core_test_load_rules
          core_test_path_expression_c_core
