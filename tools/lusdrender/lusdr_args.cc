@@ -241,6 +241,8 @@ void PrintUsage(const char *prog) {
       << "  -triangleChunk N       CPU triangle chunk limit (default 262144).\n"
       << "  -curveChunk N          Curve segments per chunk (automatic by default).\n"
       << "  -ribbonMode <quad|cubic|flat>  Analytic ribbon kernel (default quad).\n"
+      << "  -curveFilter           Blend round curves by how much of the pixel they\n"
+      << "                         cover: smooth hair at few samples (CPU).\n"
       << "  -gaussianChunk N       Splats per chunk (default 262144).\n"
       << "  -gaussianMax N         Explicit diagnostic splat cap (default unlimited).\n"
       << "  -hermiteSegments N     Segments per Hermite or cubic curve span,\n"
@@ -1095,6 +1097,9 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
                   << lightusd::tsd::kMaxLevel << ".\n";
         return false;
       }
+    }
+    OPT_MATCH(a == "-curveFilter" || a == "--curve-filter") {
+      opt->curve_filter = true;
     }
     OPT_MATCH(a == "-ribbonMode" || a == "--ribbon-mode") {
       const char *v = need_value(a.c_str());

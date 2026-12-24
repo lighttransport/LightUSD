@@ -39,7 +39,33 @@ public bool boxHit(float3 bmin, float3 bmax, float3 o, float3 inv, float best)
     float3 a = (bmin - o) * inv;
     float3 b = (bmax - o) * inv;
     float3 lo = min(a, b), hi = max(a, b);
-    return max(max(lo.x, lo.y), max(lo.z, 0.0)) <= min(min(hi.x, hi.y), min(hi.z, best));
+    return max(max(lo.x, lo.y), max(lo.z, 0.0)) <= min(min(min(hi.x, hi.y), hi.z) * 1.0000004, best);
+}
+
+// Watertight ray/triangle test (Woop, Benthin and Wald 2013); a, b, c are the
+// vertices relative to the ray origin. Port of raytrace_swbvh.comp's triHitSW.
+public bool triHitSW(float3 a, float3 b, float3 c, float3 d, out float t, out float u, out float v)
+{
+    t = 0.0; u = 0.0; v = 0.0;
+    float3 ad = abs(d);
+    if (ad.x > ad.y && ad.x > ad.z) { a = a.yzx; b = b.yzx; c = c.yzx; d = d.yzx; }
+    else if (ad.y > ad.z) { a = a.zxy; b = b.zxy; c = c.zxy; d = d.zxy; }
+    precise float iz = 1.0 / d.z;
+    precise float2 s = d.xy * iz;
+    precise float2 pa = a.xy - s * a.z;
+    precise float2 pb = b.xy - s * b.z;
+    precise float2 pc = c.xy - s * c.z;
+    precise float3 p = float3(pc.x * pb.y, pa.x * pc.y, pb.x * pa.y);
+    precise float3 q = float3(pc.y * pb.x, pa.y * pc.x, pb.y * pa.x);
+    if (!(all(p >= q) || all(p <= q))) return false;
+    float3 w = p - q;
+    float det = w.x + w.y + w.z;
+    if (det == 0.0) return false;
+    w /= det;
+    t = (w.x * a.z + w.y * b.z + w.z * c.z) * iz;
+    u = clamp(w.y, 0.0, 1.0);
+    v = clamp(w.z, 0.0, 1.0);
+    return true;
 }
 
 public struct Hit
@@ -121,25 +147,15 @@ public bool traceClosest<S : ISceneGeometry>(S scene, float3 o, float3 d, float 
                     float3 v0 = scene.triVertex(tri, 0);
                     float3 v1 = scene.triVertex(tri, 1);
                     float3 v2 = scene.triVertex(tri, 2);
-                    float3 e1 = v1 - v0, e2 = v2 - v0;
-                    float3 pvec = cross(od, e2);
-                    float det = dot(e1, pvec);
-                    if (abs(det) < 1e-9) continue;
-                    float invDet = 1.0 / det;
-                    float3 tvec = oo - v0;
-                    float u = dot(tvec, pvec) * invDet;
-                    if (u < 0.0 || u > 1.0) continue;
-                    float3 qvec = cross(tvec, e1);
-                    float v = dot(od, qvec) * invDet;
-                    if (v < 0.0 || u + v > 1.0) continue;
-                    float tObj = dot(e2, qvec) * invDet;
+                    float tObj, u, v;
+                    if (!triHitSW(v0 - oo, v1 - oo, v2 - oo, od, tObj, u, v)) continue;
                     if (tObj < minT * odLen || tObj >= bestObj) continue;
                     bestObj = tObj;
                     hit.t = tObj / max(odLen, 1e-12);
                     hit.inst = instIdx;
                     hit.tri = tri;
                     hit.bc = float2(u, v);
-                    hit.front = det > 0.0;
+                    hit.front = dot(od, cross(v1 - v0, v2 - v0)) < 0.0;
                 }
             }
             else if (sp + 2 <= 64)

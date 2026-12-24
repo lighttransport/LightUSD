@@ -70,6 +70,8 @@
 #include "tydra/texture-util.hh"       // tydra::ResizeImage (UDIM tile normalize)
 #include "image-loader.hh"             // DomeLight envmap decode (IBL bake)
 #include "mesh_build.hh"               // UpdatePreviewLight
+#include "moving_curves.hh"            // kPosePointsPerThread
+#include "skinning.hh"                 // DeformParallelFor
 #include "preview_cache.hh"
 #include "displacement_bake.hh"        // Ptex-aware coarse geometry bake
 #include "lightrt_mtlx_bridge.hh"      // BakeLightRtOpenPBR (core material bake)
@@ -5487,6 +5489,144 @@ bool UpdateCoreAnimatedMeshWorlds(const lightusd_stage* stage, DrawScene* draw,
   return changed;
 }
 
+namespace {
+// The points of a prim at a time, taken from the time samples themselves, which
+// for a crate file are views of the mapped file: no copies in between, and
+// interpolated into the caller's array on several threads. The result
+// is that of lightusd_attr_eval_ex (linear), also used for all other cases.
+class PosePoints {
+ public:
+  bool read(const lightusd_stage* stage, lightusd_prim prim, const std::string& path, double time) {
+    a_ = b_ = nullptr;
+    size_ = 0;
+    if (!lightusd_prim_has_value_clips(prim)) {
+      times_.resize(lightusd_attr_timesample_times(prim, "points", nullptr, 0));
+      lightusd_attr_timesample_times(prim, "points", times_.data(), times_.size());
+      const size_t hi = static_cast<size_t>(
+          std::upper_bound(times_.begin(), times_.end(), time) - times_.begin());
+      const size_t lo = hi ? hi - 1 : 0;  // held before the first and after the last
+      const bool between = hi > 0 && hi < times_.size() && times_[lo] < time;
+      lightusd_value_view a{}, b{};
+      // Points are never compressed in a crate, so these are not decoded.
+      if (!times_.empty() && sample(prim, lo, &a) &&
+          (!between || (sample(prim, hi, &b) && a.nbytes == b.nbytes))) {
+        a_ = static_cast<const float*>(a.data);
+        size_ = a.nbytes / sizeof(float);
+        if (between) {
+          b_ = static_cast<const float*>(b.data);
+          t_ = static_cast<float>((time - times_[lo]) / (times_[hi] - times_[lo]));
+        }
+        return true;
+      }
+    }
+    if (!ReadPublicFloatArray(stage, path, "points", time, &own_)) return false;
+    a_ = own_.data();
+    size_ = own_.size();
+    return true;
+  }
+  size_t size() const { return size_; }
+  void copy(size_t first, size_t count, float* out) const {
+    DeformParallelFor(count, kPosePointsPerThread * 3, [&](size_t begin, size_t end) {
+      const float *a = a_ + first, *b = b_ ? b_ + first : nullptr;
+      if (!b) std::copy(a + begin, a + end, out + begin);
+      else for (size_t i = begin; i < end; ++i) out[i] = a[i] + t_ * (b[i] - a[i]);  // lu_lerp_fn
+    });
+  }
+
+ private:
+  static bool sample(lightusd_prim prim, size_t index, lightusd_value_view* view) {
+    return lightusd_attr_timesample_at(prim, "points", index, nullptr, view) == LIGHTUSD_OK &&
+           view->is_array && !view->is_block && view->storage == LIGHTUSD_COMP_FLOAT32 &&
+           view->components == 3 && view->data && view->nbytes % (3 * sizeof(float)) == 0 &&
+           reinterpret_cast<uintptr_t>(view->data) % alignof(float) == 0;
+  }
+  std::vector<double> times_;
+  std::vector<float> own_;
+  const float *a_{nullptr}, *b_{nullptr};
+  size_t size_{0};
+  float t_{0.0f};
+};
+}  // namespace
+
+bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
+                              double time, bool allowParentPaths) {
+  if (!stage || !draw) return false;
+  bool changed = false;
+  auto updateWorld = [&](lightusd_prim prim, float out[16]) {
+    double world[16];
+    if (lightusd_prim_world_transform(stage, prim, time, world) != LIGHTUSD_OK) return;
+    for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(world[i]);
+  };
+  auto animated = [](lightusd_prim prim, const char* name) {
+    return lightusd_attr_has_timesamples(prim, name) || lightusd_prim_has_value_clips(prim);
+  };
+  std::string read;  // the prim whose arrays are held (split prims are adjacent)
+  PosePoints points;
+  std::vector<float> widths;
+  for (DrawPointsCPU& p : draw->points) {
+    if (p.motion == CarrierMotion::None || p.scalars.still) continue;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage, p.absPath.c_str());
+    if (!lightusd_prim_is_valid(prim)) continue;
+    if (read != p.absPath) {
+      if (!points.read(stage, prim, p.absPath, time)) continue;
+      if (!animated(prim, "widths") ||
+          !ReadPublicFloatArray(stage, p.absPath, "widths", time, &widths))
+        widths.clear();
+      read = p.absPath;
+    }
+    const size_t count = p.points.size() / 3, first = p.firstElement;
+    // A pose with fewer points keeps the others where they were.
+    const size_t have = points.size() / 3 > first ? std::min(count, points.size() / 3 - first) : 0;
+    if (have) points.copy(first * 3, have * 3, p.points.data());
+    if (widths.size() * 3 == points.size() && p.widths.size() == count && have == count)
+      std::copy_n(widths.begin() + static_cast<std::ptrdiff_t>(first), count, p.widths.begin());
+    else if (widths.size() == 1 && p.widths.size() == 1)
+      p.widths = widths;
+    updateWorld(prim, p.world);
+    changed = true;
+  }
+  for (DrawCurvesCPU& c : draw->curves) {
+    if (c.motion == CarrierMotion::None || c.scalars.still) continue;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage, c.absPath.c_str());
+    if (!lightusd_prim_is_valid(prim)) continue;
+    // Other sizes (single-point strands were dropped, widths per strand are
+    // stored per point) need the conversion.
+    const bool newWidths = c.linearPoints && animated(prim, "widths");
+    if (c.linearPoints && points.read(stage, prim, c.absPath, time) &&
+        points.size() == c.points.size() &&
+        (!newWidths || (ReadPublicFloatArray(stage, c.absPath, "widths", time, &widths) &&
+                        widths.size() == c.widths.size()))) {
+      points.copy(0, points.size(), c.points.data());
+      if (newWidths) c.widths.swap(widths);
+    } else {
+      lightusd::api::RenderScene scene;
+      if (lightusd_render_convert_curves_ex(
+              stage, prim, time, c.tessellationSegments, nullptr, 0,
+              allowParentPaths ? 1 : 0,
+              c.hasControl() ? LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS : 0u,
+              scene.put()) != LIGHTUSD_OK)
+        continue;
+      auto copy = [&](uint8_t kind, std::vector<float>* out) {
+        lightusd_buffer_view view{};
+        if (lightusd_render_curves_buffer(scene.get(), 0, kind, &view) == LIGHTUSD_OK &&
+            view.component_type == LIGHTUSD_COMP_FLOAT32 && view.data &&
+            view.nbytes == out->size() * sizeof(float))
+          std::memcpy(out->data(), view.data, view.nbytes);
+      };
+      copy(LIGHTUSD_CURVES_BUF_TESSELLATED_POINTS, &c.points);
+      copy(LIGHTUSD_CURVES_BUF_TESSELLATED_WIDTHS, &c.widths);
+      if (c.hasControl()) {
+        copy(LIGHTUSD_CURVES_BUF_POINTS, &c.ctrlPoints);
+        copy(LIGHTUSD_CURVES_BUF_WIDTHS, &c.ctrlWidths);
+        copy(LIGHTUSD_CURVES_BUF_NORMALS, &c.ctrlNormals);
+      }
+    }
+    updateWorld(prim, c.world);
+    changed = true;
+  }
+  return changed;
+}
+
 bool FindCoreCamera(const lightusd_stage* stage, const std::string& name,
                     double time, CoreCameraPose* out) {
   if (!stage || !out) return false;
@@ -7855,6 +7995,30 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     draw->materials.push_back(std::move(pass));
     return displayColorFallbackMaterial;
   };
+  // --moving-curves: the material of a carrier with these opacities (none: 1). With
+  // values to colour by, the colormap takes the place of its colour, not its opacity.
+  std::unordered_map<int, int> blendedMaterials;
+  auto movingCarrierMaterial = [&](int base, bool byValue, std::vector<float>* opacities) -> int {
+    if (base < 0 || static_cast<size_t>(base) >= draw->materials.size()) return base;
+    if (byValue) {
+      const DrawMaterialCPU& authored = draw->materials[static_cast<size_t>(base)];
+      if (authored.alphaMode == static_cast<int>(AlphaMode::Blend) && authored.alpha < 1.0f) {
+        if (opacities->empty()) opacities->push_back(1.0f);
+        for (float& a : *opacities) a *= std::max(authored.alpha, 0.0f);
+      }
+      if (base != 0) base = displayColorMaterial();
+    }
+    if (draw->materials[static_cast<size_t>(base)].alphaMode != static_cast<int>(AlphaMode::Opaque) ||
+        std::none_of(opacities->begin(), opacities->end(), [](float a) { return a < 1.0f; }))
+      return base;
+    const auto it = blendedMaterials.find(base);
+    if (it != blendedMaterials.end()) return it->second;
+    DrawMaterialCPU variant = draw->materials[static_cast<size_t>(base)];
+    variant.alphaMode = static_cast<int>(AlphaMode::Blend);
+    const int idx = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(variant));
+    return blendedMaterials[base] = idx;
+  };
   auto resolveMaterialPath = [&](const std::string& mpath,
                                  const std::string& uv0Name,
                                  const std::string& uv1Name) -> int {
@@ -8349,6 +8513,32 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     if (err) *err = "core: public render-prim catalog copy failed";
     return false;
   }
+  // The catalog lists invisible prims too.
+  std::unordered_map<std::string, bool> hiddenPaths;
+  auto hidden = [&](lightusd_prim prim) {
+    std::vector<std::string> path;
+    bool result = false;
+    for (; lightusd_prim_is_valid(prim); prim = lightusd_prim_parent(prim)) {
+      path.push_back(PublicString(lightusd_prim_path(prim)));
+      const auto known = hiddenPaths.find(path.back());
+      if (known != hiddenPaths.end()) { result = known->second; break; }
+      lightusd::api::Value visibility;
+      lightusd_sv value{};
+      if (lightusd_prim_has_property(prim, "visibility") &&
+          lightusd_attr_eval(stage_owner.get(), prim, "visibility", time, visibility.put()) == LIGHTUSD_OK &&
+          lightusd::api::ValueString(visibility, &value) == LIGHTUSD_OK &&
+          PublicString(value) == "invisible") { result = true; break; }
+    }
+    for (const std::string& p : path) hiddenPaths[p] = result;
+    return result;
+  };
+  for (std::vector<PublicRenderRecord>* records : {&extracted.points, &extracted.curves})
+    records->erase(std::remove_if(records->begin(), records->end(),
+                                  [&](const PublicRenderRecord& rec) {
+                                    return hidden(lightusd_stage_prim_at_path(
+                                        stage_owner.get(), rec.path.c_str()));
+                                  }),
+                   records->end());
   struct PublicFloatArray {
     std::unique_ptr<lightusd_render_float_array,
                     decltype(&lightusd_render_float_array_destroy)> owner{
@@ -8411,6 +8601,50 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
          std::chrono::duration<double>(renderTraversalAt - pointInstancesAt)
              .count());
 
+  auto carrierMoves = [&](const PublicRenderRecord& rec) {
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), rec.path.c_str());
+    return rec.animated_world || lightusd_attr_timesample_count(prim, "points") > 1 ||
+           lightusd_attr_timesample_count(prim, "widths") > 1;
+  };
+  // The values of a carrier's scalar primvar; vectors give their length.
+  auto readScalars = [&](const std::string& path, const std::string& name, std::vector<float>* out) {
+    if (name.empty()) return;
+    const std::string property = name.find(':') == std::string::npos ? "primvars:" + name : name;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), path.c_str());
+    lightusd::api::Value value;
+    lightusd_value_view view{};
+    if (lightusd_attr_eval_ex(stage_owner.get(), prim, property.c_str(), time, 1, 0, value.put()) != LIGHTUSD_OK ||
+        lightusd_value_get_view(value.get(), &view) != LIGHTUSD_OK || !view.data || view.is_block)
+      return;  // it has none
+    const bool dbl = view.storage == LIGHTUSD_COMP_FLOAT64, flt = view.storage == LIGHTUSD_COMP_FLOAT32,
+               i32 = view.storage == LIGHTUSD_COMP_INT32;
+    const size_t comps = std::max<size_t>(view.components, 1);
+    if (!dbl && !flt && !i32) {
+      draw->skipped.push_back("'" + path + "': " + property + " is not float, double or int");
+      return;
+    }
+    const auto* bytes = static_cast<const unsigned char*>(view.data);
+    out->resize(view.nbytes / (dbl ? 8 : 4) / comps);
+    for (size_t i = 0; i < out->size(); ++i) {
+      double sum = 0.0, v = 0.0;
+      for (size_t c = 0; c < comps; ++c) {
+        const size_t at = i * comps + c;
+        if (dbl) {
+          std::memcpy(&v, bytes + at * 8, 8);
+        } else if (flt) {
+          float f;
+          std::memcpy(&f, bytes + at * 4, 4);
+          v = f;
+        } else {
+          int32_t n;
+          std::memcpy(&n, bytes + at * 4, 4);
+          v = n;
+        }
+        sum += v * v;
+      }
+      (*out)[i] = static_cast<float>(comps == 1 ? v : std::sqrt(sum));
+    }
+  };
   auto addCarrierBounds = [&](const double world[16],
                               const std::vector<float>& points,
                               const std::vector<float>& widths,
@@ -8810,6 +9044,14 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                                  : size_t(64) * 1024;
     const int materialId = resolveMaterialPath(
         rec.material_path, std::string(), std::string());
+    CurveScalars pointScalars;
+    if (opts.movingCurves) {
+      readScalars(rec.path, opts.curveColorBy, &pointScalars.color);
+      readScalars(rec.path, opts.curveClipBy, &pointScalars.clip);
+      for (const std::vector<float>* s : {&pointScalars.color, &pointScalars.clip})
+        if (s->size() > 1 && s->size() != n)
+          draw->skipped.push_back("Points '" + rec.path + "': the scalar does not have one value per point");
+    }
     size_t emitted = 0;
     for (size_t first = 0; first < n; first += chunkSize) {
       const size_t last = std::min(n, first + chunkSize);
@@ -8853,6 +9095,22 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       for (int e = 0; e < 16; ++e) dp.world[e] = float(rec.world[e]);
       addCarrierBounds(rec.world, dp.points, dp.widths, dp.aabbMin,
                        dp.aabbMax);
+      dp.firstElement = first;
+      if (opts.movingCurves) {
+        const auto part = [&](const std::vector<float>& all, std::vector<float>* to) {
+          if (all.size() == n)
+            to->assign(all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last));
+          else if (all.size() == 1)
+            *to = all;
+        };
+        part(pointScalars.color, &dp.scalars.color);
+        part(pointScalars.clip, &dp.scalars.clip);
+        dp.scalars.still = !carrierMoves(rec);
+        if (!dp.scalars.still || !dp.scalars.color.empty() || !dp.scalars.clip.empty() || opts.curveLod > 0.0f)
+          dp.motion = CarrierMotion::Round;
+        if (dp.motion == CarrierMotion::Round)
+          dp.materialId = movingCarrierMaterial(dp.materialId, !dp.scalars.color.empty(), &dp.opacities);
+      }
       emitted += last - first;
       draw->points.push_back(std::move(dp));
       publishAvailableNonMeshes();
@@ -9063,6 +9321,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         dc.ctrlNormalsInterp = curveInfo.normals_interpolation;
       }
     }
+    const std::vector<uint32_t> authoredCounts =
+        opts.curveColorBy.empty() && opts.curveClipBy.empty() ? std::vector<uint32_t>() : controlCounts;
     dc.vertexCounts = haveTessellation ? std::move(tessellatedCounts)
                                        : std::move(controlCounts);
     dc.points = haveTessellation ? std::move(tessellatedPoints)
@@ -9081,6 +9341,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // existing GL/Vulkan/RT paths. Drop the public conversion scene now that
     // its buffers have been copied, before later carriers add memory pressure.
     curveScene.reset();
+    dc.tessellationSegments = cfg.curves.tessellation_segments;
+    // Linear strands that are not closed keep the authored points.
+    dc.linearPoints = !curveInfo.is_nurbs && !curveInfo.is_hermite &&
+                      curveInfo.type == 0 && curveInfo.wrap == 0;
     if (dc.points.empty()) {
       draw->skipped.push_back("Curves '" + rec.path + "': empty centerline");
       continue;
@@ -9141,6 +9405,47 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     curveStrandsRetained += dc.vertexCounts.size();
     for (int e = 0; e < 16; ++e) dc.world[e] = float(rec.world[e]);  // as points
     addCarrierBounds(rec.world, dc.points, dc.widths, dc.aabbMin, dc.aabbMax);
+    // (A strand subset has no counterpart in the arrays of another time.)
+    if (opts.movingCurves && dc.tessellationSegments) {
+      const bool flat = lightusd_prim_has_property(publicPrim, "normals");
+      // A value per point is kept for linear strands only: others were tessellated.
+      const auto read = [&](const std::string& name, std::vector<float>* to) {
+        std::vector<float> all;
+        readScalars(rec.path, name, &all);
+        const size_t strands = authoredCounts.size();
+        size_t points = 0;
+        for (uint32_t c : authoredCounts) points += c;
+        const bool perPoint = all.size() == points && dc.linearPoints, perStrand = all.size() == strands;
+        if (all.size() == 1) {
+          *to = all;
+        } else if (perPoint || perStrand) {
+          size_t at = 0;  // strands of a single point may have been dropped
+          const bool dropped = dc.vertexCounts.size() != strands;
+          for (size_t k = 0; k < strands; at += authoredCounts[k++]) {
+            if (dropped && authoredCounts[k] < 2) continue;
+            if (!perPoint) { to->push_back(all[k]); continue; }
+            const auto from = all.begin() + static_cast<std::ptrdiff_t>(at);
+            to->insert(to->end(), from, from + static_cast<std::ptrdiff_t>(authoredCounts[k]));
+          }
+          if (to->size() != (perPoint ? dc.points.size() / 3 : dc.vertexCounts.size())) to->clear();
+        }
+        if (!all.empty() && to->empty())
+          draw->skipped.push_back("Curves '" + rec.path + "': " + name +
+                                  " needs one value per curve, or one per point of linear curves");
+      };
+      if (!flat) {
+        read(opts.curveColorBy, &dc.scalars.color);
+        read(opts.curveClipBy, &dc.scalars.clip);
+      }
+      dc.scalars.still = !carrierMoves(rec);
+      if (!dc.scalars.still) dc.motion = flat ? CarrierMotion::Rebuild : CarrierMotion::Round;
+      else if (!dc.scalars.color.empty() || !dc.scalars.clip.empty() || (opts.curveLod > 0.0f && !flat))
+        dc.motion = CarrierMotion::Round;
+      if (dc.motion == CarrierMotion::Round) {
+        dc.materialId = movingCarrierMaterial(dc.materialId, !dc.scalars.color.empty(), &dc.opacities);
+        if (!dc.scalars.color.empty() && dc.materialId == 0) dc.materialId = displayColorMaterial();
+      }
+    }
     draw->curves.push_back(std::move(dc));
     publishAvailableNonMeshes();
     if (opts.maxMemoryBytes > 0 && session->IsComposed()) {

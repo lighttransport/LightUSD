@@ -327,8 +327,7 @@
       "ruleId": "shade.shader.id",
       "location": "/World/Material/Graph/Swizzle.info:id",
       "severity": "error",
-      "requiresMissingMaterialX": true,
-      "reason": "The reference has no MaterialX shader registry for this shader."
+      "reason": "MaterialX 1.39 removed the swizzle nodes. A reference built with an older MaterialX (Apple's system usdchecker) still knows them, and one without MaterialX reports nothing comparable."
     },
     {
       "fixture": "tests/usda/lusdview-shadow-alpha-inst.usda",

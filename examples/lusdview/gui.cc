@@ -1048,6 +1048,28 @@ void Gui::drawDockspaceAndMenu() {
         if (ImGui::MenuItem("Scale", "R", tScale)) xformMode_ = TransformMode::Scale;
         ImGui::EndMenu();
       }
+      if ((curveData_.has[0] || curveData_.has[1]) && ImGui::BeginMenu("Curve values")) {
+        CurveDisplay& c = curveData_.display;
+        if (curveData_.has[0]) {
+          const float* data = curveData_.range[0];
+          if (!c.haveRange) std::copy(data, data + 2, c.range);
+          ImGui::Combo("Colormap", &c.colormap, kCurveColormapNames, kCurveColormaps);
+          if (ImGui::DragFloatRange2("Range", &c.range[0], &c.range[1],
+                                     std::max((data[1] - data[0]) * 0.005f, 1e-6f), 0.0f, 0.0f, "%.4g"))
+            c.haveRange = true;
+          if (ImGui::MenuItem("Range of the data", nullptr, !c.haveRange, c.haveRange)) c.haveRange = false;
+        }
+        if (curveData_.has[1]) {
+          const float* data = curveData_.range[1];
+          if (ImGui::Checkbox("Clip", &c.clip) && c.clip && c.clipRange[0] == 0.0f && c.clipRange[1] == 1.0f)
+            std::copy(data, data + 2, c.clipRange);
+          if (c.clip)
+            ImGui::DragFloatRange2("Show", &c.clipRange[0], &c.clipRange[1],
+                                   std::max((data[1] - data[0]) * 0.005f, 1e-6f), data[0], data[1], "%.4g");
+          ImGui::SliderFloat("Trail", &c.trail, 0.0f, std::max(data[1] - data[0], 1e-6f), "%.4g");
+        }
+        ImGui::EndMenu();
+      }
       ImGui::SetNextItemWidth(80.0f);
       ImGui::SliderFloat("Tessellation", &tessQuality_, 0.25f, 4.0f, "%.2f");
       ImGui::Separator();

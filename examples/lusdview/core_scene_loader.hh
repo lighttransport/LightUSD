@@ -51,6 +51,11 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
 bool UpdateCoreAnimatedMeshWorlds(const lightusd_stage* stage,
                                   DrawScene* draw, double time);
 
+// --moving-curves: positions, widths and transforms of the carriers with a
+// CarrierMotion at `time`. Colours stay those of the load time.
+bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
+                              double time, bool allowParentPaths);
+
 // Decode one ordinary filesystem texture reserved by the async core-loader.
 // Each call owns its decoder and is safe to run on an application worker.
 // Archive, UDIM, Ptex and kept-compressed KTX textures never use this path.

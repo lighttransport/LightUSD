@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "cuda/cuda_moving_curves.hh"
+#include "cuda/cuda_swept_spheres.hh"
 #include "gpu_scene.hh"
 #include "renderer.hh"
 #include "rt_camera.hh"
@@ -61,6 +63,10 @@ class CudaRayTracer {
   void setSubdDirect(bool on);
   void setRibbonCurves(bool on);
   bool subdDirect() const { return subdDirect_; }
+  // --moving-curves: before init(), like the two above. updateMovingCurves
+  // re-poses only them; false (with a reason) when the scene must be built anew.
+  void setMovingCurves(bool on);
+  bool updateMovingCurves(const DrawScene& scene, std::string* err, double* packMs = nullptr);
   bool optixAvailable() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     return optixRuntime_.attached();
@@ -112,6 +118,16 @@ class CudaRayTracer {
              uint32_t purposeVisibleMask = 0x3u,
              GsplatGpuData* packedSplats = nullptr);
   bool refit(const DrawScene& scene, std::string* err);
+  // Compiles for curves with values; before the kernels are compiled.
+  void setCurveScalars(bool on);
+  // --curve-lod: curves that do not move get fewer points, so that their surface
+  // stays within this many pixels of where it was. 0: off. Before the scene build.
+  void setCurveLod(float pixels) { curveLod_ = pixels; }
+  // For the next trace; not while one runs on another thread.
+  void setCurveDisplay(const CurveDisplay& display) { curveDisplay_ = display; }
+  const CurveDisplay& curveDisplay() const { return curveDisplay_; }
+  // Range of the scene's colour (or clip) values; null: it has none.
+  const float* curveRange(bool clip) const { return dCurveValues_[clip] ? curveRange_[clip] : nullptr; }
   bool canRefit() const { return retained_ != nullptr && refitMap_.valid; }
   bool updateMaterialConstants(int materialId,
                                const DrawMaterialCPU& material,
@@ -153,6 +169,41 @@ class CudaRayTracer {
   void* greenCtx_{nullptr};  // CUgreenCtx when the SM count is limited
   void* module_{nullptr};    // CUmodule
   void* kernel_{nullptr};    // CUfunction (trace, preview stage)
+  // The camera rays of --moving-curves previews: CUmodules and CUfunctions of
+  // primary_curves, primary_rest and, for hardware swept spheres in place of the
+  // first, primary_rays. The first null: trace() traces them.
+  void* primaryModules_[6] = {};
+  void* primaryKernels_[6] = {};
+  uintptr_t dPrimary_{0};  // LuPrimaryHit (20 bytes) per pixel
+  size_t primaryCap_{0};
+  int primaryCurves_[2] = {-1, -1};  // the curves' patch box and instance
+  std::vector<int> primaryMaterials_;  // the curves' materials
+  bool primaryRest_{false};            // the scene has other geometry
+  bool sceneTransmits_{false};         // materials that rays pass through
+  bool sceneLean_{false};              // nothing that LU_LEAN programs leave out
+  int shadowLights_{0};                // lights that cast shadows
+  void loadPrimaryPrograms(bool rest, bool rays, bool shadows);
+  void createSweptSpheres(int triOffset, const std::vector<float>& clipValues);
+  void poseSweptSpheres();
+  // Rays through transparent curves on the swept spheres too. Per carrier the constants
+  // of its layers and its material; layerColors_ holds colour and opacity.
+  void createSweptLayers(const HostScene& hs);
+  bool uploadSweptLayers(std::string* why);
+  bool setLayerMaterial(CudaSweptSpheres::LayerRecord* r, const float* pbr, const float* base, const float* lightRt) const;
+  std::vector<CudaSweptSpheres::LayerRecord> layerRecords_;
+  std::vector<int> layerMaterials_;
+  // Whether all but the curves is opaque or has holes: then it ends the layers.
+  static bool RestIsOpaque(const HostScene& hs, size_t curvesFirst, size_t curvesCount, int curvesInstance);
+  float layerTint_[4] = {1, 1, 1, 1};  // of the curves' instance
+  void freePrimaryPrograms();
+  // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.
+  void* loadStageProgram(const char* name, const char* stageName, const char* stageDefine,
+                         const std::vector<std::string>& defines, bool* cachedOut,
+                         const std::string& sourcePrefix);
+  // The frame's hit buffer; lights: whose shadow rays the swept spheres trace;
+  // skip: no ray of the frame may walk the curves' tree.
+  // layers: the rays go on through transparent curves.
+  bool preparePrimary(int w, int h, bool use, int lights, bool skip, bool layers, std::string* err);
   void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // pt_wf2_* stage programs (kWf2Stages, stages 2-7).
@@ -293,10 +344,40 @@ class CudaRayTracer {
   // (module globals luSubdWords/luSubdBoxes/luSubdMeshes/luSubdMeshCount).
   bool subdDirect_{false};
   bool ribbonCurves_{false};
+  bool movingCurves_{false};
+  CudaMovingCurves moving_;
+  CudaSweptSpheres swept_;
+  // --curve-color-by, --curve-clip-by
+  CurveDisplay curveDisplay_;
+  float curveRange_[2][2]{{0.0f, 1.0f}, {0.0f, 1.0f}};  // of the colour and the clip values
+  uintptr_t dCurveValues_[2]{0, 0};
+  bool curveValuesOwned_[2]{false, false};  // else another's buffer
+  uintptr_t dCurveRecords_{0}, dCurveColors_{0};
+  bool curveColorsOwned_{false};
+  uintptr_t dCurveMap_{0};
+  size_t curveBytes_{0};  // of the records, colours and values
+  int curveMapLoaded_{-1};
+  int curveFirstTri_{0};
+  bool applyCurveDisplay(float timeCode, std::string* err);
+  MovingCurveLayout movingLayout_;  // of the curves on the device
+  float curveLod_{0.0f};
+  CurveSource curveFull_;  // with curveLod_: all points
+  CurveView curveView_;    // that movingLayout_ is for
+  bool curveViewSet_{false};
+  bool curvesSwept_{false};  // swept spheres traced them when the scene was built
+  size_t curveColorBytes_{0};
+  void freeCurves();
+  void logCurveBytes() const;
+  CurveSource simplifiedCurves(const CurveView& view) const;
+  bool uploadCurves(const DrawScene* scene, const std::vector<float>& points, const std::vector<float> values[2],
+                    std::string* err);
+  bool updateCurveLod(const float invViewProj[16], const float camPos[3], int w, int h, std::string* err);
+  uint32_t movingPurposeMask_{0};
   uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
   int subdMeshCount_{0};
   float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone
   bool writeSubdGlobals(std::string* err);
+  bool buildCurveTree(std::string* err);
   bool writeSubdEpsCone(const float invViewProj[16], const float camPos[3], int w,
                         std::string* err);
   float gsSegCenter_{-1.0f}, gsSegWidth_{1.0f};  // app shutter segment

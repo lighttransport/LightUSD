@@ -749,6 +749,15 @@ int lrt_tri_scene_raw(const lrt_tri_scene *s, const void **nodes,
                       uint32_t *block_stride, uint32_t *root, uint32_t *layout,
                       uint32_t *prim_kind, uint32_t *point_type);
 
+/* The strand points (4 floats: xyz radius) of a scene of
+ * lrt_roundcurve_shared_scene_build, one bit per point set at the first of a
+ * strand, and the strands begun before every 512th point. A leaf entry is the
+ * index of a segment's first point; its segment id leaves out the last point of
+ * each strand before it. Returns 0, or -1 for other scenes. Outputs may be NULL. */
+int lrt_tri_curve_shared_data(const lrt_tri_scene *s, const float **points,
+                              const uint32_t **start_bits, const uint32_t **ranks,
+                              uint32_t *npoints);
+
 /* Trim loops of a trimmed-NURBS scene (nloops=0 for other kinds). loop_off has
  * nloops+1 prefix offsets into pts; npts = total (u,v) points (2 floats each). */
 int lrt_tri_scene_trim_data(const lrt_tri_scene *s, uint32_t *nloops,
@@ -873,6 +882,28 @@ size_t lrt_tri_query_frustum(const lrt_tri_scene *s, const lrt_frustum *f,
  * equals lrt_tri_intersect1 for the same ray. Triangle scenes only. */
 size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
                            lrt_hit *out, size_t max_hits);
+
+/* Round curves seen by a ray that has a width: the parts of its footprint they
+ * cover, nearest first. The footprint's half size is radius + spread * t (for a
+ * pixel: half its size), at most max_radius (0 = no limit): far away a pixel
+ * holds more strands than are worth listing, and some 16 curve radii are
+ * enough of it when the rays are jittered. One entry per strand that passes, with the part of
+ * the footprint it covers in (0, 1]; prim_id and u name the strand's nearest
+ * point to the ray, t is where the ray passes it, also when the ray itself
+ * misses the curve. Blend front to back:
+ *   colour += left * coverage * shade; left *= 1 - coverage.
+ * The list ends once `opaque` of the footprint is covered (e.g. 0.99; 0 = never);
+ * that changes a blend by at most 2 (1 - opaque).
+ * For scenes of lrt_roundcurve_scene_build, lrt_roundcurve_shared_scene_build
+ * and lrt_cubic_curve_scene_build; others return 0. Thread-safe. */
+typedef struct lrt_curve_cover {
+    float t, u;
+    float coverage;
+    uint32_t prim_id;
+} lrt_curve_cover;
+size_t lrt_tri_curve_cover(const lrt_tri_scene *s, const lrt_ray *ray,
+                           float radius, float spread, float max_radius,
+                           float opaque, lrt_curve_cover *out, size_t max_out);
 
 /* lrt_tri_intersect_n limited to the closest hit's window: the hits with
  * t <= t0 + max(|t0| * rel_window, min_window), t0 the closest hit, sorted as

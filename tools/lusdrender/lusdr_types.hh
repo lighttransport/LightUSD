@@ -770,6 +770,7 @@ struct Options {
   enum class MemProfile { Speed, Balanced, Compact, Auto };
   MemProfile mem_profile{MemProfile::Compact};
   RibbonMode ribbon_mode{RibbonMode::Quad};
+  bool curve_filter{false};  // -curveFilter
   size_t gaussian_max{0};
   size_t gaussian_chunk{262144};
   unsigned hermite_segments{8};

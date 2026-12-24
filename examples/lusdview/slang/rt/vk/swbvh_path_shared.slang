@@ -1196,25 +1196,15 @@ bool traceClosestSWRange(float3 o, float3 d, float minT, float maxT,
           float3 v0 = float3(tris[tri * 9 + 0], tris[tri * 9 + 1], tris[tri * 9 + 2]);
           float3 v1 = float3(tris[tri * 9 + 3], tris[tri * 9 + 4], tris[tri * 9 + 5]);
           float3 v2 = float3(tris[tri * 9 + 6], tris[tri * 9 + 7], tris[tri * 9 + 8]);
-          float3 e1 = v1 - v0, e2 = v2 - v0;
-          float3 pvec = cross(od, e2);
-          float det = dot(e1, pvec);
-          if (abs(det) < 1e-9) continue;
-          float invDet = 1.0 / det;
-          float3 tvec = oo - v0;
-          float u = dot(tvec, pvec) * invDet;
-          if (u < 0.0 || u > 1.0) continue;
-          float3 qvec = cross(tvec, e1);
-          float v = dot(od, qvec) * invDet;
-          if (v < 0.0 || u + v > 1.0) continue;
-          float tObj = dot(e2, qvec) * invDet;
+          float tObj, u, v;
+          if (!triHitSW(v0 - oo, v1 - oo, v2 - oo, od, tObj, u, v)) continue;
           if (tObj < minT * odLen || tObj >= bestObj) continue;
           bestObj = tObj;
           hitT = tObj / max(odLen, 1e-12);
           hitInst = instIdx;
           hitTri = tri;
           hitBc = float2(u, v);
-          hitFront = det > 0.0;
+          hitFront = dot(od, cross(v1 - v0, v2 - v0)) < 0.0;
         }
       } else {
         if (sp + 2 <= 64) {

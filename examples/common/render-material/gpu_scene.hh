@@ -315,6 +315,10 @@ struct DrawMeshCPU {
   std::vector<uint32_t> indices;  // triangulated, grouped by submesh/material
   DrawSubdCPU subd;  // --subd-direct patches (empty = none)
   DrawRibbonCPU ribbon;  // --ribbon-curves proxy (see DrawRibbonCPU)
+  // --moving-curves proxy (moving_curves.hh): placeholder triangles, and the
+  // box of the tree that traces them.
+  uint32_t movingSegments{0};
+  float movingBox[6]{};
   // Compact static triangle copy retained after the full CPU vertex/index data
   // is released. Viewport picking decodes these positions and intersects the
   // clicked pixel ray with actual triangles instead of treating the AABB as a
@@ -1434,6 +1438,19 @@ struct DrawLightCPU {
 // attributes instead of prematurely expanding them into camera-dependent mesh
 // proxies; raster backends consume them as billboards/ribbons and RT backends
 // build their solid proxy geometry from the same records.
+
+// --moving-curves: how a carrier with animated positions is traced. Round ones
+// go to the tree the CUDA tracer rebuilds for each pose; any other (curves with
+// authored normals) needs a new scene build.
+enum class CarrierMotion : uint8_t { None, Round, Rebuild };
+
+// --curve-color-by, --curve-clip-by: a value per element, per curve or for the
+// whole carrier (empty: it has none).
+struct CurveScalars {
+  std::vector<float> color, clip;
+  bool still{false};  // nothing moves: the carrier is in the tree only for these
+};
+
 struct DrawPointsCPU {
   std::string name;
   std::string absPath;
@@ -1446,6 +1463,9 @@ struct DrawPointsCPU {
   // Gaussian splat covariance carrier. Radii are semi-axes in local space;
   // normals/major_axes are optional and parallel to points.
   bool gaussian{false};
+  CarrierMotion motion{CarrierMotion::None};
+  CurveScalars scalars;
+  size_t firstElement{0};  // of the prim's arrays (large prims are split)
   bool previewAlbedo{false};  // Converted previews bake color, not scene lighting.
   std::vector<float> ellipseRadii;
   std::vector<float> ellipseNormals;
@@ -1473,6 +1493,10 @@ struct DrawPointsCPU {
 };
 
 struct DrawCurvesCPU {
+  CarrierMotion motion{CarrierMotion::None};
+  CurveScalars scalars;
+  bool linearPoints{false};        // linear and open: `points` is the authored attribute
+  uint32_t tessellationSegments{0};
   std::string name;
   std::string absPath;
   std::string purpose{"default"};

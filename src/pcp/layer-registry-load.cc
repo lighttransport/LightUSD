@@ -27,6 +27,9 @@
 #include "reader/usdc-reader.hh"
 #include "reader/usdz-reader.hh"
 #include "reader/ply-reader.hh"
+#if defined(LIGHTUSD_WITH_USDPDB)
+#include "reader/pdb-reader.hh"
+#endif
 #include "c/lightusd-mtlx.h"
 #include "external/filesystem/include/ghc/filesystem.hpp"
 
@@ -105,6 +108,18 @@ bool IsPLYIdentifier(const std::string& key) {
       AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key,
       ".ply");
 }
+#if defined(LIGHTUSD_WITH_USDPDB)
+PDBOptions PDBLoadOptions(const LayerLoadOptions& options) {
+  PDBOptions pdb;
+  pdb.max_input_bytes = options.max_memory;
+  return pdb;
+}
+bool IsPDBIdentifier(const std::string& key) {
+  std::string package, entry;
+  const std::string& name = AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key;
+  return EndsWithNoCase(name, ".pdb") || EndsWithNoCase(name, ".ent");
+}
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
 tydra::import_asset::Options OBJOptions(const LayerLoadOptions& options) {
   tydra::import_asset::Options obj;
@@ -530,6 +545,10 @@ std::shared_ptr<Layer> LoadLayerFromFileUnstamped(
 
   std::string ext = ToLowerExt(resolved_path);
   if (ext == "ply") return LoadPLYLayerFromFile(resolved_path, warn, err);
+#if defined(LIGHTUSD_WITH_USDPDB)
+  if (ext == "pdb" || ext == "ent")
+    return LoadPDBLayerFromFile(resolved_path, warn, err, PDBLoadOptions(options));
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
   if (ext == "obj")
     return LoadOBJLayerFromFile(resolved_path, OBJOptions(options), warn, err);
@@ -1183,6 +1202,10 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
   }
   if (IsPLYIdentifier(key))
     return LoadPLYLayerFromMemory(key, data, size, warn, err);
+#if defined(LIGHTUSD_WITH_USDPDB)
+  if (IsPDBIdentifier(key))
+    return LoadPDBLayerFromMemory(key, data, size, warn, err, PDBLoadOptions(options));
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
   if (IsOBJIdentifier(key))
     return LoadOBJLayerFromMemory(key, data, size, OBJOptions(options), warn, err);
@@ -1219,6 +1242,11 @@ std::shared_ptr<Layer> LoadLayerFromMemoryOwned(const std::string &key,
   if (IsPLYIdentifier(key) || IsMdlIdentifier(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
+#if defined(LIGHTUSD_WITH_USDPDB)
+  if (IsPDBIdentifier(key))
+    return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
+                                data.size(), warn, err, options);
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
   if (IsOBJIdentifier(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),

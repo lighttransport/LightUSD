@@ -168,6 +168,68 @@ if(LUSDVIEW_REGISTER_TESTS)
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(
+    NAME lusdview-cuda-moving-curves
+    COMMAND ${CMAKE_COMMAND} -E env "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-moving-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-moving-curves PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+  add_test(
+    NAME lusdview-cuda-curve-scalars
+    COMMAND ${CMAKE_COMMAND} -E env "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-curve-scalars.sh"
+    )
+  set_tests_properties(lusdview-cuda-curve-scalars PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+  add_test(
+    NAME lusdview-cuda-curve-transparency
+    COMMAND ${CMAKE_COMMAND} -E env "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-curve-transparency.sh"
+    )
+  set_tests_properties(lusdview-cuda-curve-transparency PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+  add_test(
+    NAME lusdview-cuda-curve-lod
+    COMMAND ${CMAKE_COMMAND} -E env "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-curve-lod.sh"
+    )
+  set_tests_properties(lusdview-cuda-curve-lod PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
+    NAME lusdview-cuda-watertight
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+  set_tests_properties(lusdview-cuda-watertight PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  # Hardware triangle tests, hardware boxes only, all in software. One at a time,
+  # as the GPU may be shared.
+  foreach(_hwbvh 8 4 0)
+  add_test(
+    NAME lusdview-hip-watertight-hwbvh${_hwbvh}
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=hip
+            LUSDVIEW_HIP_HWBVH=${_hwbvh}
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+  set_tests_properties(lusdview-hip-watertight-hwbvh${_hwbvh} PROPERTIES
+                       RESOURCE_LOCK lightusd_gpu_device
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+  endforeach()
+
+  add_test(
+    NAME lusdview-vk-swbvh-watertight
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=swbvh
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+  set_tests_properties(lusdview-vk-swbvh-watertight PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
     NAME lusdview-vk-oriented-ribbons
     COMMAND ${CMAKE_COMMAND} -E env
             "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=oriented

@@ -19,13 +19,16 @@ env:
 
 jobs:
 
-  # Core build + tests on macOS.
-  # src/ is gated behind LIGHTUSD_LEGACY_USE_CORE_PCP and is not built
-  # by the default macOS job, so this variant keeps it from bit-rotting.
+  # Core + tools build and the mandatory (non-benchmark) test set on macOS.
+  # Keep this job lean: the hosted macOS runner has limited compile/test
+  # budget and jobs waiting for a runner are cancelled. The compiled-only
+  # legacy tree and the examples (including lmetalview, covered by the job
+  # below) are off.
   build-core-macos:
 
     runs-on: macos-latest
     name: Build for macOS (core)
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
@@ -37,15 +40,23 @@ jobs:
           max-size: 500M
       - name: CmakeAndBuild
         run: |
-            cmake -B build_core -S . \
+            cmake -B build_core -S . -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
+              -DLIGHTUSD_BUILD_LEGACY=Off \
               -DLIGHTUSD_WITH_TYDRA=On \
               -DLIGHTUSD_BUILD_TOOLS=On \
-              -DLIGHTUSD_BUILD_EXAMPLES=On \
+              -DLIGHTUSD_BUILD_EXAMPLES=Off \
+              -DLIGHTUSD_BUILD_LMETALVIEW=Off \
+              -DLIGHTUSD_BUILD_GUI_VIEWER=Off \
               -DLIGHTUSD_BUILD_TESTS=On
             cmake --build build_core -j $(sysctl -n hw.ncpu)
       - name: Ctest
-        run: cd build_core && ctest --output-on-failure
+        # Mandatory test set: every non-benchmark test (benchmarks are
+        # timing-only checks), run in parallel with a bounded per-test timeout.
+        run: |
+            cd build_core
+            ctest --output-on-failure -j $(sysctl -n hw.ncpu) \
+              --timeout 300 -LE benchmark
 
   # Native macOS viewer example: Swift UI + Metal renderer over the core C API.
   # The headless smoke test compiles the MSL at runtime and skips itself (77) on
@@ -53,6 +64,7 @@ jobs:
   build-lmetalview-macos:
     runs-on: macos-latest
     name: Build lmetalview (Swift + Metal)
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
@@ -66,6 +78,7 @@ jobs:
         run: |
             cmake -B build_lmv -S . -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
+              -DLIGHTUSD_BUILD_LEGACY=Off \
               -DLIGHTUSD_BUILD_EXAMPLES=ON \
               -DLIGHTUSD_BUILD_LMETALVIEW=ON \
               -DLIGHTUSD_BUILD_TESTS=ON
@@ -74,7 +87,9 @@ jobs:
             cmake --build build_lmv -j $(sysctl -n hw.ncpu) \
               --target lmetalview lmetalview_core_test
       - name: Ctest
-        run: ctest --test-dir build_lmv -R lmetalview --output-on-failure
+        run: |
+            ctest --test-dir build_lmv -R lmetalview --output-on-failure \
+              -j $(sysctl -n hw.ncpu) --timeout 300
 
   # Legacy AddressSanitizer build (scripts/bootstrap-cmake-macos.sh) plus the
   # OpenUSD interop check. Disabled: it was added for debugging and is no

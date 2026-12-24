@@ -450,6 +450,18 @@ int main(int argc, char** argv) {
   bool subdDirect = false;
   int subdIsolation = 4;
   bool ribbonCurves = false;
+  bool movingCurves = false;
+  std::string curveColorBy, curveClipBy;
+  lusdview::CurveDisplay curveDisplay;
+  float curveLod = 0.0f;
+  bool curveFlagsOk = true;
+  const auto parseRange = [&](const char* text, float range[2]) {  // MIN,MAX
+    char* end = nullptr;
+    range[0] = std::strtof(text, &end);
+    const char* second = end;
+    if (end != text && *end == ',') range[1] = std::strtof(++second, &end);
+    curveFlagsOk = curveFlagsOk && end != second && second != text && !*end && range[0] <= range[1];
+  };
   bool subdivisionAutoMaxExplicit = false;
   std::map<std::string, int> subdivisionPrimLevels;
   std::optional<double> timeCode;         // --time T: evaluate the scene at this
@@ -818,6 +830,30 @@ int main(int argc, char** argv) {
       subdDirect = true;
     } if (std::strcmp(argv[i], "--ribbon-curves") == 0) {
       ribbonCurves = true;
+    } if (std::strcmp(argv[i], "--moving-curves") == 0) {
+      movingCurves = true;
+    } if (std::strcmp(argv[i], "--curve-color-by") == 0 && (i + 1) < argc) {
+      curveColorBy = argv[++i];
+    } if (std::strcmp(argv[i], "--curve-clip-by") == 0 && (i + 1) < argc) {
+      curveClipBy = argv[++i];
+    } if (std::strcmp(argv[i], "--curve-range") == 0 && (i + 1) < argc) {
+      parseRange(argv[++i], curveDisplay.range);
+      curveDisplay.haveRange = true;
+    } if (std::strcmp(argv[i], "--curve-clip") == 0 && (i + 1) < argc) {
+      parseRange(argv[++i], curveDisplay.clipRange);
+      curveDisplay.clip = true;
+    } if (std::strcmp(argv[i], "--curve-trail") == 0 && (i + 1) < argc) {
+      curveDisplay.trail = std::strtof(argv[++i], nullptr);
+      curveFlagsOk = curveFlagsOk && curveDisplay.trail > 0.0f;
+    } if (std::strcmp(argv[i], "--curve-lod") == 0 && (i + 1) < argc) {
+      curveLod = std::strtof(argv[++i], nullptr);
+      curveFlagsOk = curveFlagsOk && curveLod >= 0.0f && curveLod <= 1000.0f;
+    } if (std::strcmp(argv[i], "--curve-colormap") == 0 && (i + 1) < argc) {
+      ++i;
+      curveDisplay.colormap = -1;
+      for (int k = 0; k < lusdview::kCurveColormaps; ++k)
+        if (std::strcmp(argv[i], lusdview::kCurveColormapNames[k]) == 0) curveDisplay.colormap = k;
+      curveFlagsOk = curveFlagsOk && curveDisplay.colormap >= 0;
     } if (std::strcmp(argv[i], "--subd-isolation") == 0 && (i + 1) < argc) {
       subdIsolation = std::clamp(std::atoi(argv[++i]), 1, 8);
     } if (std::strcmp(argv[i], "--subdivision-auto") == 0) {
@@ -1556,6 +1592,22 @@ int main(int argc, char** argv) {
           "  --ribbon-curves  Ray trace BasisCurves as analytic ray-facing ribbons "
           "(quadratic Bezier segments) instead of tessellated tubes/overlays. "
           "Vulkan ray query (--rt) and HIP (--hip).\n"
+          "  --moving-curves  Points and BasisCurves with time samples follow the "
+          "timeline as balls and round tubes, over a tree rebuilt on the GPU for "
+          "each frame. CUDA (--cuda) only; displayColor stays that of the load time.\n"
+          "  --curve-color-by PRIMVAR  Colour Points and round BasisCurves (balls and tubes "
+          "as with --moving-curves, which it implies; also ones that do not move) by a "
+          "primvar: a number, or a vector's length, for each point, curve or prim.\n"
+          "  --curve-range MIN,MAX  Values at the ends of the colormap (default: of the data).\n"
+          "  --curve-colormap viridis|plasma|turbo|coolwarm|gray  (default viridis).\n"
+          "  --curve-clip-by PRIMVAR  The primvar --curve-clip and --curve-trail go by "
+          "(default: that of --curve-color-by).\n"
+          "  --curve-clip MIN,MAX  Show only the parts of the curves with values in the range.\n"
+          "  --curve-trail LENGTH  Show only values from LENGTH before the time code up to it, "
+          "for instance of a particle's time along its path.\n"
+          "  --curve-lod PIXELS  Trace Points and round BasisCurves that do not move with "
+          "fewer points along each curve, chosen for the camera, so that surfaces stay "
+          "within PIXELS (0.25 is hard to see) of where they were. Implies --moving-curves.\n"
           "  --subdivision-auto  Estimate per-prim subdivision levels from the "
           "auto-fit camera screen coverage and re-convert once. Explicit "
           "--subdivision-prim overrides win.\n"
@@ -2281,6 +2333,22 @@ int main(int argc, char** argv) {
     lo.subdDirect = subdDirect;
     lo.subdIsolation = subdIsolation;
     lo.ribbonCurves = ribbonCurves;
+    if (!curveFlagsOk) {
+      LOGE("bad value for --curve-range, --curve-clip, --curve-trail, --curve-lod or --curve-colormap");
+      return 2;
+    }
+    const bool curveClips = curveDisplay.clip || curveDisplay.trail > 0.0f;
+    if (curveClipBy.empty()) curveClipBy = curveColorBy;
+    if (curveClips && curveClipBy.empty())
+      LOGW("--curve-clip, --curve-trail: need --curve-clip-by or --curve-color-by; ignored");
+    movingCurves = movingCurves || !curveColorBy.empty() || !curveClipBy.empty() || curveLod > 0.0f;
+    lo.curveLod = curveLod;
+    lo.curveColorBy = curveColorBy;
+    lo.curveClipBy = curveClipBy;
+    lo.curveDisplay = curveDisplay;
+    lo.movingCurves = movingCurves && wantCuda;
+    if (movingCurves && !wantCuda)
+      LOGW("--moving-curves: needs the CUDA ray tracer (--cuda); ignored");
     if (subdDirect && !wantRt && !wantPathTrace && !wantHip && !wantCuda)
       LOGW("--subd-direct: limit surfaces are ray traced (Vulkan ray query, HIP, CUDA); "
            "rasterized views show the control cage (add --rt, --hip or --cuda)");

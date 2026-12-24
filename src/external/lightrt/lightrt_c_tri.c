@@ -4413,7 +4413,8 @@ typedef struct tri_cubic_view {
 
 static inline int tri_cubic_view_span(const lrt_tri_scene *s, uint32_t span,
                                       const tri_cubic_ray *cr, float tmin,
-                                      float best_t, tri_cubic_view *cv) {
+                                      float best_t, float extra,
+                                      tri_cubic_view *cv) {
     const uint32_t f = s->cubic_first[span];
     const float *c = &s->cubic_cps[(size_t)(f & TRI_CUBIC_CP_MASK) * 4u];
     const uint32_t basis = (f >> TRI_CUBIC_BASIS_SHIFT) & 3u, n = s->cubic_n;
@@ -4468,6 +4469,7 @@ static inline int tri_cubic_view_span(const lrt_tri_scene *s, uint32_t span,
     const float dd = 1.0f / cr->rcp_len; /* t to distance */
     cv->reach = 1.001f * rad + 0.002f * (eu + ev + ew * dd) +
                 4e-6f * (cr->org_l1 + len * dd + fabsf(lo[0]) + fabsf(lo[1]) + eu + ev);
+    if (extra > 0.0f) cv->reach += extra; /* half width of a ray footprint */
     /* Catmull-Rom leaves the hull by at most 1/8 of its extent. */
     const float x8 = basis == (uint32_t)LRT_CUBIC_CATMULL_ROM ? 0.126f : 0.0f;
     const float g = cv->reach;
@@ -4475,6 +4477,22 @@ static inline int tri_cubic_view_span(const lrt_tri_scene *s, uint32_t span,
         hi[1] + x8 * ev < -g || lo[2] - x8 * ew - g * cr->rcp_len > best_t ||
         hi[2] + x8 * ew + g * cr->rcp_len < tmin)
         return 0;
+    /* The same test in a box turned along the span: a diagonal strand fills
+     * little of the box above. Not normalised: both sides are scaled by |c|. */
+    {
+        const float cx = cv->u[3] - cv->u[0], cy = cv->v[3] - cv->v[0];
+        const float gc = 1.0001f * g * sqrtf(cx * cx + cy * cy);
+        float dl = 0.0f, dh = 0.0f, ll = 0.0f, lh = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            const float d = cv->u[i] * cy - cv->v[i] * cx, l = cv->u[i] * cx + cv->v[i] * cy;
+            dl = i ? tri_minf(dl, d) : d;
+            dh = i ? tri_maxf(dh, d) : d;
+            ll = i ? tri_minf(ll, l) : l;
+            lh = i ? tri_maxf(lh, l) : l;
+        }
+        const float xd = x8 * (dh - dl), xl = x8 * (lh - ll);
+        if (dl - xd > gc || dh + xd < -gc || ll - xl > gc || lh + xl < -gc) return 0;
+    }
     cv->rows = s->cubic_w + ((size_t)n + 1u) * 12u + (size_t)basis * 4u * tri_cubic_row(n);
     return 1;
 }
@@ -4542,7 +4560,7 @@ static inline void tri_cubic_leaf_isect(const lrt_tri_scene *s, const uint32_t *
     tri_cubic_view cv;
     for (uint32_t i = 0; i < nblk * 4u; i++) {
         if (ids[i] == LRT_TRI_NO_HIT ||
-            !tri_cubic_view_span(s, ids[i], cr, rc->tmin, *best_t, &cv))
+            !tri_cubic_view_span(s, ids[i], cr, rc->tmin, *best_t, 0.0f, &cv))
             continue;
         for (uint32_t g = 0; g < n; g += TRI_CUBIC_GROUP)
             for (uint32_t m = tri_cubic_reach(&cv, n, g); m; m &= m - 1u) {
@@ -8795,7 +8813,7 @@ static void tri_cubic_leaf_isect_sse(const lrt_tri_scene *s, const uint32_t *ids
     tri_cubic_view cv;
     for (uint32_t i = 0; i < nblk * 4u; i++) {
         if (ids[i] == LRT_TRI_NO_HIT ||
-            !tri_cubic_view_span(s, ids[i], cr, rc->tmin, *best_t, &cv))
+            !tri_cubic_view_span(s, ids[i], cr, rc->tmin, *best_t, 0.0f, &cv))
             continue;
         for (uint32_t g = 0; g < n; g += TRI_CUBIC_GROUP)
             for (uint32_t m = tri_cubic_reach(&cv, n, g); m; m &= m - 1u) {
@@ -14549,6 +14567,333 @@ static size_t tri_intersect_n_impl(const lrt_tri_scene *s, const lrt_ray *ray,
     return cnt;
 }
 
+/* ---- Curve coverage of a ray footprint ------------------------------------
+ * After "Distance aware ray tracing for curves" (Nakamaru, Matsuoka, Fujita,
+ * SIGGRAPH 2012 posters): the ray has a width, and a curve closer than that
+ * width covers part of it. The footprint is a square of half size R centred on
+ * the ray, turned along the segment. Across the segment the covered part is
+ * the poster's
+ *     (min((d + w) / R, 1) -+ min(|d - w| / R, 1)) / 2,
+ * along it the part of [-R, R] the segment spans, so the segments of a strand
+ * add up without counting a joint twice. That sum leaves a notch outside each
+ * bend, which shows only on curves wider than the footprint; those use the
+ * distance to the nearest point of the strand instead (`near`). */
+typedef struct tri_cover_rec {
+    float t, u;
+    float strip, near_cov, dist, wide;
+    uint32_t prim;  /* leaf numbering: consecutive along a strand */
+    uint32_t start; /* first segment of its strand */
+} tri_cover_rec;
+
+#define TRI_COVER_MAX 512u
+
+static inline float tri_cover_across(float d, float w, float R) {
+    const float d0 = d - w, d1 = d + w;
+    const float a = tri_minf(d1 / R, 1.0f);
+    return 0.5f * (d0 >= 0.0f ? a - tri_minf(d0 / R, 1.0f) : a + tri_minf(-d0 / R, 1.0f));
+}
+
+/* q0/q1: xyz radius. Returns 0 when the segment covers nothing in [tmin, tmax). */
+static int tri_cover_segment(const tri_cubic_ray *cr, float r0, float dr, float rmax, float tmin,
+                             float tmax, const float *q0, const float *q1,
+                             int first, int last, tri_cover_rec *o) {
+    float a[3], b[3];
+    for (int k = 0; k < 3; k++) {
+        const float *ax = k == 0 ? cr->u : k == 1 ? cr->v : cr->w;
+        a[k] = (q0[0] - cr->org[0]) * ax[0] + (q0[1] - cr->org[1]) * ax[1] +
+               (q0[2] - cr->org[2]) * ax[2];
+        b[k] = (q1[0] - cr->org[0]) * ax[0] + (q1[1] - cr->org[1]) * ax[1] +
+               (q1[2] - cr->org[2]) * ax[2];
+    }
+    const float ex = b[0] - a[0], ey = b[1] - a[1];
+    const float len2 = ex * ex + ey * ey, len = sqrtf(len2);
+    /* the point of the segment nearest to the ray, seen along it */
+    float u = len2 > 0.0f ? -(a[0] * ex + a[1] * ey) / len2 : 0.0f;
+    u = u > 0.0f ? (u < 1.0f ? u : 1.0f) : 0.0f;
+    const float t = a[2] + u * (b[2] - a[2]);
+    const float w = q0[3] + u * (q1[3] - q0[3]);
+    if (!(t >= tmin && t < tmax)) return 0;
+    const float R = tri_minf(r0 + dr * t, rmax);
+    if (!(R > 0.0f)) return 0;
+    const float px = a[0] + u * ex, py = a[1] + u * ey;
+    const float dist = sqrtf(px * px + py * py);
+    o->near_cov = tri_cover_across(dist, w, R);
+    float lo, hi, d;
+    if (len > 1e-6f * R) {
+        const float rl = 1.0f / len;
+        d = fabsf(a[0] * ey - a[1] * ex) * rl;
+        lo = (a[0] * ex + a[1] * ey) * rl;
+        hi = lo + len;
+    } else { /* seen end on */
+        d = 0.0f;
+        lo = -dist;
+        hi = lo;
+    }
+    /* A round end adds a half disc, here as a strip of the same area. */
+    if (first) lo -= 0.785398163f * q0[3];
+    if (last) hi += 0.785398163f * q1[3];
+    lo = tri_maxf(lo, -R);
+    hi = tri_minf(hi, R);
+    o->strip = hi > lo ? tri_cover_across(d, w, R) * (hi - lo) / (2.0f * R) : 0.0f;
+    /* 0: narrower than the footprint, 1: at least twice as wide */
+    const float k = w / R - 1.0f;
+    o->wide = k > 0.0f ? (k < 1.0f ? k : 1.0f) : 0.0f;
+    if (!(o->strip > 0.0f) && !(o->wide * o->near_cov > 0.0f)) return 0;
+    o->t = t;
+    o->u = u;
+    o->dist = dist;
+    o->start = (uint32_t)first;
+    return 1;
+}
+
+static int tri_cover_by_prim(const void *a, const void *b) {
+    const tri_cover_rec *x = (const tri_cover_rec *)a, *y = (const tri_cover_rec *)b;
+    return x->prim < y->prim ? -1 : x->prim > y->prim;
+}
+static int tri_cover_by_t(const void *a, const void *b) {
+    const lrt_curve_cover *x = (const lrt_curve_cover *)a, *y = (const lrt_curve_cover *)b;
+    if (x->t != y->t) return x->t < y->t ? -1 : 1;
+    return x->prim_id < y->prim_id ? -1 : x->prim_id > y->prim_id;
+}
+
+/* Joins neighbouring segments of a strand into layers sorted by t. */
+static uint32_t tri_cover_layers(tri_cover_rec *rec, uint32_t n, lrt_curve_cover *out) {
+    uint32_t m = 0;
+    qsort(rec, n, sizeof(*rec), tri_cover_by_prim);
+    for (uint32_t i = 0; i < n;) {
+        uint32_t j = i, best = i;
+        float strip = 0.0f, near_cov = 0.0f;
+        do {
+            strip += rec[j].strip;
+            near_cov = tri_maxf(near_cov, rec[j].near_cov);
+            if (rec[j].dist < rec[best].dist) best = j;
+            j++;
+        } while (j < n && rec[j].prim == rec[j - 1u].prim + 1u && !rec[j].start);
+        const float k = rec[best].wide;
+        const float c = tri_minf(strip, 1.0f) * (1.0f - k) + near_cov * k;
+        if (c > 0.0f) {
+            out[m].t = rec[best].t;
+            out[m].u = rec[best].u;
+            out[m].coverage = tri_minf(c, 1.0f);
+            out[m].prim_id = rec[best].prim;
+            m++;
+        }
+        i = j;
+    }
+    qsort(out, m, sizeof(*out), tri_cover_by_t);
+    return m;
+}
+
+/* The distance at which the layers let through no more than `through`. */
+static float tri_cover_cut(const lrt_curve_cover *l, uint32_t n, float through, float tmax) {
+    float left = 1.0f;
+    for (uint32_t i = 0; i < n; i++) {
+        left *= 1.0f - l[i].coverage;
+        if (left <= through) return l[i].t;
+    }
+    return tmax;
+}
+
+size_t lrt_tri_curve_cover(const lrt_tri_scene *s, const lrt_ray *ray,
+                           float radius, float spread, float max_radius,
+                           float opaque, lrt_curve_cover *out, size_t max_out) {
+    if (!s || !ray || !out || max_out == 0 || !(radius >= 0.0f) || !(spread >= 0.0f) ||
+        !(radius + spread > 0.0f) || s->layout != 4 || !s->nodes4 ||
+        (s->prim_kind != TRI_PRIM_RLCURVE && s->prim_kind != TRI_PRIM_RLSHARED &&
+         s->prim_kind != TRI_PRIM_CUBICSPAN))
+        return 0;
+    const float dd = ray->dir[0] * ray->dir[0] + ray->dir[1] * ray->dir[1] +
+                     ray->dir[2] * ray->dir[2];
+    if (!(dd > 0.0f)) return 0;
+    const float rcp_len = 1.0f / sqrtf(dd), through = 1.0f - opaque;
+    const float rmax = max_radius > 0.0f ? max_radius : TRI_INF_F;
+    tri_ray_ctx rc;
+    tri_ray_setup(ray, &rc);
+    tri_cubic_ray cr;
+    tri_cubic_ray_setup(&rc, &cr);
+
+    tri_cover_rec rec[TRI_COVER_MAX];
+    lrt_curve_cover layer[TRI_COVER_MAX];
+    uint32_t n = 0, check = 16u;
+    float cut = ray->tmax;
+    tri_stack_entry stack[TRI_STACK_SIZE];
+    int sp = 0;
+    stack[sp].ref = s->root;
+    stack[sp++].tnear = ray->tmin;
+    while (sp > 0) {
+        const tri_stack_entry e = stack[--sp];
+        if (e.tnear > cut) continue;
+        if (!TRI_REF_IS_LEAF(e.ref)) {
+            const lrt_bvh4_node *nd = &s->nodes4[TRI_REF_NODE(e.ref)];
+            uint32_t ref[4];
+            float tn[4];
+            int m = 0;
+            /* No point of a box is further away than its farthest corner; the
+             * corner of the square footprint is sqrt(2) R from the ray. */
+            float near_t[4];
+            uint32_t hits = 0;
+#if LRT_TRI_HAS_SSE4
+            {
+                const __m128 sign = _mm_set1_ps(-0.0f);
+                const float *lo[3] = {nd->lo_x, nd->lo_y, nd->lo_z};
+                const float *hi[3] = {nd->hi_x, nd->hi_y, nd->hi_z};
+                __m128 l[3], h[3], far2 = _mm_setzero_ps();
+                for (int a = 0; a < 3; a++) {
+                    const __m128 o = _mm_set1_ps(rc.org[a]);
+                    l[a] = _mm_sub_ps(_mm_loadu_ps(lo[a]), o);
+                    h[a] = _mm_sub_ps(_mm_loadu_ps(hi[a]), o);
+                    const __m128 f = _mm_max_ps(_mm_andnot_ps(sign, l[a]), _mm_andnot_ps(sign, h[a]));
+                    far2 = _mm_add_ps(far2, _mm_mul_ps(f, f));
+                }
+                const __m128 grow = _mm_mul_ps(
+                    _mm_set1_ps(1.4143f),
+                    _mm_min_ps(_mm_add_ps(_mm_set1_ps(radius),
+                                          _mm_mul_ps(_mm_set1_ps(spread * rcp_len), _mm_sqrt_ps(far2))),
+                               _mm_set1_ps(rmax)));
+                __m128 t0 = _mm_set1_ps(rc.tmin), t1 = _mm_set1_ps(cut);
+                for (int a = 0; a < 3; a++) {
+                    const __m128 inv = _mm_set1_ps(rc.invd[a]);
+                    const __m128 x = _mm_mul_ps(_mm_sub_ps(l[a], grow), inv);
+                    const __m128 y = _mm_mul_ps(_mm_add_ps(h[a], grow), inv);
+                    t0 = _mm_max_ps(t0, _mm_min_ps(x, y));
+                    t1 = _mm_min_ps(t1, _mm_max_ps(x, y));
+                }
+                _mm_storeu_ps(near_t, t0);
+                hits = (uint32_t)_mm_movemask_ps(
+                           _mm_cmple_ps(t0, _mm_mul_ps(t1, _mm_set1_ps(1.000001f)))) &
+                       ((1u << nd->nchildren) - 1u);
+            }
+#else
+            for (uint32_t i = 0; i < nd->nchildren; i++) {
+                const float l[3] = {nd->lo_x[i] - rc.org[0], nd->lo_y[i] - rc.org[1],
+                                    nd->lo_z[i] - rc.org[2]};
+                const float h[3] = {nd->hi_x[i] - rc.org[0], nd->hi_y[i] - rc.org[1],
+                                    nd->hi_z[i] - rc.org[2]};
+                float far2 = 0.0f;
+                for (int a = 0; a < 3; a++) {
+                    const float f = tri_maxf(fabsf(l[a]), fabsf(h[a]));
+                    far2 += f * f;
+                }
+                const float grow = 1.4143f * tri_minf(radius + spread * rcp_len * sqrtf(far2), rmax);
+                float t0 = rc.tmin, t1 = cut;
+                for (int a = 0; a < 3; a++) {
+                    const float x = (l[a] - grow) * rc.invd[a], y = (h[a] + grow) * rc.invd[a];
+                    t0 = tri_maxf(t0, tri_minf(x, y));
+                    t1 = tri_minf(t1, tri_maxf(x, y));
+                }
+                near_t[i] = t0;
+                hits |= (uint32_t)(t0 <= t1 * 1.000001f) << i;
+            }
+#endif
+            for (; hits; hits &= hits - 1u) {
+                const uint32_t i = (uint32_t)lrt_ctz(hits);
+                int j = m++;
+                while (j > 0 && tn[j - 1] < near_t[i]) {
+                    tn[j] = tn[j - 1];
+                    ref[j] = ref[j - 1];
+                    j--;
+                }
+                tn[j] = near_t[i];
+                ref[j] = nd->child[i];
+            }
+            if (sp + m > TRI_STACK_SIZE) return 0; /* cannot happen: depth-capped */
+            for (int i = 0; i < m; i++) {
+                stack[sp].ref = ref[i];
+                stack[sp++].tnear = tn[i];
+            }
+            continue;
+        }
+        const uint32_t blk0 = TRI_REF_BLOCK(e.ref), lanes = TRI_REF_NBLOCKS(e.ref) * 4u;
+        for (uint32_t i = 0; i < lanes; i++) {
+            uint32_t segs = 1u, id;
+            const lrt_rlc4 *blk = NULL;
+            tri_cubic_view cv;
+            if (s->prim_kind == TRI_PRIM_RLCURVE) {
+                blk = (const lrt_rlc4 *)s->blocks + blk0 + i / 4u;
+                id = blk->prim[i & 3u];
+            } else {
+                id = ((const uint32_t *)s->blocks)[(size_t)blk0 * 4u + i];
+            }
+            if (id == LRT_TRI_NO_HIT) continue;
+            if (s->prim_kind == TRI_PRIM_CUBICSPAN) {
+                const float *c = &s->cubic_cps[(size_t)(s->cubic_first[id] & TRI_CUBIC_CP_MASK) * 4u];
+                float far2 = 0.0f;
+                for (int k = 0; k < 4; k++) {
+                    const float x = c[k * 4] - rc.org[0], y = c[k * 4 + 1] - rc.org[1],
+                                z = c[k * 4 + 2] - rc.org[2];
+                    far2 = tri_maxf(far2, x * x + y * y + z * z);
+                }
+                /* 1.25: Catmull-Rom leaves the hull by up to 1/8 of its size */
+                if (!tri_cubic_view_span(s, id, &cr, rc.tmin, cut,
+                                         1.4143f * tri_minf(radius + 1.25f * spread * sqrtf(far2) * rcp_len, rmax),
+                                         &cv))
+                    continue;
+                segs = s->cubic_n;
+            }
+            for (uint32_t g = 0; g < segs; g += TRI_CUBIC_GROUP) {
+                uint32_t mask = blk || s->line_pts ? 1u : tri_cubic_reach(&cv, segs, g);
+                for (; mask; mask &= mask - 1u) {
+                    const uint32_t k = g + (uint32_t)lrt_ctz(mask);
+                    float q0[4], q1[4];
+                    int first, last;
+                    uint32_t prim = id;
+                    if (blk) {
+                        const uint32_t l = i & 3u;
+                        q0[0] = blk->p0x[l]; q0[1] = blk->p0y[l];
+                        q0[2] = blk->p0z[l]; q0[3] = blk->r0[l];
+                        q1[0] = blk->p1x[l]; q1[1] = blk->p1y[l];
+                        q1[2] = blk->p1z[l]; q1[3] = blk->r1[l];
+                        first = !(blk->pLx[l] < TRI_INF_F);
+                        last = !(blk->pRx[l] < TRI_INF_F);
+                    } else if (s->line_pts) {
+                        memcpy(q0, &s->line_pts[(size_t)id * 4u], sizeof(q0));
+                        memcpy(q1, &s->line_pts[(size_t)id * 4u + 4u], sizeof(q1));
+                        first = tri_shared_starts(s, id);
+                        last = id + 2u >= s->line_npts || tri_shared_starts(s, id + 2u);
+                    } else {
+                        tri_cubic_point(s, id, k, q0);
+                        tri_cubic_point(s, id, k + 1u, q1);
+                        first = k == 0u && (s->cubic_first[id] & TRI_CUBIC_START);
+                        last = k + 1u == segs && (s->cubic_first[id] & TRI_CUBIC_END);
+                        prim = id * segs + k;
+                    }
+                    if (n == TRI_COVER_MAX) {
+                        /* Keep the nearest half; nothing behind it counts. */
+                        for (uint32_t a = 1; a < n; a++) {
+                            const tri_cover_rec x = rec[a];
+                            uint32_t b = a;
+                            for (; b > 0 && rec[b - 1u].t > x.t; b--) rec[b] = rec[b - 1u];
+                            rec[b] = x;
+                        }
+                        n = TRI_COVER_MAX / 2u;
+                        cut = tri_minf(cut, rec[n - 1u].t);
+                    }
+                    if (tri_cover_segment(&cr, radius, spread, rmax, rc.tmin, cut, q0, q1,
+                                          first, last, &rec[n]))
+                        rec[n++].prim = prim;
+                }
+            }
+        }
+        if (n >= check && opaque > 0.0f) {
+            const uint32_t m = tri_cover_layers(rec, n, layer);
+            /* Segments found so far stay, so the last layer keeps its cover. */
+            cut = tri_minf(cut, tri_cover_cut(layer, m, through, cut));
+            check = n + n / 2u + 8u;
+        }
+    }
+    uint32_t m = tri_cover_layers(rec, n, layer);
+    float left = 1.0f;
+    size_t cnt = 0;
+    for (uint32_t i = 0; i < m && cnt < max_out; i++) {
+        out[cnt] = layer[i];
+        if (s->line_pts) out[cnt].prim_id = tri_shared_prim(s, layer[i].prim_id);
+        cnt++;
+        left *= 1.0f - layer[i].coverage;
+        if (opaque > 0.0f && left <= through) break;
+    }
+    return cnt;
+}
+
 size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
                            lrt_hit *out, size_t max_hits) {
     return tri_intersect_n_impl(s, ray, out, max_hits, 0, 0.0f, 0.0f);
@@ -18085,6 +18430,17 @@ static size_t tri_node_stride(int layout, int quantized) {
  * backends that upload in-memory scenes without the LRTS blob round-trip (e.g.
  * trimmed NURBS, whose trim side data is not in the v1 blob). Returns 0 on
  * success; mmapped/quantized-node scenes are still returned (caller checks). */
+int lrt_tri_curve_shared_data(const lrt_tri_scene *s, const float **points,
+                              const uint32_t **start_bits, const uint32_t **ranks,
+                              uint32_t *npoints) {
+    if (!s || !s->line_pts) return -1;
+    if (points) *points = s->line_pts;
+    if (start_bits) *start_bits = s->line_start;
+    if (ranks) *ranks = s->line_rank;
+    if (npoints) *npoints = s->line_npts;
+    return 0;
+}
+
 int lrt_tri_scene_raw(const lrt_tri_scene *s, const void **nodes,
                       uint32_t *node_count, uint32_t *node_stride,
                       const void **blocks, uint32_t *block_count,

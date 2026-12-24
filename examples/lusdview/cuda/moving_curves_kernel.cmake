@@ -1,0 +1,15 @@
+# --moving-curves: the LightRT kernels that trace and rebuild the trees of moving
+# curves, as the string literals cuda_moving_curves.cc hands to NVRTC.
+function(lusdview_write_curves_kernel dir)
+  set(inc "")
+  foreach(part IN ITEMS Rlc:rlc Trace:curves_trace Build:curves_build)
+    string(REPLACE ":" ";" part ${part})
+    list(GET part 0 name)
+    list(GET part 1 file)
+    set(file ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_cuda_${file}.h)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${file})
+    file(READ ${file} text)
+    string(APPEND inc "static const char* const kCurves${name}Hdr = R\"CURVES(${text})CURVES\";\n")
+  endforeach()
+  file(WRITE ${dir}/moving_curves_kernel.inc "${inc}")
+endfunction()

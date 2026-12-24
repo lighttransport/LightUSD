@@ -206,6 +206,7 @@ const char kPrelude[] = R"CL(
 #define log10f log10
 #define fminf fmin
 #define fmaxf fmax
+#define fmaf fma
 #define sqrtf sqrt
 #define rsqrtf rsqrt
 #define powf pow

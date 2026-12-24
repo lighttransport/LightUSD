@@ -188,6 +188,8 @@ if(NOT MSVC)
        "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n"
        "const char* kSubdKernelHdr = R\"SUBD(${LUSDVIEW_SUBD_KERNEL_CONTENT})SUBD\";\n"
        "const char* kRibbonKernelHdr = R\"SUBD(${LUSDVIEW_RIBBON_KERNEL_CONTENT})SUBD\";\n")
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cuda/moving_curves_kernel.cmake)
+  lusdview_write_curves_kernel(${CMAKE_CURRENT_BINARY_DIR}/generated)
 endif()
 
 if(MSVC)
@@ -212,8 +214,11 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     subd_words.cc
     subd_raster.cc
     ribbon_curves.cc
+    moving_curves.cc
     sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
+    cuda/cuda_moving_curves.cc
+    cuda/cuda_swept_spheres.cc
     hip/hip_raytracer.cc
     ${COMMON_DIR}/light3d/math.cpp
     ${COMMON_DIR}/cuew/cuew.c
@@ -293,6 +298,12 @@ if(MSVC)
                  ${CMAKE_CURRENT_SOURCE_DIR}/raytracer_kernel_resource.rc)
 endif()
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
+# cuda_swept_spheres.cc loads Vulkan by itself; it needs only these headers.
+target_include_directories(lightusd_gpu_rt_common PRIVATE
+    ${COMMON_DIR}/vulkan-headers/include ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/embedded)
+if(UNIX)
+  target_link_libraries(lightusd_gpu_rt_common PUBLIC ${CMAKE_DL_LIBS})
+endif()
 target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/src
@@ -444,6 +455,21 @@ if(LIGHTUSD_BUILD_TESTS)
   target_include_directories(lusdview_bvh_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME lusdview_bvh COMMAND lusdview_bvh_test)
 
+  add_executable(lusdview_curve_lod_test tests/curve_lod_test.cc moving_curves.cc)
+  target_compile_features(lusdview_curve_lod_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_curve_lod_test)
+  target_include_directories(lusdview_curve_lod_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${COMMON_DIR}
+      ${COMMON_DIR}/render-material)
+  if(UNIX AND NOT APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(lusdview_curve_lod_test PRIVATE Threads::Threads)
+  endif()
+  add_test(NAME lusdview_curve_lod COMMAND lusdview_curve_lod_test)
+
   add_executable(lusdview_mtlx_graph_opt_test
       tests/mtlx_graph_opt_test.cc
       ${COMMON_DIR}/render-material/mtlx_graph_opt.cc)
@@ -464,6 +490,7 @@ if(LIGHTUSD_BUILD_TESTS)
       subd_words.cc
       subd_raster.cc
       ribbon_curves.cc
+      moving_curves.cc
       rt_bvh.cc
       texture_tools.cc
       ptex_atlas.cc

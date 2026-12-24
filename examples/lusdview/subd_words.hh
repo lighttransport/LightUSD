@@ -45,6 +45,10 @@ namespace lusdview {
 
 constexpr uint32_t kSubdHeaderWords = 20;
 
+// Blob kind (word 19) of the --moving-curves proxy: one box, traced by the tree
+// in the kernel global luCv.
+constexpr uint32_t kSubdKindMoving = 3;
+
 struct SubdWordsBuild {
   std::vector<uint32_t> words;
   std::vector<float> aabbs;  // 6 floats per box: min.xyz, max.xyz
@@ -55,6 +59,7 @@ struct SubdWordsBuild {
 // Packs `sd` for a mesh with `ntri` cage triangles. Returns false (with a
 // reason in *why) when the patch table does not match the cage or the patch
 // image cannot be built; the caller then traces the control cage.
+bool BuildMovingWords(const float box[6], SubdWordsBuild* out);
 bool BuildSubdWords(const DrawSubdCPU& sd, size_t ntri, SubdWordsBuild* out,
                     std::string* why);
 

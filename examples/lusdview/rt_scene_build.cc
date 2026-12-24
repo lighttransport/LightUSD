@@ -442,9 +442,10 @@ MeshBuild BuildOneMesh(const DrawScene& scene, const DrawMeshCPU& m,
   // as the degenerate triangle (min, max, min), whose bounds are the box);
   // the triangles keep mesh order, which the cage map indexes.
   SubdWordsBuild subdBuild;
-  if ((subdDirect && !m.subd.empty()) || !m.ribbon.empty()) {
+  if ((subdDirect && !m.subd.empty()) || !m.ribbon.empty() || m.movingSegments) {
     std::string why;
-    const bool packed = !m.ribbon.empty() ? BuildRibbonWords(m.ribbon, ltc, &subdBuild, &why)
+    const bool packed = m.movingSegments ? BuildMovingWords(m.movingBox, &subdBuild)
+                      : !m.ribbon.empty() ? BuildRibbonWords(m.ribbon, ltc, &subdBuild, &why)
                                           : BuildSubdWords(m.subd, ltc, &subdBuild, &why);
     if (packed) {
       const size_t nb = subdBuild.boxCount;
@@ -1545,9 +1546,10 @@ size_t RtProxyTriangleLimit() {
 
 }  // namespace
 
-std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene) {
+std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene, bool skipMoving) {
   std::vector<DrawMeshCPU> proxies;
   for (const DrawCurvesCPU& src : scene.curves) {
+    if (skipMoving && src.motion == CarrierMotion::Round) continue;
     RibbonSegments rs;
     if (!BuildRibbonSegments(src, &rs)) continue;
     DrawMeshCPU mesh;
@@ -1583,7 +1585,7 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
                                                   bool compact,
                                                   size_t maxTriangles, bool tessellateAnalytic,
                                                   bool skipGaussianPoints,
-                                                  bool skipRibbonCurves) {
+                                                  bool skipRibbonCurves, bool skipMoving) {
   std::vector<DrawMeshCPU> proxies;
   proxies.reserve(scene.points.size() + scene.curves.size());
   const size_t proxyTriangleLimit = RtProxyTriangleLimit();
@@ -1595,6 +1597,7 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
     return true;
   };
   for (const DrawPointsCPU& src : scene.points) {
+    if (skipMoving && src.motion == CarrierMotion::Round) continue;
     if (skipGaussianPoints && src.gaussian) continue;
     const size_t pointCount = src.points.size() / 3;
     const bool native_gaussian =
@@ -1788,6 +1791,7 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
   }
 
   for (const DrawCurvesCPU& src : scene.curves) {
+    if (skipMoving && src.motion == CarrierMotion::Round) continue;
     if (skipRibbonCurves && src.hasControl()) continue;
     DrawMeshCPU mesh;
     InitProxyMesh(src.name, src.absPath, src.purpose, src.materialId, &mesh);
@@ -1968,7 +1972,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     const std::vector<uint8_t>* meshVisible,
                     uint32_t purposeVisibleMask, bool nativePointCarriers,
                     bool skipGaussianPoints, bool wideTexels, bool subdDirect,
-                    bool ribbonCurves) {
+                    bool ribbonCurves, MovingCurveLayout* movingCurves) {
   if (refitOut) {
     refitOut->valid = false;
     refitOut->meshes.clear();
@@ -1992,8 +1996,10 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   // proxy the Vulkan RT path uses) when they fit a quarter of the triangle
   // budget; only larger curve sets fall back to per-sample analytic disks,
   // which read as a row of translucent dots rather than a strand.
+  const bool skipMoving = movingCurves != nullptr;  // they get a tree of their own
   size_t curveTubeTris = 0;
   for (const DrawCurvesCPU& src : scene.curves) {
+    if (skipMoving && src.motion == CarrierMotion::Round) continue;
     if (ribbonCurves && src.hasControl()) continue;
     curveTubeTris += (src.points.size() / 3) * 16u;
   }
@@ -2013,6 +2019,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   // carrier stores local-space radii and axes; bake only the affine placement
   // here so CUDA/HIP RT does not expand disk/oval point clouds into triangles.
   if (nativePointCarriers) for (const DrawPointsCPU& src : scene.points) {
+    if (skipMoving && src.motion == CarrierMotion::Round) continue;
     if (skipGaussianPoints && src.gaussian) continue;
     const size_t n = src.points.size() / 3;
     const bool gaussian =
@@ -2136,6 +2143,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   if (compactCarriers && !compactCurveTubes &&
       out->pointCenters.size() / 3 < compactPointBudget) {
     for (const DrawCurvesCPU& src : scene.curves) {
+      if (skipMoving && src.motion == CarrierMotion::Round) continue;
       if (ribbonCurves && src.hasControl()) continue;
       const size_t n = src.points.size() / 3;
       for (size_t i = 0; i < n && out->pointCenters.size() / 3 < compactPointBudget; ++i) {
@@ -2246,12 +2254,12 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     nonMeshProxies = BuildNonMeshRtProxyMeshes(scene, !nativePointCarriers,
                                               nativePointCarriers ? 0 : maxTris,
                                               !nativePointCarriers,
-                                              skipGaussianPoints, ribbonCurves);
+                                              skipGaussianPoints, ribbonCurves, skipMoving);
   if (compactNonMeshProxies && compactCurveTubes && !scene.curves.empty()) {
     DrawScene curvesOnly;
     curvesOnly.curves = scene.curves;
     std::vector<DrawMeshCPU> tubes = BuildNonMeshRtProxyMeshes(
-        curvesOnly, false, 0, false, false, ribbonCurves);
+        curvesOnly, false, 0, false, false, ribbonCurves, skipMoving);
     size_t ntri = 0;
     for (DrawMeshCPU& t : tubes) {
       ntri += t.indices.size() / 3;
@@ -2260,13 +2268,20 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     if (ntri) LOGI("RT geometry: curves as %zu tube triangles", ntri);
   }
   if (ribbonCurves) {
-    std::vector<DrawMeshCPU> ribbons = BuildRibbonProxyMeshes(scene);
+    std::vector<DrawMeshCPU> ribbons = BuildRibbonProxyMeshes(scene, skipMoving);
     size_t nseg = 0;
     for (DrawMeshCPU& r : ribbons) {
       nseg += r.ribbon.segments();
       nonMeshProxies.push_back(std::move(r));
     }
     if (nseg) LOGI("RT geometry: %zu analytic ribbon segments (--ribbon-curves)", nseg);
+  }
+  if (movingCurves) {
+    DrawMeshCPU proxy;
+    if (BuildMovingCurves(scene, purposeVisibleMask, movingCurves, &proxy)) {
+      LOGI("RT geometry: %u moving segments (--moving-curves)", movingCurves->segmentCount);
+      nonMeshProxies.push_back(std::move(proxy));
+    }
   }
   if (compactNonMeshProxies) {
     LOGI("RT geometry: compact analytic point/curve carriers enabled "
@@ -2434,7 +2449,9 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
       const size_t boxOff = out->subdBoxes.size() / 4;
       const uint32_t wordOff = static_cast<uint32_t>(out->subdWords.size());
       out->subdMeshes.push_back(static_cast<uint32_t>(triOff));
-      out->subdMeshes.push_back(static_cast<uint32_t>(triOff + mbTriCount));
+      // Moving curves come last: their hits go on past the triangles.
+      out->subdMeshes.push_back(static_cast<uint32_t>(
+          triOff + std::max<size_t>(mbTriCount, sourceMeshes[mbi]->movingSegments)));
       out->subdMeshes.push_back(wordOff);
       out->subdMeshes.push_back(0u);
       for (size_t b = 0; b + 1 < mb.subdBoxes.size(); b += 2) {

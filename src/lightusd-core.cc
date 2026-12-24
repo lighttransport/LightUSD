@@ -4,6 +4,9 @@
 // LightUSD - High-level API Implementation
 
 #include "reader/ply-reader.hh"
+#if defined(LIGHTUSD_WITH_USDPDB)
+#include "reader/pdb-reader.hh"
+#endif
 #include "load-usd.hh"
 #include "core/native-io.hh"
 #include "load-usd-internal.hh"
@@ -176,6 +179,16 @@ bool LoadUSD(const std::string& filename, Stage* stage,
       stage->SetRootLayer(std::move(*layer));
       return true;
     }
+#if defined(LIGHTUSD_WITH_USDPDB)
+    if (ext == ".pdb" || ext == ".ent") {
+      PDBOptions pdb;
+      pdb.max_input_bytes = options.limits.max_input_bytes;
+      auto layer = LoadPDBLayerFromFile(filename, warn, err, pdb);
+      if (!layer) return false;
+      stage->SetRootLayer(std::move(*layer));
+      return true;
+    }
+#endif
   }
 
   if (AssetResolver::IsPackagePath(filename)) {

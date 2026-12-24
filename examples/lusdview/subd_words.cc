@@ -240,6 +240,20 @@ bool BuildSubdWords(const DrawSubdCPU& sd, size_t ntri, SubdWordsBuild* out,
   return true;
 }
 
+bool BuildMovingWords(const float box[6], SubdWordsBuild* out) {
+  *out = SubdWordsBuild{};
+  out->words.assign(kSubdHeaderWords, 0);
+  out->words[2] = kSubdHeaderWords;
+  float mag = 0.0f;
+  for (int a = 0; a < 6; ++a) mag = std::max(mag, std::fabs(box[a]));
+  out->words[12] = FloatBits(mag);
+  out->words[19] = kSubdKindMoving;
+  out->words.insert(out->words.end(), {0u, 0u});
+  out->aabbs.assign(box, box + 6);
+  out->boxCount = 1;
+  return true;
+}
+
 bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
                       std::string* why) {
   *out = SubdWordsBuild{};

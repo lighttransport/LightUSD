@@ -10,6 +10,23 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23 (fourth): curve coverage and moving curves on CUDA, now in lightrt
+`main` @ `9cfeddc` (merge of lighttransport/lightrt#19):
+- `lightrt_c_cuda_curves.cu` (`lrt_cuda_curves_*`): moving round curves on CUDA,
+  with a refit and a full tree build (H-PLOC) on the device. Built by hand, see
+  `benchmark/curves/cuda_refit.cu`; `cuda_refit check` runs its hit tests. Uses
+  `lrt_tri_curve_shared_data`. `lightrt_c_cuda_rlc.h` holds the curve test it
+  shares with `lightrt_c_cuda.cu`.
+  `lightrt_c_cuda_curves_{trace,build}.h` hold its kernels and the order they run
+  in; lusdview compiles the same headers with NVRTC.
+- `lrt_tri_curve_cover`: the round curves that cover part of a ray's footprint,
+  nearest first. Boxes grow by the footprint while the tree is walked.
+- `tri_cubic_view_span` also tests a box turned along the span (same hits, 1.2 to
+  1.5 times less work). Oriented child bounds in the nodes were tried as well and
+  dropped: 2 to 5% on segment scenes, nothing on cubic spans.
+`test_curve_cover.c` is upstream `tests/test_lightrt_c_curve_cover.c`. Upstream
+also has the scenes of `cuda_refit check` as `tests/test_lightrt_c_cuda_curves.c`.
+
 2026-12-23 (third): ribbon refit, now in lightrt `main` @ `554da10` (merge of
 lighttransport/lightrt#18):
 - Refitting a ribbon scene after `lrt_tri_scene_compact_shading` keeps its leaf

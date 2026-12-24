@@ -38,6 +38,8 @@ if(NOT TARGET lightusd_gpu_rt_common)
       "const char* kKernelSrc = R\"CUDA(${LIGHTUSD_GPU_RT_KERNEL_CONTENT})CUDA\";\n"
       "const char* kSubdKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_SUBD_CONTENT})SUBD\";\n"
       "const char* kRibbonKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_RIBBON_CONTENT})SUBD\";\n")
+    include(${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/moving_curves_kernel.cmake)
+    lusdview_write_curves_kernel(${LIGHTUSD_GPU_RT_KERNEL_DIR})
   endif()
 
   include(${PROJECT_SOURCE_DIR}/cmake/lightusd-ptex.cmake)
@@ -53,7 +55,10 @@ if(NOT TARGET lightusd_gpu_rt_common)
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_scene_build.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/subd_words.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/ribbon_curves.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/moving_curves.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_raytracer.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_moving_curves.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_swept_spheres.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/hip/hip_raytracer.cc
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/light3d/math.cpp
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/cuew/cuew.c
@@ -524,6 +529,13 @@ if(LIGHTUSD_BUILD_TESTS)
   endif()
   add_test(NAME lightrt-cubic-curves COMMAND test_lightrt_cubic_curves)
   set_tests_properties(lightrt-cubic-curves PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Curve coverage of a ray footprint against supersampled hits.
+  add_executable(test_lightrt_curve_cover
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_curve_cover.c)
+  target_link_libraries(test_lightrt_curve_cover PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_curve_cover PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-curve-cover COMMAND test_lightrt_curve_cover)
+  set_tests_properties(lightrt-curve-cover PROPERTIES TIMEOUT 120 LABELS "lightrt")
   # Borrowed instance placements against copied instances.
   add_executable(test_lightrt_tlas_placements
     ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_tlas_placements.c)
@@ -1434,6 +1446,7 @@ if(LIGHTUSD_BUILD_TESTS)
         ribbon-curves
         curve-primvar-counts
         curve-mem-profile
+        curve-filter
         purpose-filtering
         purpose-visibility
         shaped-area-lights
