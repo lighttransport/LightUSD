@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -6,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "../../src/pcp/cache.hh"
 #include "resolver/asset-resolver.hh"
@@ -76,6 +78,105 @@ size_t ParticleCount(const std::string& file, double* minimum = nullptr,
   });
   return count;
 }
+struct Fixture {
+  fs::path folder;
+  usd::AssetResolver resolver;
+  td::ScenePreviewOptions options;
+  explicit Fixture(const fs::path& scratch) : folder(scratch / "review") {
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    options.compute_backend = td::PreviewComputeBackend::Cpu;
+    options.cache_directory = (folder / "cache").string();
+    options.gpu_budget_bytes = uint64_t(128) << 20;
+    options.composition.num_threads = 1;
+  }
+  std::string file(const std::string& name) const {
+    return (folder / name).string();
+  }
+  td::ScenePreviewResult convert(const std::string& name,
+                                 const std::string& body) {
+    Write(folder / name, "#usda 1.0\n" + body);
+    const auto result = td::ConvertScenePreview(file(name), resolver, options);
+    Require(result.success, name + ": " + result.error);
+    return result;
+  }
+};
+void TestBudgets(const fs::path& scratch) {
+  Fixture f(scratch);
+  // A ground plane across the origin next to small detail.
+  const std::string ground =
+      "def Mesh \"Ground\" {\n point3f[] points = [(-2000,-2000,0), "
+      "(2000,-2000,0), (2000,2000,0), (-2000,2000,0)]\n int[] faceVertexCounts "
+      "= [4]\n int[] faceVertexIndices = [0,1,2,3]\n uniform token "
+      "subdivisionScheme = \"none\"\n}\n";
+  std::string scene = "def Mesh \"Small\" {\n";
+  std::string points, counts, indices;
+  for (int i = 0; i < 5000; ++i) {
+    const double x = (i % 100) * .02, y = (i / 100) * .02;
+    for (int c = 0; c < 4; ++c) {
+      points += "(" + std::to_string(x + (c == 1 || c == 2 ? .015 : 0)) + "," +
+                std::to_string(y + (c >= 2 ? .015 : 0)) + ",1),";
+      indices += std::to_string(i * 4 + c) + ",";
+    }
+    counts += "4,";
+  }
+  points.pop_back();
+  counts.pop_back();
+  indices.pop_back();
+  scene += "point3f[] points = [" + points + "]\nint[] faceVertexCounts = [" +
+           counts + "]\nint[] faceVertexIndices = [" + indices +
+           "]\nuniform token subdivisionScheme = \"none\"\n}\n" + ground;
+  f.options.kind = td::ScenePreviewKind::Volume;
+  f.options.gpu_budget_bytes = uint64_t(64) << 20;
+  const auto volume = f.convert("ground.usda", scene);
+  double lo = 1e300, hi = -1e300;
+  auto stage = Load(volume.render_usd_path);
+  stage.Traverse([&](const usd::UsdPrim& prim) {
+    if (prim.GetTypeName() != "Mesh") return true;
+    const auto p = prim.GetPropertyValue("points")->view().as_float_array();
+    for (size_t i = 0; i < p.size(); i += 3) {
+      lo = std::min(lo, double(p[i]));
+      hi = std::max(hi, double(p[i]));
+    }
+    return true;
+  });
+  Require(lo < -1000 && lo > -4000 && hi > 1000 && hi < 4000,
+          "ground plane survives a small brick budget: " + std::to_string(lo) +
+              " " + std::to_string(hi));
+
+  // The merge step has the same scaled cell budget as the sampling step.
+  f.options.kind = td::ScenePreviewKind::Gaussian;
+  f.options.cell_budget_scale = 2;
+  std::string grid = "def Xform \"World\" {\n";
+  for (int i = 0; i < 64; ++i) {
+    std::string quad = Quad("Q" + std::to_string(i));
+    quad.insert(quad.rfind('}'),
+                "double3 xformOp:translate=(" + std::to_string((i % 8) * 2) +
+                    "," + std::to_string((i / 8) * 2) +
+                    ",0)\nuniform token[] "
+                    "xformOpOrder=[\"xformOp:translate\"]\n");
+    grid += quad;
+  }
+  grid += "}\n";
+  f.options.resolution = 16;
+  const auto base = f.convert("grid.usda", grid);
+  auto fine = f.options;
+  fine.resolution = 0;
+  fine.region_enabled = true;
+  fine.region_min = {-1, -1, -1};
+  fine.region_max = {14, 15, 1};
+  fine.sampling_cell_size = .06;
+  fine.base_preview_path = base.usd_path;
+  const auto merged =
+      td::ConvertScenePreview(f.file("grid.usda"), f.resolver, fine);
+  Require(merged.success, merged.error);
+  Require(merged.refined_samples > 32768 && merged.refined_samples < 65536,
+          "fixture exceeds the unscaled cell budget: " +
+              std::to_string(merged.refined_samples));
+  Require(merged.samples >= merged.refined_samples && merged.voxel_size < .1,
+          "merging the background keeps the refined samples: " +
+              std::to_string(merged.samples));
+}
 }  // namespace
 int main() {
   for (const auto* option :
@@ -142,6 +243,7 @@ int main() {
       fs::remove_all(p, e);
     }
   } cleanup{scratch};
+  TestBudgets(scratch);
   usd::AssetResolver resolver;
   td::ScenePreviewOptions options;
   options.compute_backend = td::PreviewComputeBackend::Cpu;
@@ -610,7 +712,8 @@ def PointInstancer "Instances" {
     Write(scratch / "light.ppm", light_pixels);
     Write(scratch / "lit.usda", "#usda 1.0\n" + Quad("Surface") +
                                     "def DomeLight \"Light\" { asset "
-                                    "inputs:texture:file=@light.ppm@ }\n");
+                                    "inputs:texture:file=@light.ppm@ }\n"
+                                    "def Camera \"Camera\" {}\n");
     auto lit = td::ConvertScenePreview((scratch / "lit.usda").string(),
                                        resolver, options);
     Require(lit.success, lit.error);
@@ -668,6 +771,10 @@ def PointInstancer "Instances" {
         (scratch / "lit.usda").string(), resolver, options);
     Require(upgrade.success && upgraded && upgrade.samples == lit.samples,
             "legacy lighting upgrade reuses sampled geometry");
+    auto upgraded_stage = Load(upgrade.usd_path);
+    Require(bool(upgraded_stage.GetPrimAtPath(usd::Path("/Camera"))) &&
+                bool(upgraded_stage.GetPrimAtPath(usd::Path("/Light"))),
+            "legacy lighting upgrade keeps cameras and lights");
     options.progress = {};
   }
   options.refresh = true;
