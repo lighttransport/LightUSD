@@ -125,9 +125,20 @@ class RenderSceneConverter::Impl {
   bool ExtractMeshTopology(const UsdPrim& prim, RenderMesh* mesh);
   /// Drop faces with out-of-range (or negative) indices and truncate counts
   /// that overrun the index buffer; appends a warning when anything changed.
-  void SanitizeMeshTopology(RenderMesh* mesh);
+  /// `repair` (optional) then says how authored per-face / per-corner data maps
+  /// onto the repaired topology.
+  struct TopologyRepair {
+    bool active = false;           // the topology was changed
+    size_t authored_faces = 0;
+    size_t authored_corners = 0;   // authored faceVertexIndices count
+    size_t authored_count_sum = 0; // authored faceVertexCounts total
+    std::vector<uint32_t> kept_faces;    // authored index of each kept face
+    std::vector<uint32_t> kept_corners;  // authored index of each kept corner
+  };
+  void SanitizeMeshTopology(RenderMesh* mesh, TopologyRepair* repair = nullptr);
   bool ExtractMeshPrimvars(const UsdPrim& prim, RenderMesh* mesh,
-                           bool custom_only = false);
+                           bool custom_only = false,
+                           const TopologyRepair* repair = nullptr);
 
   // Triangulation
   bool TriangulateFan(const uint32_t* face_vertex_counts, size_t face_count,

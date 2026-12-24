@@ -8,13 +8,6 @@
 #include <string>
 namespace lightusd { namespace tydra {
 namespace {
-template <typename Chunked>
-
-void CopyChunkedArray(const Chunked& src, Chunked* dst) {
-  if (!dst) return;
-  dst->share_from(src);
-}
-
 Float3 TransformPoint(const Matrix4& m, float x, float y, float z) {
   return Float3(
       x * m.m[0] + y * m.m[4] + z * m.m[8] + m.m[12],
@@ -22,11 +15,11 @@ Float3 TransformPoint(const Matrix4& m, float x, float y, float z) {
       x * m.m[2] + y * m.m[6] + z * m.m[10] + m.m[14]);
 }
 
-Float3 TransformDirection(const Matrix4& m, float x, float y, float z) {
-  Float3 d(
-      x * m.m[0] + y * m.m[4] + z * m.m[8],
-      x * m.m[1] + y * m.m[5] + z * m.m[9],
-      x * m.m[2] + y * m.m[6] + z * m.m[10]);
+// `m` is a row-major 3x3 (row vectors); returns a unit vector.
+Float3 TransformDirection(const float m[9], float x, float y, float z) {
+  Float3 d(x * m[0] + y * m[3] + z * m[6],
+           x * m[1] + y * m[4] + z * m[7],
+           x * m[2] + y * m[5] + z * m[8]);
   const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
   if (len > 1.0e-8f) {
     d.x /= len;
@@ -36,80 +29,48 @@ Float3 TransformDirection(const Matrix4& m, float x, float y, float z) {
   return d;
 }
 
-void CopyVertexAttribute(const VertexAttribute& src, VertexAttribute* dst) {
-  if (!dst) return;
-  dst->name = src.name;
-  dst->format = src.format;
-  dst->interpolation = src.interpolation;
-  CopyChunkedArray(src.float_data, &dst->float_data);
-  CopyChunkedArray(src.int_data, &dst->int_data);
-  CopyChunkedArray(src.uint_data, &dst->uint_data);
-  CopyChunkedArray(src.indices, &dst->indices);
+// Cofactor matrix of the upper 3x3, scaled to a largest entry of 1: the
+// inverse transpose up to a factor with the determinant's sign, defined for
+// singular (flattening) instances too. Returns the determinant.
+float NormalMatrix(const Matrix4& m, float out[9]) {
+  const float a = m.m[0], b = m.m[1], c = m.m[2];
+  const float d = m.m[4], e = m.m[5], f = m.m[6];
+  const float g = m.m[8], h = m.m[9], i = m.m[10];
+  const float det = a * (e * i - f * h) + b * (f * g - d * i) +
+                    c * (d * h - e * g);
+  out[0] = e * i - f * h; out[1] = f * g - d * i; out[2] = d * h - e * g;
+  out[3] = c * h - b * i; out[4] = a * i - c * g; out[5] = b * g - a * h;
+  out[6] = b * f - c * e; out[7] = c * d - a * f; out[8] = a * e - b * d;
+  // Products of small scales would fall below the normalization threshold.
+  float largest = 0.0f;
+  for (int k = 0; k < 9; ++k) largest = std::max(largest, std::fabs(out[k]));
+  if (largest > 0.0f) {
+    for (int k = 0; k < 9; ++k) out[k] /= largest;
+  }
+  return det;
 }
 
-void CopyRenderMeshCommon(const RenderMesh& src, RenderMesh* dst) {
-  if (!dst) return;
-  CopyChunkedArray(src.face_vertex_counts, &dst->face_vertex_counts);
-  CopyChunkedArray(src.face_vertex_indices, &dst->face_vertex_indices);
-  CopyChunkedArray(src.texcoords_0, &dst->texcoords_0);
-  CopyChunkedArray(src.texcoords_1, &dst->texcoords_1);
-  CopyChunkedArray(src.colors, &dst->colors);
-  CopyChunkedArray(src.opacities, &dst->opacities);
-  CopyChunkedArray(src.triangulated_indices, &dst->triangulated_indices);
-  CopyChunkedArray(src.triangulated_face_vertex_indices,
-                   &dst->triangulated_face_vertex_indices);
-  dst->normals_interp = src.normals_interp;
-  dst->tangents_interp = src.tangents_interp;
-  dst->texcoords_0_interp = src.texcoords_0_interp;
-  dst->texcoords_1_interp = src.texcoords_1_interp;
-  dst->colors_interp = src.colors_interp;
-  dst->opacities_interp = src.opacities_interp;
-  dst->sanitize_dropped_faces = src.sanitize_dropped_faces;
-  dst->sanitize_face_remap = src.sanitize_face_remap;
-  dst->material_id = src.material_id;
-  dst->material_subsets = src.material_subsets;
-  dst->is_triangulated = src.is_triangulated;
-  dst->implicit_triangle_corners = src.implicit_triangle_corners;
-  dst->hole_faces = src.hole_faces;
-  dst->left_handed = src.left_handed;
-  dst->bbox_min = src.bbox_min;
-  dst->bbox_max = src.bbox_max;
-  dst->has_bbox = src.has_bbox;
-
-  dst->primvars.reserve(src.primvars.size());
-  for (const VertexAttribute& pv : src.primvars) {
-    VertexAttribute copy;
-    CopyVertexAttribute(pv, &copy);
-    dst->primvars.push_back(std::move(copy));
-  }
-
-  if (src.skin) {
-    dst->skin = std::make_unique<RenderMesh::SkinBinding>();
-    CopyChunkedArray(src.skin->joint_indices, &dst->skin->joint_indices);
-    CopyChunkedArray(src.skin->joint_weights, &dst->skin->joint_weights);
-    dst->skin->influences_per_vertex = src.skin->influences_per_vertex;
-    dst->skin->skeleton_id = src.skin->skeleton_id;
-    dst->skin->skeleton_path = src.skin->skeleton_path;
-    dst->skin->geom_bind_transform = src.skin->geom_bind_transform;
-  }
-
-  dst->blend_shapes.reserve(src.blend_shapes.size());
-  for (const RenderMesh::BlendShape& bs : src.blend_shapes) {
-    RenderMesh::BlendShape copy;
-    copy.name = bs.name;
-    CopyChunkedArray(bs.point_offsets, &copy.point_offsets);
-    CopyChunkedArray(bs.normal_offsets, &copy.normal_offsets);
-    copy.point_indices = bs.point_indices;
-    copy.weight = bs.weight;
-    copy.inbetweens.reserve(bs.inbetweens.size());
-    for (const RenderMesh::BlendShape::Inbetween& source : bs.inbetweens) {
-      RenderMesh::BlendShape::Inbetween inbetween;
-      inbetween.name = source.name;
-      inbetween.weight = source.weight;
-      CopyChunkedArray(source.point_offsets, &inbetween.point_offsets);
-      copy.inbetweens.push_back(std::move(inbetween));
+// Reverses the winding of the clone's triangles. The authored topology stays
+// shared with the source; `left_handed` says how it is wound.
+void FlipWinding(RenderMesh* mesh) {
+  mesh->left_handed = !mesh->left_handed;
+  UInt32Chunked* arrays[] = {&mesh->triangulated_indices,
+                             &mesh->triangulated_face_vertex_indices};
+  for (UInt32Chunked* corners : arrays) {
+    for (size_t i = 0; i + 2 < corners->size(); i += 3) {
+      const uint32_t second = (*corners)[i + 1];
+      corners->mutable_at(i + 1) = (*corners)[i + 2];
+      corners->mutable_at(i + 2) = second;
     }
-    dst->blend_shapes.push_back(std::move(copy));
+  }
+  if (!mesh->tangents_triangulated) return;
+  // These follow the triangle corners swapped above.
+  for (size_t i = 0; i + 11 < mesh->tangents.size(); i += 12) {
+    for (size_t c = 0; c < 4; ++c) {
+      const float second = mesh->tangents[i + 4 + c];
+      mesh->tangents.mutable_at(i + 4 + c) = mesh->tangents[i + 8 + c];
+      mesh->tangents.mutable_at(i + 8 + c) = second;
+    }
   }
 }
 
@@ -117,10 +78,19 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
                                const RenderPointInstanceDraw& draw,
                                RenderMesh* dst) {
   if (!dst) return false;
+  // A plain copy shares the arrays copy-on-write and cannot miss a field. Only
+  // the skin is by pointer, and the joint remap writes to it per mesh.
+  *dst = src;
+  if (src.skin) dst->skin = std::make_shared<RenderMesh::SkinBinding>(*src.skin);
+  dst->points = FloatChunked();
+  dst->normals = FloatChunked();
+  dst->tangents = FloatChunked();
   dst->name = src.name + "_pointInstance_" + std::to_string(draw.instance_index);
   dst->prim_path = src.prim_path + ".pointInstance[" +
                    std::to_string(draw.instance_index) + "]";
-  CopyRenderMeshCommon(src, dst);
+  float normal_matrix[9];
+  const bool mirrored = NormalMatrix(draw.transform, normal_matrix) < 0.0f;
+  const float side = mirrored ? -1.0f : 1.0f;
 
   dst->points.reserve_exact(src.points.size());
   for (size_t i = 0; i + 2 < src.points.size(); i += 3) {
@@ -133,21 +103,34 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
 
   dst->normals.reserve_exact(src.normals.size());
   for (size_t i = 0; i + 2 < src.normals.size(); i += 3) {
-    const Float3 n = TransformDirection(draw.transform, src.normals[i],
-                                        src.normals[i + 1], src.normals[i + 2]);
+    // The cofactors carry the determinant's sign; divide it out again.
+    const Float3 n = TransformDirection(
+        normal_matrix, side * src.normals[i], side * src.normals[i + 1],
+        side * src.normals[i + 2]);
     dst->normals.push_back(n.x);
     dst->normals.push_back(n.y);
     dst->normals.push_back(n.z);
   }
 
+  const Matrix4& m = draw.transform;
+  const float linear[9] = {m.m[0], m.m[1], m.m[2], m.m[4], m.m[5],
+                           m.m[6], m.m[8], m.m[9], m.m[10]};
   dst->tangents.reserve_exact(src.tangents.size());
   for (size_t i = 0; i + 3 < src.tangents.size(); i += 4) {
-    const Float3 t = TransformDirection(draw.transform, src.tangents[i],
+    const Float3 t = TransformDirection(linear, src.tangents[i],
                                         src.tangents[i + 1], src.tangents[i + 2]);
     dst->tangents.push_back(t.x);
     dst->tangents.push_back(t.y);
     dst->tangents.push_back(t.z);
-    dst->tangents.push_back(src.tangents[i + 3]);
+    dst->tangents.push_back(side * src.tangents[i + 3]);
+  }
+  if (mirrored) FlipWinding(dst);
+
+  // Limit-surface patches: Bezier control points transform like points.
+  for (size_t i = 0; i + 2 < dst->subd_bezier.size(); i += 3) {
+    float* p = &dst->subd_bezier[i];
+    const Float3 q = TransformPoint(draw.transform, p[0], p[1], p[2]);
+    p[0] = q.x; p[1] = q.y; p[2] = q.z;
   }
 
   if (dst->point_count() > 0) {
@@ -208,12 +191,23 @@ void RenderSceneConverter::Impl::DuplicatePointInstanceMeshes(RenderScene* scene
     const RenderMesh* src = scene->get_mesh(draw.mesh_id);
     if (!src) continue;
 
-    // Each clone adds transformed points/normals/tangents (topology is shared
-    // copy-on-write); charge that against the cumulative budget.
-    const size_t clone_estimate =
+    // Each clone adds transformed points/normals/tangents and copies the plain
+    // vectors (chunked topology is shared copy-on-write); charge that against
+    // the cumulative budget.
+    size_t clone_estimate =
         SaturatingMul(src->point_count(), 3 * sizeof(float) +
                                               3 * sizeof(float) +
                                               4 * sizeof(float));
+    clone_estimate = SaturatingAdd(
+        clone_estimate,
+        SaturatingMul(src->face_triangle_offsets.size() +
+                          src->subdivision_face_source.size() +
+                          src->sanitize_face_remap.size() +
+                          src->subd_bezier.size(),
+                      sizeof(uint32_t)));
+    clone_estimate = SaturatingAdd(
+        clone_estimate, SaturatingMul(src->subd_patches.size(),
+                                      sizeof(RenderMesh::SubdPatch)));
     if (BudgetWouldExceed(clone_estimate, "point-instance duplication")) {
       break;
     }

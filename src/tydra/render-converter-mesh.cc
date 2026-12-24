@@ -3,6 +3,7 @@
 // Tydra - Mesh conversion orchestration
 #include "render-converter-internal.hh"
 #include "render-converter-prop-read.hh"
+#include "curve-varying.hh"
 #include "core/safe-arithmetic.hh"
 #include <cstring>
 #include "schema/usd-skel.hh"
@@ -41,13 +42,14 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
   // buffers (a negative index casts to ~4 billion -> segfault; an OOB index
   // hands the renderer an out-of-bounds read). Drop offending faces with a
   // warning; also truncate a counts list that overruns the index buffer.
-  SanitizeMeshTopology(out);
+  TopologyRepair repair;
+  SanitizeMeshTopology(out, &repair);
 
   // Extract render vertex attributes only when the caller retains geometry.
   // Metadata-only consumers source these arrays elsewhere; decoding/copying
   // large face-varying normals and UVs here would be pure transient overhead.
   if (config_.mesh.retain_geometry || config_.mesh.retain_custom_primvars) {
-    ExtractMeshPrimvars(prim, out, !config_.mesh.retain_geometry);
+    ExtractMeshPrimvars(prim, out, !config_.mesh.retain_geometry, &repair);
   }
 
   // Uniformly pre-tessellate authored subdivision surfaces before building
@@ -221,6 +223,39 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
       add_channel(&out->colors, &out->colors_interp, color_stride);
       add_channel(&out->opacities, &out->opacities_interp, 1);
 
+      // Custom primvars go through the same refinement. Those that cannot (no
+      // interpolation rule, or a count that does not fit the cage) are dropped
+      // below rather than left at the size of the cage.
+      const size_t builtin_channels = channels.size();
+      std::vector<VertexAttribute*> custom;  // channel builtin_channels + i
+      std::vector<size_t> unrefined;         // indices into out->primvars
+      for (size_t a = 0; a < out->primvars.size(); ++a) {
+        VertexAttribute& attr = out->primvars[a];
+        if (attr.interpolation == Interpolation::Constant) continue;
+        const size_t elems = attr.has_indices() ? attr.indices.size()
+                                                : attr.element_count();
+        if (attr.interpolation == Interpolation::Uniform) {
+          if (elems != counts.size()) unrefined.push_back(a);
+          continue;
+        }
+        const uint32_t stride = attr.format == VertexFormat::Float  ? 1u
+                                : attr.format == VertexFormat::Vec2 ? 2u
+                                : attr.format == VertexFormat::Vec3 ? 3u
+                                : attr.format == VertexFormat::Vec4 ? 4u
+                                                                    : 0u;
+        const bool face_varying =
+            attr.interpolation == Interpolation::FaceVarying;
+        if (stride == 0 ||
+            elems != (face_varying ? indices.size() : out->point_count())) {
+          unrefined.push_back(a);
+          continue;
+        }
+        channels.push_back(RefinedChannel{&attr.float_data,
+                                          &attr.interpolation, stride,
+                                          face_varying});
+        custom.push_back(&attr);
+      }
+
       std::vector<std::vector<float>> channel_values(channels.size());
       std::vector<::lightusd::tsd::FVarChannelView> fvar;
       std::vector<::lightusd::tsd::VertexPrimvarView> vertex;
@@ -228,6 +263,12 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
       std::vector<size_t> vertex_channel;
       for (size_t i = 0; i < channels.size(); ++i) {
         channel_values[i] = channels[i].data->flatten();
+        if (i >= builtin_channels && custom[i - builtin_channels]->has_indices()) {
+          // Validated by ExtractMeshPrimvars.
+          channel_values[i] =
+              GatherTuples(channel_values[i].data(), channels[i].stride,
+                           custom[i - builtin_channels]->indices.flatten());
+        }
         if (channels[i].face_varying) {
           ::lightusd::tsd::FVarChannelView view;
           view.values = channel_values[i].data();
@@ -287,6 +328,20 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
         refine_uniform(&out->texcoords_1, out->texcoords_1_interp, 2);
         refine_uniform(&out->colors, out->colors_interp, color_stride);
         refine_uniform(&out->opacities, out->opacities_interp, 1);
+        // Custom uniform primvars keep their values and select them per refined
+        // face through the index channel, whatever their format.
+        for (VertexAttribute& attr : out->primvars) {
+          if (attr.interpolation != Interpolation::Uniform) continue;
+          const std::vector<uint32_t> authored = attr.indices.flatten();
+          if ((authored.empty() ? attr.element_count() : authored.size()) !=
+              counts.size()) {
+            continue;  // dropped below
+          }
+          attr.indices.clear();
+          for (uint32_t face : out->subdivision_face_source) {
+            attr.indices.push_back(authored.empty() ? face : authored[face]);
+          }
+        }
         out->points.clear();
         out->points.append_exact(refined.points.data(), refined.points.size());
         out->face_vertex_counts.clear();
@@ -306,6 +361,15 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
           channel.data->clear();
           channel.data->append(refined.vertex_primvars[i].data(),
                                refined.vertex_primvars[i].size());
+        }
+        for (VertexAttribute* attr : custom) attr->indices.clear();
+        // Last: this invalidates the attribute pointers above.
+        for (size_t u = unrefined.size(); u-- > 0;) {
+          const auto dropped = out->primvars.begin() +
+                               static_cast<std::ptrdiff_t>(unrefined[u]);
+          AddWarning("Mesh '" + out->prim_path + "': primvar '" +
+                     dropped->name + "' cannot be subdivided; dropped");
+          out->primvars.erase(dropped);
         }
         out->normals.clear();
         out->tangents.clear();
