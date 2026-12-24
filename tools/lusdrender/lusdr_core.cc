@@ -10286,6 +10286,13 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   session_options.load.limits.max_input_bytes = session_options.load.limits.max_resident_bytes;
   session_options.load.limits.max_asset_bytes = session_options.load.limits.max_resident_bytes;
   session_options.load.limits.max_array_elements = size_t(opt.max_array_elements);
+  // The hardened crate/composition defaults cap these separately, so raise
+  // them too: otherwise -maxArrayElements cannot load large trusted scenes
+  // such as the full Moana Island layers.
+  session_options.load.usdc_options.crate_options.max_array_elements =
+      size_t(opt.max_array_elements);
+  session_options.composition.max_array_elements =
+      size_t(opt.max_array_elements);
   session_options.cache_retention = lightusd::CacheRetention::LayersOnly;
   lightusd::StageSession session;
   if (!session.OpenFile(opt.input, session_options)) {
