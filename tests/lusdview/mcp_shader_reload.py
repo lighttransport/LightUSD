@@ -2,6 +2,7 @@
 """Transactional shader/kernel reload regression in one persistent viewer."""
 
 import argparse
+import os
 import shutil
 import sys
 import tempfile
@@ -74,6 +75,13 @@ def main():
     viewer = args.viewer.resolve()
     source = args.source.resolve()
     scene = args.scene.resolve()
+    if args.backend == "vulkan" and not args.async_smoke:
+        # The viewer compiles a reloaded GLSL source with this program.
+        glslc = os.environ.get("LUSDVIEW_GLSLC") or "glslc"
+        if not shutil.which(glslc):
+            print(f"SKIP: Vulkan live reload needs glslc ({glslc} not found)",
+                  file=sys.stderr)
+            return SKIP
     # Idle headless frames can spin very quickly while the driver compiles.
     # Let the RPC/CTest deadlines, not the frame budget, bound this process.
     command = [str(viewer), "--headless", "--frames", "1000000000",

@@ -32,8 +32,8 @@ run_viewer env XDG_CACHE_HOME="$OUT/xdg-cache" XDG_CONFIG_HOME="$OUT/config-home
   >"$cold_log" 2>&1
 cold_rc=$?
 if ! grep -q 'CUDA RT wrote' "$cold_log" || [ ! -s "$cold_img" ]; then
-  if grep -q 'CUDA kernel cache miss' "$cold_log"; then
-    if grep -Eqi 'NVRTC|invalid value for --gpu-architecture|CUDA ray tracing unavailable|no CUDA device' "$cold_log"; then
+  if grep -q 'CUDA kernel: NVRTC' "$cold_log"; then
+    if grep -Eqi 'invalid value for --gpu-architecture|no CUDA device' "$cold_log"; then
       echo "SKIP: CUDA/NVRTC cannot compile for the selected device"
       tail -20 "$cold_log"
       exit "$SKIP"
@@ -46,17 +46,29 @@ if ! grep -q 'CUDA RT wrote' "$cold_log" || [ ! -s "$cold_img" ]; then
   tail -20 "$cold_log"
   exit "$SKIP"
 fi
-grep -q 'CUDA kernel cached:' "$cold_log" || {
-  echo "FAIL: cold CUDA run did not populate the default lusdview cache"
+# The kernels are several programs ("stages"), each with its own cache entry.
+stages="$(sed -n 's/.*CUDA kernel: NVRTC .* \([0-9][0-9]*\) stage programs.*/\1/p' "$cold_log" | head -1)"
+[ "${stages:-0}" -ge 1 ] || {
+  echo "FAIL: cold CUDA run did not report its stage programs"
   cat "$cold_log"
   exit 1
 }
-ptx_count="$(find "$CACHE_DIR" -maxdepth 1 -type f -name '*.ptx' | wc -l)"
-[ "$ptx_count" -eq 1 ] || {
-  echo "FAIL: expected one PTX entry under $CACHE_DIR, found $ptx_count"
+stored="$(grep -c 'CUDA kernel stage .*: cached ' "$cold_log")"
+[ "$stored" -eq "$stages" ] || {
+  echo "FAIL: cold CUDA run stored $stored of $stages programs in the default lusdview cache"
+  cat "$cold_log"
   exit 1
 }
-ptx_file="$(find "$CACHE_DIR" -maxdepth 1 -type f -name '*.ptx' -print -quit)"
+# Programs specialised for the scene may be cached there as well.
+ptx_file=""
+while IFS= read -r entry; do
+  [ -s "$entry" ] && [ "$(dirname "$entry")" = "$CACHE_DIR" ] || {
+    echo "FAIL: missing PTX entry under $CACHE_DIR: $entry"
+    exit 1
+  }
+  ptx_file="$entry"
+done < <(sed -n 's/.*CUDA kernel stage .*: cached //p' "$cold_log")
+[ -n "$ptx_file" ] || { echo "FAIL: no PTX entry to test"; exit 1; }
 
 warm_img="$OUT/warm.png"
 warm_log="$OUT/warm.log"
@@ -71,8 +83,9 @@ if [ "$warm_rc" -ne 0 ] || ! grep -q 'CUDA RT wrote' "$warm_log" ||
   cat "$warm_log"
   exit 1
 fi
-grep -q "CUDA kernel cache hit: $CACHE_DIR/" "$warm_log" || {
-  echo "FAIL: --cuda-cache-dir run did not reuse the default-path PTX"
+hits="$(grep -c "CUDA kernel stage .*: cache hit $CACHE_DIR/" "$warm_log")"
+[ "$hits" -eq "$stages" ] || {
+  echo "FAIL: --cuda-cache-dir run reused $hits of $stages default-path PTX entries"
   cat "$warm_log"
   exit 1
 }
@@ -83,7 +96,9 @@ cmp -s "$cold_img" "$warm_img" || {
 
 # A cache file can be truncated by storage failure or modified outside lusdview.
 # It must never be trusted merely because its keyed filename matches.
+# The device code linked from it (.cubin) goes too: with that, the PTX is not used.
 printf '%s\n' 'intentionally invalid PTX' >"$ptx_file"
+rm -f "${ptx_file:?}".sm*.cubin
 recovered_img="$OUT/recovered.png"
 recovered_log="$OUT/recovered.log"
 run_viewer env XDG_CONFIG_HOME="$OUT/config-home" \
@@ -97,12 +112,12 @@ if [ "$recovered_rc" -ne 0 ] || ! grep -q 'CUDA RT wrote' "$recovered_log" ||
   cat "$recovered_log"
   exit 1
 fi
-grep -q 'ignoring invalid CUDA kernel cache entry:' "$recovered_log" || {
+grep -q "CUDA kernel stage .*: ignored invalid cache entry $ptx_file" "$recovered_log" || {
   echo "FAIL: corrupt PTX was not diagnosed"
   cat "$recovered_log"
   exit 1
 }
-grep -q 'CUDA kernel cached:' "$recovered_log" || {
+grep -q "CUDA kernel stage .*: cached $ptx_file" "$recovered_log" || {
   echo "FAIL: rejected PTX was not rebuilt"
   cat "$recovered_log"
   exit 1
