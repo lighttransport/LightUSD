@@ -528,6 +528,30 @@ int main(int argc, char** argv) {
                "analytic single scattering with distant light"))
     return 1;
   {
+    // Receivers are limited by the volumes in the buffer, not by a constant.
+    auto many = fog;
+    const size_t count = 5000;
+    many.resize(64 + count * 16);
+    many[3] = static_cast<uint32_t>(count);
+    many[25] = 0;
+    many[47] = static_cast<uint32_t>(count);
+    const auto grid = static_cast<uint32_t>(many.size());
+    many.insert(many.end(), fog.begin() + 80, fog.begin() + 80 + 27 * 4);
+    for (size_t b = 0; b < count; ++b) {
+      std::copy(fog.begin() + 64, fog.begin() + 80, many.begin() + 64 + b * 16);
+      many[64 + b * 16 + 7] = grid;
+      many[64 + b * 16 + 11] = static_cast<uint32_t>(b + 1);
+    }
+    if (!require(td::ValidatePreviewDispatch(many, 4, &error),
+                 "accept more than 4096 receivers: " + error))
+      return 1;
+    many[47] = static_cast<uint32_t>(count + 1);
+    if (!require(!td::ValidatePreviewDispatch(many, 4, &error),
+                 "reject more receivers than volumes"))
+      return 1;
+    error.clear();
+  }
+  {
     // Light/shadow linking: receivers are media prim ids carried in field
     // metadata lane 11. Masks are per-light bit words; zero links everything.
     fog[47] = 1;          // one receiver prim in this scene
@@ -612,6 +636,24 @@ int main(int argc, char** argv) {
     if (!require(std::abs(ies_gpu[1] - expected) < 1e-4f &&
                      std::abs(ies_cpu[1] - ies_gpu[1]) < 1e-4f,
                  "photometric profile shapes direct emission"))
+      return 1;
+    // The table is indexed by emission direction, at bin centers. Rows grow
+    // linearly from the beam axis and columns with azimuth; the light is tilted
+    // so that this ray leaves it at 60 degrees, azimuth 90.
+    const float c60 = .5f, s60 = .8660254f;
+    const float axes[] = {1, 0, 0, 0, c60, -s60, 0, s60, c60};
+    for (size_t i = 0; i < 9; ++i) ip(table + i, axes[i]);
+    for (size_t row = 0; row < 32; ++row)
+      for (size_t column = 0; column < 16; ++column)
+        ip(table + 9 + row * 16 + column,
+           (float(row) + .5f) / 32 * (float(column) + .5f) / 16);
+    const float shaped =
+        transmission + (fog_gpu[1] - transmission) / 3 * .25f;
+    if (!reference->dispatch(with_ies, 4, &ies_cpu, &error) ||
+        !engine->dispatch(with_ies, 4, &ies_gpu, &error) ||
+        !require(std::abs(ies_cpu[1] - shaped) < 2e-5f &&
+                     std::abs(ies_cpu[1] - ies_gpu[1]) < 1e-4f,
+                 "photometric profile points along the emission"))
       return 1;
     with_ies[lamp + 32] = static_cast<uint32_t>(with_ies.size());
     if (!require(!reference->dispatch(with_ies, 4, &ies_cpu, &error) ||
@@ -1070,6 +1112,184 @@ int main(int argc, char** argv) {
                    std::abs(native_volume.bounds_max[0] - 1) < 1e-6,
                "native volume framing metadata"))
     return 1;
+  {
+    // Hidden grids and lights, variants, time samples, extras and linking of
+    // directly opened volumes.
+    const auto native = folder / "native.usda";
+    const char* asset =
+        "asset filePath=@density.vdb@\ntoken fieldName=\"density\"";
+    {
+      std::ofstream file(native);
+      file << "#usda 1.0\n"
+              "def Camera \"Cam\" {}\n"
+              "def Volume \"Fog\" {\n"
+              " def OpenVDBAsset \"Density\" { "
+           << asset
+           << "\n }\n"
+              " double3 xformOp:translate.timeSamples = { 0: (0,0,0), 10: "
+              "(100,0,0) }\n"
+              " uniform token[] xformOpOrder=[\"xformOp:translate\"]\n}\n"
+              "def Xform \"Alt\" (variants = { string sim = \"off\" }\n prepend "
+              "variantSets = \"sim\") {\n variantSet \"sim\" = {\n \"off\" { "
+              "token visibility = \"invisible\" }\n \"on\" { token visibility = "
+              "\"inherited\" }\n }\n def Volume \"Fog\" {\n def OpenVDBAsset "
+              "\"Density\" { "
+           << asset
+           << "\n }\n double3 xformOp:translate=(0,50,0)\n uniform token[] "
+              "xformOpOrder=[\"xformOp:translate\"]\n}\n}\n";
+    }
+    auto open = options;
+    open.time_code = 0;
+    const auto first = td::OpenScenePreviewVolume(native.string(), open);
+    if (!require(first.success, first.error) ||
+        !require(std::abs(first.bounds_max[0] - 1) < 1e-6 &&
+                     std::abs(first.bounds_max[1] - 1) < 1e-6,
+                 "invisible native volumes are not loaded"))
+      return 1;
+    open.time_code = 10;
+    open.composition.variant_overrides_by_path["/Alt"]["sim"] = "on";
+    const auto second = td::OpenScenePreviewVolume(native.string(), open);
+    td::PreviewVolumeRenderer again;
+    double lo[3], hi[3], cell = 0;
+    if (!require(second.success, second.error) ||
+        !require(again.load(second, backend, budget, &error, compute_options),
+                 error))
+      return 1;
+    again.bounds(lo, hi, &cell);
+    if (!require(std::abs(second.bounds_max[0] - 101) < 1e-4 &&
+                     std::abs(second.bounds_max[1] - 51) < 1e-4,
+                 "native volumes use the variant and time selection") ||
+        !require(std::abs(hi[0] - 101) < 1e-4 && std::abs(hi[1] - 51) < 1e-4,
+                 "a renderer reopens the same selection"))
+      return 1;
+    lightusd::Stage metadata;
+    lightusd::pcp::CompositionOptions read;
+    read.num_threads = 1;
+    std::string warning;
+    if (!require(lightusd::pcp::ComposeStageFromFile(
+                     first.render_usd_path, resolver, &metadata, read, &warning,
+                     &error) &&
+                     bool(metadata.GetPrimAtPath(lightusd::Path("/Cam"))),
+                 "native volumes keep the scene cameras"))
+      return 1;
+
+    // An invisible first instance carries the prototype of the visible one.
+    const auto instanced = folder / "native-instanced.usda";
+    std::ofstream(folder / "native-asset.usda")
+        << "#usda 1.0\ndef Xform \"Asset\" {\n def Volume \"Fog\" {\n def "
+           "OpenVDBAsset \"Density\" { "
+        << asset << "\n }\n }\n}\n";
+    {
+      std::ofstream file(instanced);
+      file << "#usda 1.0\n";
+      for (int i = 1; i < 3; ++i)
+        file << "def Xform \"I" << i
+             << "\" (\n references=@native-asset.usda@</Asset>\n instanceable=true\n) {\n"
+             << (i == 1 ? " token visibility=\"invisible\"\n" : "")
+             << " double3 xformOp:translate=(" << i * 100
+             << ",0,0)\n uniform token[] "
+                "xformOpOrder=[\"xformOp:translate\"]\n}\n";
+    }
+    const auto second_only =
+        td::OpenScenePreviewVolume(instanced.string(), options);
+    if (!require(second_only.success, second_only.error) ||
+        !require(std::abs(second_only.bounds_min[0] - 199) < 1e-4 &&
+                     std::abs(second_only.bounds_max[0] - 201) < 1e-4,
+                 "visibility of instanced native volumes"))
+      return 1;
+
+    // Pixel green of a fog lit by one light with the given properties.
+    auto lit = [&](const std::string& light) {
+      const auto path = folder / "native-lit.usda";
+      std::ofstream(path)
+          << "#usda 1.0\ndef Xform \"World\" {\n def Volume \"Fog\" {\n def "
+             "OpenVDBAsset \"Density\" { "
+          << asset << "\n }\n }\n}\ndef Xform \"WorldOther\" {}\n" << light;
+      td::ScenePreviewResult scene;
+      scene.success = true;
+      scene.usd_path = path.string();
+      td::PreviewVolumeRenderer renderer;
+      auto view = td::PreviewVolumeCamera{};
+      view.eye = {0, 0, 3};
+      view.right = view.up = {0, 0, 0};
+      view.background = {0, 0, 0};
+      std::vector<uint8_t> pixel;
+      if (!renderer.load(scene, backend, budget, &error, compute_options) ||
+          !renderer.render(view, 1, 1, &pixel, &error)) {
+        std::cerr << error << "\n";
+        return -1;
+      }
+      return int(pixel[1]);
+    };
+    const std::string sun = "def DistantLight \"Sun\" {\n float "
+                            "inputs:intensity=20\n";
+    const int full = lit(sun + "}\n");
+    const int unlit = lit("");
+    if (!require(full > 20 && full != unlit, "native fog is lit") ||
+        !require(lit(sun + "token visibility=\"invisible\"\n}\n") == unlit,
+                 "invisible lights do not light volumes") ||
+        !require(lit(sun + "rel light:link=[</World>]\n}\n") == full,
+                 "a link to an ancestor reaches the volume") ||
+        !require(lit(sun + "rel light:link=[</WorldOther>]\n}\n") == 0,
+                 "a link elsewhere excludes the volume"))
+      return 1;
+  }
+  {
+    // A mesh scaled to nothing must not invalidate the geometry batch.
+    const auto path = folder / "zero-scale.usda";
+    {
+      std::ofstream file(path);
+      file << "#usda 1.0\n";
+      for (const char* extra :
+           {"", " double3 xformOp:scale=(0,0,0)\n uniform token[] "
+                "xformOpOrder=[\"xformOp:scale\"]\n"})
+        file << "def Mesh \"Quad" << (*extra ? "Zero" : "")
+             << "\" {\n point3f[] points=[(-1,-1,0),(1,-1,0),(1,1,0),"
+                "(-1,1,0)]\n int[] faceVertexCounts=[4]\n int[] "
+                "faceVertexIndices=[0,1,2,3]\n uniform token "
+                "subdivisionScheme=\"none\"\n"
+             << extra << "}\n";
+    }
+    auto gaussian = options;
+    gaussian.kind = td::ScenePreviewKind::Gaussian;
+    const auto kept =
+        td::ConvertScenePreview(path.string(), resolver, gaussian);
+    if (!require(kept.success && kept.samples > 0,
+                 "zero-scaled mesh is skipped: " + kept.error))
+      return 1;
+  }
+  {
+    // Converted previews lost the linked prims: the light reaches the tiles.
+    std::vector<uint8_t> images[2];
+    for (int linked = 0; linked < 2; ++linked) {
+      const auto path =
+          folder / ("tile-link-" + std::to_string(linked) + ".usda");
+      std::ofstream(path)
+          << "#usda 1.0\ndef Xform \"World\" { def Cube \"Chair\" { double "
+             "size=2\n } }\ndef DistantLight \"Sun\" {\n float "
+             "inputs:intensity=3\n"
+          << (linked ? "rel collection:lightLink:includes=[</World/Chair>]\n"
+                     : "")
+          << "}\n";
+      const auto tiles =
+          td::ConvertScenePreview(path.string(), resolver, options);
+      td::PreviewVolumeRenderer renderer;
+      auto view = td::PreviewVolumeCamera{};
+      view.eye = {0, 0, 5};
+      view.right = {.5f, 0, 0};
+      view.up = {0, .5f, 0};
+      view.settings.medium = true;
+      if (!require(tiles.success, tiles.error) ||
+          !renderer.load(tiles, backend, budget, &error, compute_options) ||
+          !renderer.render(view, 8, 8, &images[linked], &error)) {
+        std::cerr << error << "\n";
+        return 1;
+      }
+    }
+    if (!require(images[0] == images[1],
+                 "light linking does not darken converted previews"))
+      return 1;
+  }
   {
     std::ofstream file(folder / "overlap-fog.usda");
     file << "#usda 1.0\ndef Volume \"A\" (references=@fog.usda@</Fog>) {}\n"

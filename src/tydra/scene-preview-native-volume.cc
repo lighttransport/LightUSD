@@ -16,6 +16,8 @@ ScenePreviewResult OpenScenePreviewVolume(const std::string& source,
   namespace fs = std::filesystem;
   ScenePreviewResult result;
   result.usd_path = source;
+  result.source_composition = options.composition;
+  result.source_time_code = options.time_code;
   PreviewVolumeRenderer renderer;
   if (!renderer.load(
           result, PreviewComputeBackend::Cpu,
@@ -52,7 +54,8 @@ ScenePreviewResult OpenScenePreviewVolume(const std::string& source,
   detail::Build build(options, result, dir);
   ::lightusd::pcp::ComposedBatch batch;
   batch.layer = stage.ReleaseRootLayer();
-  if (!build.plan(batch)) return result;
+  if (!build.plan(batch) || !build.finish_extras() || !build.bake_lights())
+    return result;
   ::lightusd::Layer layer;
   layer.meta() = build.meta;
   layer.meta().defaultPrim = "ScenePreview";
