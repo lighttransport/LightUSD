@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "render-converter-internal.hh"
 #include "schema/usd-lux.hh"
+#include "layer/property-index.hh"
+#include <cmath>
 #include <string>
 namespace lightusd { namespace tydra {
-using ::lightusd::UsdPrim; using ::lightusd::Value;
+using ::lightusd::PropNameId; using ::lightusd::UsdPrim;
+using ::lightusd::Value;
 namespace {
-bool LocalVisibility(const UsdPrim& prim) {
-  const Value* value = prim.GetPropertyValue("visibility");
+bool LocalVisibility(const UsdPrim& prim, PropNameId visibility, double time) {
+  const Value* value = !std::isnan(time) && prim.HasTimeSamples(visibility)
+                           ? prim.GetValueAtTime(visibility, time)
+                           : prim.GetPropertyValue(visibility);
   if (!value) return true;
   if (auto token = value->as_token()) {
     return *token != "invisible";
@@ -25,6 +30,8 @@ void RenderSceneConverter::Impl::BuildNodeHierarchy(const RenderExtractResult& e
   scene->node_by_path.reserve(record_count);
   scene->node_by_path.max_load_factor(0.7f);
 
+  const PropNameId visibility_id =
+      ::lightusd::GetPropNameTable().intern("visibility");
   for (const RenderPrimRecord& rec : extracted.records) {
     const UsdPrim& prim = rec.prim;
     SceneNode node;
@@ -86,7 +93,7 @@ void RenderSceneConverter::Impl::BuildNodeHierarchy(const RenderExtractResult& e
       scene->root_nodes.push_back(node_id);
     }
 
-    node.visible = parent_visible && LocalVisibility(prim);
+    node.visible = parent_visible && LocalVisibility(prim, visibility_id, config_.time_code);
 
     scene->nodes.push_back(std::move(node));
   }

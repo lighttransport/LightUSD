@@ -56,7 +56,7 @@ uint32_t PrimvarToFloats(const Value& v, std::vector<float>* scratch,
 bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
                                                      RenderMesh* mesh,
                                                      bool custom_only) {
-  std::vector<Primvar> primvars = GetPrimvars(prim);
+  std::vector<Primvar> primvars = GetPrimvars(prim, config_.time_code);
 
   // The primary UV set is the first configured name this mesh actually authors.
   // Without the fallback, a Blender-exported "UVMap" mesh reads as having no UVs
