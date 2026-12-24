@@ -6440,6 +6440,398 @@ def Xform "Holder"
   std::cout << "  OK" << std::endl;
 }
 
+// An arc inside a variant starts in the layer stack that hosts the variant.
+static void test_internal_arc_offset_inside_variant() {
+  std::cout << "test_internal_arc_offset_inside_variant..." << std::endl;
+  const std::string geo = R"((
+    defaultPrim = "Rig"
+)
+def Xform "Rig"
+{
+    def Xform "Geo"
+    {
+        double t.timeSamples = {
+            0: 0,
+            10: 1,
+        }
+    }
+}
+)";
+  const auto kid = [](const char *name, const char *first, const char *last) {
+    return std::string("def Xform \"") + name + "\" { double t.timeSamples = { " +
+           first + ": 0, " + last + ": 1, } }\n";
+  };
+  CheckFixture("internal_offset_variant", {
+      {"geo.usda", geo},
+      {"root.usda", R"(
+def "Rig" (
+    prepend references = @./geo.usda@
+)
+{
+}
+def Xform "Holder" (
+    variants = {
+        string v = "a"
+    }
+    prepend variantSets = "v"
+)
+{
+    variantSet "v" = {
+        "a" {
+            def "Kid" (
+                prepend references = </Rig/Geo>
+            )
+            {
+            }
+        }
+    }
+}
+def "Copy" (
+    prepend references = </Holder> (offset = 10)
+)
+{
+}
+)"}},
+      "def Xform \"Rig\" {\n" + kid("Geo", "0", "10") +
+          "}\ndef Xform \"Holder\" {\n" + kid("Kid", "0", "10") +
+          "}\ndef Xform \"Copy\" {\n" + kid("Kid", "10", "20") + "}\n");
+
+  // The copy's own offset cancels the outer one: the target still has it.
+  CheckFixture("internal_offset_cancel", {
+      {"geo.usda", geo},
+      {"kid.usda", R"((
+    defaultPrim = "K"
+)
+def Xform "K"
+{
+    def "Rig" (
+        prepend references = @./geo.usda@
+    )
+    {
+    }
+    def Xform "Holder"
+    {
+        def "Kid" (
+            prepend references = </K/Rig/Geo> (offset = 1)
+        )
+        {
+        }
+    }
+}
+)"},
+      {"mid.usda", R"((
+    defaultPrim = "M"
+)
+def Xform "M"
+{
+    def "Set" (
+        prepend references = @./kid.usda@
+    )
+    {
+    }
+    def "Moved" (
+        prepend references = </M/Set/Holder> (offset = -100)
+    )
+    {
+    }
+}
+)"},
+      {"root.usda", R"(
+def "P" (
+    prepend references = @./mid.usda@ (offset = 100)
+)
+{
+}
+)"}},
+      "def Xform \"P\" {\n def Xform \"Set\" {\n def Xform \"Rig\" {\n" +
+          kid("Geo", "100", "110") + "}\n def Xform \"Holder\" {\n" +
+          kid("Kid", "101", "111") + "}\n}\n def Xform \"Moved\" {\n" +
+          kid("Kid", "1", "11") + "}\n}\n");
+  std::cout << "  OK" << std::endl;
+}
+
+// The target's selection may come from another variant option; the referencing
+// prim still overrides it.
+static void test_internal_arc_selection_from_option() {
+  std::cout << "test_internal_arc_selection_from_option..." << std::endl;
+  const std::string root = WriteFixture("internal_selection_option", {
+      {"weak.usda", R"((
+    defaultPrim = "W"
+)
+def Xform "W" (
+    variants = {
+        string lod = "high"
+    }
+)
+{
+}
+)"},
+      {"asset.usda", R"((
+    defaultPrim = "Rig"
+)
+def Xform "Rig"
+{
+    def Xform "Geo" (
+        prepend references = @./weak.usda@
+        variants = {
+            string a = "x"
+        }
+        prepend variantSets = ["a", "lod"]
+    )
+    {
+        variantSet "a" = {
+            "x" (
+                variants = {
+                    string lod = "low"
+                }
+            ) {
+                def Scope "XKid"
+                {
+                }
+            }
+        }
+        variantSet "lod" = {
+            "high" {
+                def Sphere "HighKid"
+                {
+                }
+            }
+            "low" {
+                def Cube "LowKid"
+                {
+                }
+            }
+        }
+    }
+}
+)"},
+      {"root.usda", R"(def "Rig" (
+    prepend references = @./asset.usda@
+)
+{
+}
+def "Ref" (
+    prepend references = </Rig/Geo>
+    variants = {
+        string lod = "high"
+    }
+)
+{
+}
+)"}});
+  for (int threads : {1, 8}) {
+    AssetResolver resolver;
+    pcp::CompositionOptions options;
+    options.num_threads = threads;
+    Stage stage;
+    std::string warn, err;
+    PCP_CHECK(pcp::ComposeStageFromFile(root, resolver, &stage, options, &warn,
+                                        &err), "compose");
+    PCP_CHECK(stage.GetPrimAtPath("/Rig/Geo/LowKid").IsValid(), "target: low");
+    PCP_CHECK(stage.GetPrimAtPath("/Ref/HighKid").IsValid(), "copy: high");
+    PCP_CHECK(!stage.GetPrimAtPath("/Ref/LowKid").IsValid(), "copy: not low");
+    PCP_CHECK(stage.GetPrimAtPath("/Ref/XKid").IsValid(), "copy: other set");
+  }
+  std::cout << "  OK" << std::endl;
+}
+
+// Expanding a target again must see the sources a warm worker dropped from its
+// ancestors, or an implied class lands at the wrong strength.
+static void test_internal_arc_reselect_order_threaded() {
+  std::cout << "test_internal_arc_reselect_order_threaded..." << std::endl;
+  std::string pads;
+  for (int i = 0; i < 400; ++i)
+    pads += "def Xform \"Pad" + std::to_string(i) +
+            "\" (\n    prepend references = @./mid.usda@\n)\n{\n}\n";
+  const std::string root = WriteFixture("internal_reselect_order", {
+      {"asset.usda", R"((
+    defaultPrim = "Rig"
+)
+def Xform "Rig"
+{
+    class "_cls"
+    {
+        custom string who = "asset class"
+    }
+    def Xform "A"
+    {
+        def Xform "Geo" (
+            inherits = </Rig/_cls>
+            variants = {
+                string lod = "high"
+            }
+            prepend variantSets = "lod"
+        )
+        {
+            custom string who = "asset geo"
+            variantSet "lod" = {
+                "high" {
+                    def Sphere "HighKid"
+                    {
+                    }
+                }
+                "low" {
+                    def Cube "LowKid"
+                    {
+                    }
+                }
+            }
+        }
+    }
+}
+)"},
+      {"mid.usda", R"((
+    defaultPrim = "M"
+)
+def Xform "M"
+{
+    def "Rig" (
+        prepend references = @./asset.usda@
+    )
+    {
+        over "_cls"
+        {
+            custom string who = "mid class"
+        }
+    }
+}
+)"},
+      {"root.usda", std::string(R"(def "P" (
+    prepend references = @./mid.usda@
+)
+{
+    def "Ref" (
+        prepend references = </P/Rig/A/Geo>
+        variants = {
+            string lod = "low"
+        }
+    )
+    {
+    }
+}
+def "ZRef" (
+    prepend references = </P/Rig/A/Geo>
+    variants = {
+        string lod = "low"
+    }
+)
+{
+}
+)") + pads}});
+  for (int threads : {1, 8}) {
+    AssetResolver resolver;
+    pcp::CompositionOptions options;
+    options.num_threads = threads;
+    Stage stage;
+    std::string warn, err;
+    PCP_CHECK(pcp::ComposeStageFromFile(root, resolver, &stage, options, &warn,
+                                        &err), "compose");
+    for (const char *path : {"/P/Rig/A/Geo", "/P/Ref", "/ZRef"}) {
+      const UsdPrim prim = stage.GetPrimAtPath(path);
+      PCP_CHECK(prim.IsValid(), path);
+      const Value *who = prim.GetPropertyValue("who");
+      PCP_CHECK(who && who->as_string() && *who->as_string() == "mid class",
+                "class override strength");
+    }
+    PCP_CHECK(stage.GetPrimAtPath("/ZRef/LowKid").IsValid(), "re-selected");
+  }
+  std::cout << "  OK" << std::endl;
+}
+
+// A copy reports, and loads, its payloads at its own path.
+static void test_internal_arc_deferred_payload() {
+  std::cout << "test_internal_arc_deferred_payload..." << std::endl;
+  const std::string root = WriteFixture("internal_deferred_payload", {
+      {"pay.usda", R"((
+    defaultPrim = "G"
+)
+def Xform "G"
+{
+    def Cube "PayKid"
+    {
+    }
+}
+)"},
+      {"asset.usda", R"((
+    defaultPrim = "Rig"
+)
+def Xform "Rig"
+{
+    def Xform "Geo" (
+        variants = {
+            string lod = "high"
+        }
+        prepend variantSets = "lod"
+    )
+    {
+        variantSet "lod" = {
+            "high" {
+            }
+            "low" (
+                prepend payload = @./pay.usda@
+            ) {
+            }
+        }
+    }
+    def Xform "Always" (
+        prepend payload = @./pay.usda@
+    )
+    {
+    }
+}
+)"},
+      {"root.usda", R"(def "Rig" (
+    prepend references = @./asset.usda@
+)
+{
+}
+def "Ref" (
+    prepend references = </Rig/Geo>
+    variants = {
+        string lod = "low"
+    }
+)
+{
+}
+def "RefAlways" (
+    prepend references = </Rig/Always>
+)
+{
+}
+)"}});
+  for (int threads : {1, 8}) {
+    AssetResolver resolver;
+    pcp::CompositionOptions options;
+    options.num_threads = threads;
+    options.load_payloads = false;
+    std::string warn, err;
+    std::shared_ptr<Layer> layer = pcp::LoadLayerFromFile(root, &warn, &err);
+    PCP_CHECK(bool(layer), "load " + err);
+    if (!layer) return;
+    auto opened = pcp::Cache::Open(resolver, layer, root, options);
+    PCP_CHECK(bool(opened), "open");
+    if (!opened) return;
+    pcp::Cache cache = std::move(*opened);
+    Stage before;
+    PCP_CHECK(cache.BuildStage(&before, &warn, &err), "build");
+    for (const char *path : {"/Rig/Always", "/Ref", "/RefAlways"})
+      PCP_CHECK(cache.HasDeferredPayload(Path(path)), path);
+    PCP_CHECK(cache.GetDeferredPayloadPaths().size() == 3, "three payloads");
+    PCP_CHECK(cache.LoadPayload(Path("/Ref"), &warn, &err), "load /Ref");
+    PCP_CHECK(cache.LoadPayload(Path("/RefAlways"), &warn, &err), "load copy");
+    Stage after;
+    PCP_CHECK(cache.BuildStage(&after, &warn, &err), "rebuild");
+    PCP_CHECK(after.GetPrimAtPath("/Ref/PayKid").IsValid(), "/Ref loaded");
+    PCP_CHECK(after.GetPrimAtPath("/RefAlways/PayKid").IsValid(), "copy loaded");
+    PCP_CHECK(!after.GetPrimAtPath("/Rig/Always/PayKid").IsValid(),
+              "the target itself stays unloaded");
+    PCP_CHECK(cache.HasDeferredPayload(Path("/Rig/Always")) &&
+                  cache.GetDeferredPayloadPaths().size() == 1,
+              "only the target is left");
+  }
+  std::cout << "  OK" << std::endl;
+}
+
 int main() {
   test_strict_failed_arc_and_variant_dependencies();
   test_ancestor_variant_child_arc_strength();
@@ -6549,6 +6941,10 @@ int main() {
   test_internal_arc_to_composed_target_offset();
   test_internal_arc_to_composed_target_variables();
   test_parallel_build_reports_worker_results();
+  test_internal_arc_offset_inside_variant();
+  test_internal_arc_selection_from_option();
+  test_internal_arc_reselect_order_threaded();
+  test_internal_arc_deferred_payload();
   if (g_pcp_check_failures != 0) {
     std::cerr << g_pcp_check_failures << " PCP_CHECK failure(s)." << std::endl;
     return 1;

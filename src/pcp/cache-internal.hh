@@ -326,6 +326,10 @@ struct Src {
   // Relocated content has already expanded this site's arcs. Child derivation
   // creates a fresh source, whose own arcs still need expansion.
   bool arcs_expanded = false;
+  // On the first source of a cached list: DropInertSources removed some, so
+  // the list no longer yields every child source. A copy may keep the flag;
+  // that only costs a re-derivation (see WholeSourcesForPath).
+  bool inert_dropped = false;
   // Known emptiness of Specs(stack_idx, site); see SpecState.
   SpecState spec_state;
   // Memoized Specs(stack_idx, site) result for this exact (stack_idx, site), so

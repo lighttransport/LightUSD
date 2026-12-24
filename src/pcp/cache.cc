@@ -2813,6 +2813,7 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
       wp->layer_stacks = layer_stacks;
       wp->stack_by_id = stack_by_id;
       wp->source_seed_cache = &sources_cache;
+      wp->deferred_payload_seed_ = &deferred_payload_prims;
       wp->nm_pool_.clear();
       wp->nm_seed_ = &nm_pool_;
       wp->nm_seed_count_ = seed_pool_count;

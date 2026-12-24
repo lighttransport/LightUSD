@@ -28,8 +28,13 @@ LayerOffset Cache::Impl::ParseArcOffset(const CompositionArc &arc,
 LayerOffset Cache::Impl::StackOffsetAt(const Src &src, const std::string &site,
                                        const std::string &composed_path,
                                        std::string *warn, std::string *err) {
+    // Variant content sits in a stack of its own, but its arcs address the
+    // layer stack that hosts the variant.
+    uint32_t stack = src.stack_idx;
+    while (layer_stacks[stack].variant_owner_stack != 0xFFFFFFFFu)
+      stack = layer_stacks[stack].variant_owner_stack;
     // The root stack is expressed in stage time.
-    if (src.stack_idx == 0 || src.offset().is_identity()) return LayerOffset{};
+    if (stack == 0) return LayerOffset{};
     // Sources derived from one arc share its offset, so the nearest composed
     // ancestor with a source of this stack above `site` has it. The source at
     // the arc's own target always survives DropInertSources, so the walk does
@@ -41,7 +46,7 @@ LayerOffset Cache::Impl::StackOffsetAt(const Src &src, const std::string &site,
          cur = cur.parent()) {
       const LayerOffset *found = nullptr;
       for (const Src &s : SourcesForPath(cur, warn, err)) {
-        if (s.stack_idx != src.stack_idx || !IsPathAtOrUnder(site, s.site))
+        if (s.stack_idx != stack || !IsPathAtOrUnder(site, s.site))
           continue;
         const LayerOffset &o = s.offset();
         // The same asset can be referenced at several offsets: prefer the one
@@ -70,61 +75,80 @@ std::shared_ptr<const Value> Cache::Impl::OverlayExpressionVariables(
   }
 
 bool Cache::Impl::SelectionsChangeTarget(
-    const std::vector<Src> &target, const std::string &target_path,
-    const std::map<std::string, std::string> &sels) {
+    const std::vector<Src> &target,
+    const std::map<std::string, std::string> &sels) const {
     if (sels.empty()) return false;
-    const auto for_each_set = [&](const auto &fn) {
-      for (const Src &s : target) {
-        if (s.variant) {
-          for (const PrimVariantSetData &vss : s.variant->variantSets) fn(vss);
-        } else if (!s.suppress_site_specs) {
-          for (const SpecRef &sr : Specs(s.stack_idx, s.site))
-            for (const PrimVariantSetData &vss : sr.spec->meta().variantSets())
-              fn(vss);
+    for (const Src &s : target) {
+      // The options applied at this site. Selections authored on an option do
+      // not appear in the source list, so the record is the only reliable
+      // account. Prims expanded by a warm worker have none.
+      const auto rec = applied_variants_.find(AppliedVariantKey(s));
+      const bool recorded = rec != applied_variants_.end();
+      if (recorded) {
+        for (const AppliedVariant &applied : rec->second) {
+          const auto wanted = sels.find(applied.set_name);
+          if (wanted != sels.end() && wanted->second != applied.variant_name)
+            return true;
         }
       }
-    };
-    bool shared_set = false;
-    for_each_set([&](const PrimVariantSetData &vss) {
-      if (sels.count(vss.name)) shared_set = true;
-    });
-    if (!shared_set) return false;
-
-    // The selections the cached expansion used: overrides, then authored
-    // selections from strong to weak.
-    std::map<std::string, std::string> own;
-    const auto scoped = options.variant_overrides_by_path.find(target_path);
-    if (scoped != options.variant_overrides_by_path.end())
-      for (const auto &ov : scoped->second) own.emplace(ov.first, ov.second);
-    for (const auto &ov : options.variant_overrides)
-      own.emplace(ov.first, ov.second);
-    // Expanding the target already reported any bad selection expression.
-    const size_t issue_count = issues_.size();
-    for (const Src &s : target) {
+      const auto undecided = [&](const std::vector<PrimVariantSetData> &sets) {
+        for (const PrimVariantSetData &vss : sets) {
+          if (sels.count(vss.name)) {
+            const bool applied =
+                recorded &&
+                std::any_of(rec->second.begin(), rec->second.end(),
+                            [&](const AppliedVariant &v) {
+                              return v.set_name == vss.name;
+                            });
+            if (!applied) return true;
+          }
+          if (recorded) continue;
+          for (const PrimVariantData &option : vss.variants)
+            if (!option.variantSets.empty()) return true;
+        }
+        return false;
+      };
       if (s.variant) {
-        for (const auto &sel : s.variant->variantSelections)
-          own.emplace(sel.first, sel.second);
-        for (const PrimVariantSetData &vss : s.variant->variantSets)
-          if (!vss.selected.empty()) own.emplace(vss.name, vss.selected);
+        if (undecided(s.variant->variantSets)) return true;
       } else if (!s.suppress_site_specs) {
         for (const SpecRef &sr : Specs(s.stack_idx, s.site))
-          RecordSelections(*sr.spec, &own, s.expression_variables(), nullptr,
-                           nullptr);
+          if (undecided(sr.spec->meta().variantSets())) return true;
       }
     }
-    issues_.erase(issues_.begin() + static_cast<ptrdiff_t>(issue_count),
-                  issues_.end());
+    return false;
+  }
 
-    bool changed = false;
-    for_each_set([&](const PrimVariantSetData &vss) {
-      const auto wanted = sels.find(vss.name);
-      if (wanted == sels.end()) return;
-      const auto it = own.find(vss.name);
-      const std::string *used =
-          it != own.end() ? &it->second : FallbackSelection(vss);
-      if (!used || *used != wanted->second) changed = true;
-    });
-    return changed;
+std::vector<Src> Cache::Impl::WholeSourcesForPath(const Path &path,
+                                                  std::string *warn,
+                                                  std::string *err) {
+    // Walk up to the nearest ancestor whose cached list is whole, then derive
+    // back down without touching the cache.
+    std::vector<Path> pending;
+    std::vector<Src> list;
+    for (Path cur = path;; cur = cur.parent()) {
+      const std::vector<Src> &cached = SourcesForPath(cur, warn, err);
+      if (cached.empty() || !cached.front().inert_dropped) {
+        list = cached;
+        break;
+      }
+      pending.push_back(cur);
+      const Path parent = cur.parent();
+      if (parent.is_root() || parent.empty() || parent.str() == "/") {
+        list.clear();
+        break;
+      }
+    }
+    for (size_t i = pending.size(); i-- > 0;) {
+      const Path &p = pending[i];
+      const Path parent = p.parent();
+      const bool at_root =
+          parent.is_root() || parent.empty() || parent.str() == "/";
+      const std::vector<Src> base =
+          at_root ? RootPrimBaseSources(0, p, warn, err)
+                  : DeriveChildSources(list, p.name(), p.str(), warn, err);
+      list = ExpandList(base, p.str(), warn, err);
+    }
+    return list;
   }
 
 bool Cache::Impl::ExpandTargetWithSelections(
@@ -144,6 +168,7 @@ bool Cache::Impl::ExpandTargetWithSelections(
     // This expansion describes `destination`, not the target prim. Keep what
     // it records per prim path off the target's own entries.
     const bool target_deferred = deferred_payload_prims.count(target_path) != 0;
+    const size_t issue_count = issues_.size();
     auto outer_applied = std::move(applied_variants_);
     applied_variants_.clear();
     auto observer = std::move(options.variant_observer);
@@ -162,10 +187,20 @@ bool Cache::Impl::ExpandTargetWithSelections(
     if (parent.is_root() || parent.empty() || parent.str() == "/") {
       base = RootPrimBaseSources(0, path, warn, err);
     } else {
-      base = DeriveChildSources(SourcesForPath(parent, warn, err), path.name(),
-                                target_path, warn, err);
+      base = DeriveChildSources(WholeSourcesForPath(parent, warn, err),
+                                path.name(), target_path, warn, err);
     }
+    // Rebuilding the ancestors repeats what their first expansion recorded.
+    applied_variants_.clear();
+    issues_.erase(issues_.begin() + static_cast<ptrdiff_t>(issue_count),
+                  issues_.end());
+    auto outer_alias = std::move(payload_rule_alias_);
+    payload_rule_alias_ = {target_path, destination};
+    deferred_payload_prims.erase(target_path);
     *out = ExpandList(base, target_path, warn, err, &sels);
+    payload_rule_alias_ = std::move(outer_alias);
+    if (deferred_payload_prims.count(target_path))
+      deferred_payload_prims.insert(destination);
 
     options.variant_observer = std::move(observer);
     const std::string suffix = ":target:" + target_path;
@@ -304,10 +339,16 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
           // The cached sources carry the target's own variant selections. A
           // selection already made on the referencing prim is stronger.
           std::vector<Src> reselected;
+          // Payloads of the target load by the rules of the referencing prim.
+          const bool rules_differ =
+              !load_rules_.empty() && load_rules_.GetEffect(composed_path) !=
+                                          load_rules_.GetEffect(destination);
           const bool use_reselected =
-              SelectionsChangeTarget(default_target, composed_path, *sels) &&
+              (rules_differ || SelectionsChangeTarget(default_target, *sels)) &&
               ExpandTargetWithSelections(composed_path, destination, *sels,
                                          &reselected, warn, err);
+          if (!use_reselected && IsPayloadDeferred(composed_path))
+            deferred_payload_prims.insert(destination);
           const std::vector<Src>& composed_target =
               use_reselected ? reselected : default_target;
           // Target offsets already map to stage time through the reference
@@ -676,9 +717,10 @@ void Cache::Impl::ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a,
           // A shared ancestor of the inheriting prim instead keeps the current
           // prim-index selection context (e.g. modelComplexity=full).
           const Path path(implied_site);
-          const auto& parents = SourcesForSite(as, path.parent(), warn, err);
-          implied_targets = DeriveChildSources(parents, path.name(), implied_site,
-                                               warn, err);
+          implied_targets = DeriveChildSources(
+              as == 0 ? WholeSourcesForPath(path.parent(), warn, err)
+                      : SourcesForSite(as, path.parent(), warn, err),
+              path.name(), implied_site, warn, err);
         } else if (!implied_specs.empty()) {
           Src seed;
           seed.stack_idx = as;
@@ -948,10 +990,11 @@ void Cache::Impl::ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a) {
           }
         }
       } else {
-        const std::vector<Src> &ancestral =
-            SourcesForSite(arc_stack_idx, arc_parent, warn, err);
-        arc_srcs = DeriveChildSources(ancestral, arc_path.name(), arc_site,
-                                      warn, err);
+        arc_srcs = DeriveChildSources(
+            arc_stack_idx == 0
+                ? WholeSourcesForPath(arc_parent, warn, err)
+                : SourcesForSite(arc_stack_idx, arc_parent, warn, err),
+            arc_path.name(), arc_site, warn, err);
       }
     }
 

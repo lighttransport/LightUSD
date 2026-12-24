@@ -108,11 +108,16 @@
       const std::shared_ptr<const Value> &weaker,
       const std::shared_ptr<const Value> &stronger);
 
-  // Would `sels` choose other variants than the ones `target` (the cached
-  // sources of `target_path`) was expanded with?
-  bool SelectionsChangeTarget(const std::vector<Src> &target,
-                              const std::string &target_path,
-                              const std::map<std::string, std::string> &sels);
+  // May `sels` choose other variants than the ones `target` (cached sources of
+  // a prim) was expanded with? True when that is not known.
+  bool SelectionsChangeTarget(
+      const std::vector<Src> &target,
+      const std::map<std::string, std::string> &sels) const;
+
+  // SourcesForPath, including the sources DropInertSources removed from the
+  // cached list. Use it to derive children the stage walk does not visit.
+  std::vector<Src> WholeSourcesForPath(const Path &path, std::string *warn,
+                                       std::string *err);
 
   // Expand the composed prim `target_path` again with `sels` stronger than its
   // own selections, on behalf of an internal arc at `destination`. The result
@@ -123,6 +128,18 @@
       const std::map<std::string, std::string> &sels, std::vector<Src> *out,
       std::string *warn, std::string *err);
   std::set<std::string> reselect_in_progress_;
+  // {target, destination} while a target is expanded for another prim: its
+  // payloads follow the load rules of the destination.
+  std::pair<std::string, std::string> payload_rule_alias_;
+
+  // Is a payload of the composed prim `path` known to be left unloaded? Unlike
+  // deferred_payload_prims this includes what other warm Impls found.
+  bool IsPayloadDeferred(const std::string &path) const {
+    return deferred_payload_prims.count(path) != 0 ||
+           warm_deferred_payloads_.count(path) != 0 ||
+           (deferred_payload_seed_ && deferred_payload_seed_->count(path) != 0);
+  }
+  const std::set<std::string> *deferred_payload_seed_ = nullptr;
 
   void ProcessArc(const Src &src, const CompositionArc &arc_in, ArcType kind,
                   const ExpansionFrame *frame, std::vector<Src> *out,

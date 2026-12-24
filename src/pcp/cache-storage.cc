@@ -194,9 +194,14 @@ auto Cache::Impl::AnyAuthors(const std::vector<Src> &srcs) const -> bool {
     return false;
   }
 
-auto Cache::Impl::ShouldLoadPayload(const std::string &root_prim_path,
+auto Cache::Impl::ShouldLoadPayload(const std::string &expanded_path,
                          const std::string &asset,
                          const PrimSpec &owner) -> bool {
+    const std::string &root_prim_path =
+        !payload_rule_alias_.first.empty() &&
+                expanded_path == payload_rule_alias_.first
+            ? payload_rule_alias_.second
+            : expanded_path;
     auto selected = [&](bool load) {
       if (load && options.payload_load_callback) {
         options.payload_load_callback(Path(root_prim_path));
@@ -432,6 +437,7 @@ size_t Cache::Impl::DropInertSources(const std::string &key,
       compact.back().specs_.p = memo;
     }
     srcs.swap(compact);
+    srcs.front().inert_dropped = true;
     return n_inert;
   }
 
