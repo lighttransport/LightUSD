@@ -181,6 +181,11 @@ class RenderSceneConverter::Impl {
   /// Cumulative per-operation memory guard for expensive phases. Chunked
   /// geometry has an additional exact per-conversion allocation budget.
   bool BudgetWouldExceed(size_t estimate, const char* phase);
+  /// True when `bytes` of memory that is freed again before returning does not
+  /// fit next to the accounted bytes. Neither charges nor latches the budget.
+  bool ScratchWouldExceed(size_t bytes);
+  /// max_resident_bytes, tightened by max_in_flight_bytes when that is set.
+  size_t OperationByteLimit() const;
   void ResetOperationState();
   size_t budget_accounted_bytes_ = 0;
   bool budget_exceeded_ = false;

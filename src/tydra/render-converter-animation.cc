@@ -309,8 +309,12 @@ std::vector<double> ValueClipSampleTimes(
     uint32_t max_samples, float sample_rate, bool use_time_range,
     double range_start, double range_end) {
   std::set<double> exact;
-  for (const auto& value : meta.times) exact.insert(value.first);
-  for (const auto& value : meta.active) exact.insert(value.first);
+  for (const auto& value : meta.times) {
+    if (std::isfinite(value.first)) exact.insert(value.first);
+  }
+  for (const auto& value : meta.active) {
+    if (std::isfinite(value.first)) exact.insert(value.first);
+  }
   const ::lightusd::StageMeta stage_meta = stage.GetMeta();
   double start = exact.empty() ? 0.0 : *exact.begin();
   double end = exact.empty() ? start : *exact.rbegin();
@@ -319,6 +323,11 @@ std::vector<double> ValueClipSampleTimes(
   if (use_time_range) {
     start = range_start;
     end = range_end;
+  }
+  // The range comes from the file; without a finite one there is no grid.
+  if (!std::isfinite(start) || !std::isfinite(end) ||
+      !std::isfinite(end - start)) {
+    return {};
   }
   if (end < start) std::swap(start, end);
   if (sample_rate > 0.0f && std::isfinite(sample_rate)) {
@@ -344,9 +353,12 @@ std::vector<double> ValueClipSampleTimes(
   if (span > static_cast<double>(limit - 1)) {
     step = span / static_cast<double>(limit - 1);
   }
-  for (double t = start; t <= end + step * 0.25; t += step) {
+  // Count samples with an integer: for large time codes `t + step == t`, so
+  // accumulating t would never pass `end`.
+  for (uint32_t i = 0; i < limit; ++i) {
+    const double t = start + static_cast<double>(i) * step;
+    if (t > end + step * 0.25) break;
     exact.insert(std::min(t, end));
-    if (exact.size() >= limit + meta.times.size() + meta.active.size()) break;
   }
   return std::vector<double>(exact.begin(), exact.end());
 }

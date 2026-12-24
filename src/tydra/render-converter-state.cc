@@ -17,11 +17,7 @@ bool RenderSceneConverter::Impl::BudgetWouldExceed(size_t estimate,
 
   if (budget_exceeded_) return true;  // latched: stay degraded for this run
 
-  size_t operation_limit = config_.limits.max_resident_bytes;
-  if (config_.execution.max_in_flight_bytes) {
-    operation_limit = std::min(operation_limit,
-                               config_.execution.max_in_flight_bytes);
-  }
+  const size_t operation_limit = OperationByteLimit();
   if (estimate > operation_limit ||
       budget_accounted_bytes_ > operation_limit - estimate) {
     budget_exceeded_ = true;
@@ -31,6 +27,20 @@ bool RenderSceneConverter::Impl::BudgetWouldExceed(size_t estimate,
   }
   budget_accounted_bytes_ = SaturatingAdd(budget_accounted_bytes_, estimate);
   return false;
+}
+
+size_t RenderSceneConverter::Impl::OperationByteLimit() const {
+  size_t limit = config_.limits.max_resident_bytes;
+  if (config_.execution.max_in_flight_bytes) {
+    limit = std::min(limit, config_.execution.max_in_flight_bytes);
+  }
+  return limit;
+}
+
+bool RenderSceneConverter::Impl::ScratchWouldExceed(size_t bytes) {
+  const size_t limit = OperationByteLimit();
+  ConverterStateLock lk(state_mu_);
+  return bytes > limit || budget_accounted_bytes_ > limit - bytes;
 }
 
 void RenderSceneConverter::Impl::ResetOperationState() {
