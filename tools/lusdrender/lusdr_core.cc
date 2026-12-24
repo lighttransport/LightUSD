@@ -5623,7 +5623,7 @@ static bool ExtractCubicStrands(const lightusd::UsdPrim &prim, const float *pts,
                                 CubicStrands *out) {
   *out = CubicStrands();
   if (prim.GetTypeName() != "BasisCurves") return false;
-  if (widths.size() == 1) widths.assign(npts, widths[0]);
+  if (widths.size() == 1) widths.assign(npts, float(widths[0]));  // a copy: assign() may free widths[0] first
   BasisCurvePlan plan;
   if (!ReadBasisCurvePlan(prim, npts, counts, &widths, &plan) || plan.type != "cubic")
     return false;
@@ -5706,7 +5706,7 @@ static void AppendCurvePolylines(const lightusd::UsdPrim &prim, const float *pts
                                  std::vector<uint32_t> *first,
                                  std::vector<uint32_t> *count,
                                  Bounds *bounds) {
-  if (widths.size() == 1) widths.assign(npts, widths[0]);
+  if (widths.size() == 1) widths.assign(npts, float(widths[0]));  // a copy: assign() may free widths[0] first
   std::vector<float> refined_points, refined_widths;
   std::vector<int> refined_counts;
   if (RefineBasisCurvesCore(prim, pts, npts, *counts, widths, cubic_samples,

@@ -60,6 +60,19 @@ class CheckerParityTest(unittest.TestCase):
         self.assertIsNone(parity.reverse_exception(None, ISSUE, {}, known, set(), False))
         self.assertIsNone(parity.reverse_exception(fixture, ISSUE, {}, known, set(), True))
 
+    def test_removed_materialx_node_is_known_with_and_without_materialx(self):
+        path = parity.ROOT / 'tests/checker-parity-exceptions.json'
+        mapping = json.loads((parity.ROOT / 'tools/lusdchecker/reference-errors.json').read_text())
+        mapped_rules = {rule for entry in mapping['errors'].values() for rule in entry['rules']}
+        only, known = parity.load_exceptions(path, mapped_rules)
+        issue = dict(ruleId='shade.shader.id', location='/World/Material/Graph/Swizzle.info:id',
+                     severity='error')
+        for has_materialx in (False, True):
+            with self.subTest(has_materialx=has_materialx):
+                exception = parity.reverse_exception(
+                    'tests/usda/lusdview-materialx-swizzle.usda', issue, only, known, set(), has_materialx)
+                self.assertEqual(exception[0], 'knownLightUsdDifferences')
+
     def test_apple_system_checker_difference_only_applies_to_exact_extra(self):
         fixtures = {
             'generated/collection-target.usda':
