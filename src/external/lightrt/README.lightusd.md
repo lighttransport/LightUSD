@@ -57,6 +57,8 @@ Core CPU kernel (`lightrt_c_tri.{c,h}`), not upstream:
   return); `lusdrender`'s visible-hit query depends on it
 - `lrt_tlas_intersect1_with()`: two-level closest hit with a caller's query per
   instance; `lusdrender` looks through back faces of single-sided meshes with it
+- `lrt_vk_proto.cull_back_faces`: `trace_ray_query.comp` culls back faces, and
+  every instance of a prototype without that flag turns culling off
 - SSE 4-wide node test in the `lrt_tri_intersect_n` walk (bit-identical to the
   scalar test)
 - `lrt_tri_scene_save_to_memory_edges()`: serializes a watertight scene with

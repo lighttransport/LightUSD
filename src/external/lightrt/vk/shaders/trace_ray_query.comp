@@ -60,8 +60,10 @@ void main() {
     // triangle traversal happens to find, not the closest (correct only for
     // shadow/occlusion rays). Cull mask must be 0xFF to match the TLAS instance
     // mask (0xFF); a 0x0 mask AND-culls every instance and returns no hits.
+    // Back faces are culled only in instances of lrt_vk_proto.cull_back_faces;
+    // all others disable facing culls.
     rayQueryInitializeEXT(rq, tlas,
-                         gl_RayFlagsOpaqueEXT,
+                         gl_RayFlagsOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT,
                          0xFFu, org, tmin, dir, tmax);
     while (rayQueryProceedEXT(rq)) {}
 

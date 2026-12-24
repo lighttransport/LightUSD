@@ -184,6 +184,10 @@ typedef struct lrt_vk_proto {
     uint32_t nverts;
     const uint32_t *indices; /* 3*ntris vertex ids (uint32), prototype-local    */
     uint32_t ntris;
+    uint32_t cull_back_faces; /* 1: rays pass through triangles seen from behind; the
+                                 front is where the vertices run counterclockwise
+                                 (right-handed), in prototype space, so a mirroring
+                                 transform changes nothing. 0: both sides are hit */
 } lrt_vk_proto;
 
 typedef struct lrt_vk_instance {

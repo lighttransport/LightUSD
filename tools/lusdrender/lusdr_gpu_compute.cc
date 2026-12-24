@@ -107,8 +107,13 @@ bool RunGpuComputeChunked(const Options &opt, const std::vector<Vec3> &base_colo
     if (chunk_tris == 0) continue;
     auto scene = std::make_unique<GpuTriScene>();
     auto t0 = std::chrono::steady_clock::now();
-    if (!BuildGpuTriScene(chunk_colors, chunk_geos, opt.threads, /*build_cpu_scene=*/true,
+    if (!BuildGpuTriScene(chunk_colors, chunk_geos, opt.threads, /*build_cpu_scene=*/false,
                           scene.get(), opt.quality)) {
+      free_retained();
+      return false;
+    }
+    DropBackFaces(opt, camera, scene.get());
+    if (!BuildGpuCpuScene(opt.threads, scene.get(), opt.quality)) {
       free_retained();
       return false;
     }

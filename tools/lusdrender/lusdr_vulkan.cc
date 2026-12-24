@@ -496,8 +496,13 @@ bool RunVulkanLightRTChunked(
     }
     GpuTriScene scene;
     auto t0 = std::chrono::steady_clock::now();
-    if (!BuildGpuTriScene(chunk_colors, chunk_geos, opt.threads,
-                          !use_hw_rt, &scene, opt.quality)) {
+    bool built = BuildGpuTriScene(chunk_colors, chunk_geos, opt.threads, false,
+                                  &scene, opt.quality);
+    if (built) {
+      DropBackFaces(opt, camera, &scene);
+      built = use_hw_rt || BuildGpuCpuScene(opt.threads, &scene, opt.quality);
+    }
+    if (!built) {
       lrt_vk_engine_destroy(vk);
       return false;
     }
@@ -829,8 +834,18 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
   }
   GpuTriScene s;
   auto t0 = std::chrono::steady_clock::now();
-  if (!BuildGpuTriScene(base_colors, geos, opt.threads, !use_hw_rt, &s,
-                        opt.quality)) {
+  // The descriptor path culls in its shader: its bounced rays see both sides.
+  const bool material_path =
+      use_hw_rt && opt.aov == CaptureAov::Color && !opt.diagnostic_emission &&
+      !opt.force_vkr_fallback && have_shared_scene &&
+      opt.gpu_shade != Options::GpuShadeMode::Cpu;
+  bool built = BuildGpuTriScene(base_colors, geos, opt.threads, false, &s,
+                                opt.quality);
+  if (built) {
+    if (!material_path) DropBackFaces(opt, camera, &s);
+    built = use_hw_rt || BuildGpuCpuScene(opt.threads, &s, opt.quality);
+  }
+  if (!built) {
     lrt_vk_engine_destroy(vk);
     return false;
   }
@@ -885,9 +900,7 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
       return false;
     }
     if (rtx) {
-      if (opt.aov == CaptureAov::Color && !opt.diagnostic_emission &&
-          !force_vkr_fallback && have_shared_scene &&
-          opt.gpu_shade != Options::GpuShadeMode::Cpu) {
+      if (material_path) {
         const bool material_path_ok =
             RunMaterialXPath(vk, rtx, opt, s, shared_scene, camera, height, splats);
         if (material_path_ok) {
@@ -905,6 +918,10 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
         }
         std::cerr << "Vulkan descriptor material preview failed; falling back "
                      "to hit readback shading.\n";
+        lrt_vk_rtx_scene_free(vk, rtx);
+        DropBackFaces(opt, camera, &s);
+        rtx = lrt_vk_rtx_scene_build_indexed(vk, s.flat_verts.data(), nverts,
+                                             s.flat_idx.data(), s.ntris, &trerr);
       }
     }
     if (rtx) {
@@ -935,6 +952,7 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
       std::cerr << "Vulkan ray-query trace failed (rc=" << trerr
                 << "); falling back to compute trace.\n";
       t0 = std::chrono::steady_clock::now();
+      DropBackFaces(opt, camera, &s);
       if (!BuildGpuCpuScene(opt.threads, &s, opt.quality)) {
         lrt_vk_engine_destroy(vk);
         return false;
@@ -1115,6 +1133,7 @@ bool RunVulkanLightRTInstanced(
     cprotos[p].nverts = uint32_t(pr.verts.size() / 3u);
     cprotos[p].indices = pr.idx.data();
     cprotos[p].ntris = pr.ntris;
+    cprotos[p].cull_back_faces = !pr.double_sided && !opt.usdrecord_sidedness;
     unique_tris += pr.ntris;
   }
   std::vector<lrt_vk_instance> cinsts(scene.insts.size());

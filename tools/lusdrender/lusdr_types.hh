@@ -1170,6 +1170,7 @@ struct RTPreviewStats {
     // Generated curve/point proxies remain two-sided; USD Mesh jobs override
     // this with the Gprim's authored (default false) doubleSided value.
     bool double_sided{true};
+    bool front_reversed{false};  // mirrored, and the winding was left as transformed
     std::vector<float> positions;
     std::vector<float> normals;
     std::vector<float> uvs;

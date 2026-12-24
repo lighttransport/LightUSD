@@ -216,7 +216,7 @@ bool BuildGpuTriScene(const std::vector<Vec3> &base_colors,
         out->vn2.push_back(vnorm(i2));
       }
       out->material_ids.push_back(g.source_material_id==UINT32_MAX?static_cast<uint32_t>(mesh_idx):g.source_material_id);
-      out->single_sided.push_back(g.double_sided ? 0 : 1);
+      out->single_sided.push_back(g.double_sided ? 0 : g.front_reversed ? 2 : 1);
       const bool perVertexUv = g.uvs.size() == size_t(nv) * 2u;
       const bool perVertexUv1 = g.uvs1.size() == size_t(nv) * 2u;
       const uint32_t uv_idx[3] = {i0, i1, i2};
@@ -360,6 +360,7 @@ bool BuildGpuTriChunk(
     const size_t take = std::min(limit - *chunk_triangles, ntri - *tri_index);
     RTPreviewStats::MeshGeometry dst;
     dst.double_sided = src.double_sided;
+    dst.front_reversed = src.front_reversed;
     if(source_mesh>UINT32_MAX)return false;
     dst.source_material_id=src.source_material_id==UINT32_MAX?static_cast<uint32_t>(source_mesh):src.source_material_id;
     const bool per_vertex_normals = src.normals.size() == nv * 3u;
@@ -765,6 +766,34 @@ bool ShadeAndWriteImageInstanced(
     return false;
   }
   return true;
+}
+
+void DropBackFaces(const Options &opt, const CameraFrame &camera, GpuTriScene *scene) {
+  if (opt.usdrecord_sidedness || scene->single_sided.size() != scene->ntris) return;
+  const size_t kBlock = 4096, ntris = scene->ntris;
+  ParallelRows(int((ntris + kBlock - 1) / kBlock), WorkerThreadCount(opt.threads), [&](int begin, int end) {
+    for (size_t t = size_t(begin) * kBlock; t < std::min(ntris, size_t(end) * kBlock); ++t) {
+      if (!scene->single_sided[t]) continue;
+      uint32_t *index = &scene->flat_idx[t * 3u];
+      const float *p0 = &scene->flat_verts[size_t(index[0]) * 3u];
+      const float *p1 = &scene->flat_verts[size_t(index[1]) * 3u];
+      const float *p2 = &scene->flat_verts[size_t(index[2]) * 3u];
+      double a[3], b[3];
+      for (int c = 0; c < 3; ++c) {
+        a[c] = double(p1[c]) - double(p0[c]);
+        b[c] = double(p2[c]) - double(p0[c]);
+      }
+      const Vec3 &eye = camera.ortho ? camera.forward : camera.origin;
+      const double e[3] = {eye.x, eye.y, eye.z};
+      double away = 0.0;  // along the normal and the ray: positive from behind
+      for (int c = 0; c < 3; ++c) {
+        const int i = (c + 1) % 3, j = (c + 2) % 3;
+        away += (a[i] * b[j] - a[j] * b[i]) * (camera.ortho ? e[c] : double(p0[c]) - e[c]);
+      }
+      if (scene->single_sided[t] == 2) away = -away;
+      if (away > 0.0) index[1] = index[2] = index[0];
+    }
+  });
 }
 
 void GenerateCameraRays(const CameraFrame &camera, int w, int h, int spp,

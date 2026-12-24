@@ -88,8 +88,13 @@ bool RunHipLightRTChunked(
     }
     GpuTriScene scene;
     const auto flatten_t0 = std::chrono::steady_clock::now();
-    if (!BuildGpuTriScene(chunk_colors, chunk_geos, opt.threads, true, &scene,
-                          opt.quality)) {
+    bool built = BuildGpuTriScene(chunk_colors, chunk_geos, opt.threads, false,
+                                  &scene, opt.quality);
+    if (built) {
+      DropBackFaces(opt, camera, &scene);
+      built = BuildGpuCpuScene(opt.threads, &scene, opt.quality);
+    }
+    if (!built) {
       std::cerr << "HIP mesh chunk build failed [" << global_first << ", "
                 << (global_first + chunk_tris)
                 << "]; reduce -gpuTriangleChunk or inspect source data.\n";
@@ -154,10 +159,12 @@ bool RunHipLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
   }
   GpuTriScene s;
   const auto flatten_t0 = std::chrono::steady_clock::now();
-  if (!BuildGpuTriScene(base_colors, geos, opt.threads, true, &s,
+  if (!BuildGpuTriScene(base_colors, geos, opt.threads, false, &s,
                         opt.quality)) {
     return false;
   }
+  DropBackFaces(opt, camera, &s);
+  if (!BuildGpuCpuScene(opt.threads, &s, opt.quality)) return false;
   const double flatten_s = HipSecsSince(flatten_t0);
   for (RTPreviewStats::MeshGeometry &geo : geos) {
     std::vector<float>().swap(geo.positions);

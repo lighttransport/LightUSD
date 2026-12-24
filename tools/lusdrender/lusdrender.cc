@@ -1475,6 +1475,14 @@ static bool ExtractProtoGeo(
     }
   }
 
+  if (!IsCurvePrimCore(prim)) {
+    const lightusd::Value* sides = prim.GetPropertyValue("doubleSided");
+    const bool* both = sides ? sides->as_bool() : nullptr;
+    out->double_sided = (both && *both) ||
+        !lightusd::GetInheritedBoundMaterialPathForPurpose(
+             stage, prim.GetPath().str(), "back").empty();
+  }
+
   out->base_color = Vec3{0.5f, 0.5f, 0.5f};
   if (const lightusd::Value* dcv =
           prim.GetPropertyValue("primvars:displayColor")) {
@@ -2641,10 +2649,12 @@ static int LusdrenderMain(int argc, char **argv) {
         // back so that a face keeps its authored front, as the CPU path does.
         // The geometricNormal diagnostic reports the winding as transformed.
         const auto &wm = job.world.m;
-        if (opt.aov != CaptureAov::GeometricNormal &&
+        const bool mirrored =
             wm[0][0] * (wm[1][1] * wm[2][2] - wm[1][2] * wm[2][1]) -
                 wm[0][1] * (wm[1][0] * wm[2][2] - wm[1][2] * wm[2][0]) +
-                wm[0][2] * (wm[1][0] * wm[2][1] - wm[1][1] * wm[2][0]) < 0.0) {
+                wm[0][2] * (wm[1][0] * wm[2][1] - wm[1][1] * wm[2][0]) < 0.0;
+        geo.front_reversed = mirrored && opt.aov == CaptureAov::GeometricNormal;
+        if (mirrored && !geo.front_reversed) {
           for (size_t i = 0; i + 2 < geo.indices.size(); i += 3)
             std::swap(geo.indices[i + 1], geo.indices[i + 2]);
           for (uint32_t &ref : geo.ptex_tri)

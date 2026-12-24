@@ -29,7 +29,9 @@ struct GpuTriScene {
   uint32_t ntris = 0;
   std::vector<Vec3> base_colors;    // per-triangle base color
   std::vector<uint32_t> material_ids;  // source mesh/material per triangle
-  std::vector<uint8_t> single_sided;   // per triangle: USD doubleSided = false
+  // Per triangle: 0 = USD doubleSided, 1 = single-sided, 2 = single-sided with a
+  // front that the winding shows reversed (MeshGeometry::front_reversed).
+  std::vector<uint8_t> single_sided;
   std::vector<float> tri_uvs;          // six floats per triangle
   // Second UV set, six floats per triangle parallel to tri_uvs; empty unless
   // some mesh carries one (a material lane reads it, see uv_set_bits).
@@ -91,6 +93,7 @@ struct GpuInstProto {
   std::vector<float> verts;          // 3*nverts prototype-local positions
   std::vector<uint32_t> idx;         // 3*ntris vertex ids
   uint32_t ntris = 0;
+  bool double_sided{true};
   std::vector<Vec3> normals;         // per-tri flat face normal (prototype space)
   std::vector<Vec3> vn0, vn1, vn2;   // per-tri vertex normals (prototype space)
   Vec3 base_color{0.5f, 0.5f, 0.5f};
@@ -146,6 +149,13 @@ bool ShadeAndWriteImageInstanced(
 
 // Generate w*h*spp primary rays for `camera`, ray index = (y*w + x)*spp + s,
 // each sample offset by a Halton(2,3) sub-pixel jitter for anti-aliasing.
+// Collapse the single-sided triangles that face away from the camera, so that
+// its rays look through them. All camera rays share an origin or a direction,
+// which decides the side for the whole frame; triangle ids do not change. Only
+// for scenes that nothing but camera rays (and their continuations) traverse,
+// and before their BVH or acceleration structure is built.
+void DropBackFaces(const Options &opt, const CameraFrame &camera, GpuTriScene *scene);
+
 void GenerateCameraRays(const CameraFrame &camera, int w, int h, int spp,
                         std::vector<lrt_ray> *rays);
 

@@ -2032,6 +2032,7 @@ struct lrt_vk_rtx_scene {
      * shader recovers the global triangle id as instanceId*tri_chunk + primIndex. */
     vk_accel *blas;      /* nblas chunk BLASes */
     uint32_t nblas;
+    uint8_t *cull;       /* instanced scenes: lrt_vk_proto.cull_back_faces per BLAS */
     uint32_t tri_chunk;  /* triangles per chunk (the prim_id stride) */
     vk_accel tlas;
     vk_buffer rays_dev;   /* device-local STORAGE | TRANSFER_DST */
@@ -2236,6 +2237,7 @@ static lrt_vk_rtx_scene *rtx_scene_build_core(lrt_vk_engine *e,
             insts[c].transform.matrix[1][1] = 1.0f;
             insts[c].transform.matrix[2][2] = 1.0f;
             insts[c].mask = 0xFFu;
+            insts[c].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             insts[c].instanceCustomIndex = c;
             insts[c].accelerationStructureReference = s->blas[c].address;
         }
@@ -2846,6 +2848,8 @@ static int build_tlas_slice(lrt_vk_engine *e, lrt_vk_rtx_scene *s, uint32_t npro
              * VkTransformMatrixKHR.matrix[3][4] exactly. */
             memcpy(vi[j].transform.matrix, in->transform, 12u * sizeof(float));
             vi[j].mask = 0xFFu;
+            if (!s->cull[in->proto])
+                vi[j].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             vi[j].instanceCustomIndex = j;
             vi[j].accelerationStructureReference = s->blas[in->proto].address;
         }
@@ -2928,11 +2932,14 @@ static lrt_vk_rtx_scene *rtx_build_instanced_core(
         return NULL;
     }
     s->blas = (vk_accel *)calloc(nprotos, sizeof(vk_accel));
-    if (!s->blas) {
+    s->cull = (uint8_t *)calloc(nprotos, 1);
+    if (!s->blas || !s->cull) {
+        free(s->blas); free(s->cull);
         free(s);
         if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
         return NULL;
     }
+    for (uint32_t p = 0; p < nprotos; p++) s->cull[p] = protos[p].cull_back_faces != 0;
     s->nblas = nprotos;
     s->tri_chunk = stride;
     s->hit_words = wide ? 5u : 4u;
@@ -2954,13 +2961,13 @@ static lrt_vk_rtx_scene *rtx_build_instanced_core(
     const int stream = wide && ntlas > 1u && (force_stream || (stream_env && stream_env[0] == '1'));
     if (stream) {
         if ((uint64_t)ninsts * sizeof(lrt_vk_instance) > SIZE_MAX) {
-            free(s->blas); free(s);
+            free(s->blas); free(s->cull); free(s);
             if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
             return NULL;
         }
         s->stream_insts = (lrt_vk_instance *)malloc((size_t)ninsts * sizeof(lrt_vk_instance));
         if (!s->stream_insts) {
-            free(s->blas); free(s);
+            free(s->blas); free(s->cull); free(s);
             if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
             return NULL;
         }
@@ -3047,6 +3054,7 @@ static lrt_vk_rtx_scene *rtx_build_instanced_core(
         free(s->extra_tlas);
         free(s->stream_insts);
         free(s->tlas_base);
+        free(s->cull);
         free(s->blas);
         free(s);
         if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
@@ -3508,6 +3516,7 @@ void lrt_vk_rtx_scene_free(lrt_vk_engine *e, lrt_vk_rtx_scene *s) {
     }
     free(s->stream_insts);
     free(s->tlas_base);
+    free(s->cull);
     if (s->blas) {
         /* Destroys only the AS handles; the underlying storage is pool-owned. */
         for (uint32_t c = 0; c < s->nblas; c++) vk_accel_destroy(e, &s->blas[c]);

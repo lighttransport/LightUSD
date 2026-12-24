@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""CPU: native instances show the same sides of a mesh as plain meshes do.
+"""Native instances show the same sides of a mesh as plain meshes do.
 
-check_instanced_back_faces.py LUSDRENDER OUTDIR
+check_instanced_back_faces.py LUSDRENDER OUTDIR [vulkan]
+
+On the CPU, or in the Vulkan modes that shade on the host (exit code 77 without such a device).
 
 One row of emissive cards as plain meshes, one as native instances. The camera looks through the
 back of a single-sided card, also when a transform mirrors it; a card with a back material shows
@@ -25,6 +27,12 @@ CARDS = [
     ("pair", 1, 0, 0, RED), ("pair", -1, 0, 0, RED),
 ]
 N = len(CARDS)
+MODES = {"cpu": []}
+VULKAN = {
+    "compute": ["-vk"], "compute chunks": ["-vk", "-gpuTriangleChunk", "4"],
+    "chunks": ["-vkr", "-gpuTriangleChunk", "4"], "fallback": ["-vkr", "-forceVkrFallback"],
+    "instanced": ["-vkInstanced"], "wide": ["-vkInstanced", "-forceWide"], "stream": ["-vkInstancedStream"],
+}
 
 
 def mesh(name, winding, sides, back, material="red"):
@@ -35,6 +43,7 @@ def mesh(name, winding, sides, back, material="red"):
   uniform token subdivisionScheme = "none"
   int[] faceVertexCounts = [4]
   int[] faceVertexIndices = {winding}
+  color3f[] primvars:displayColor = [{RED if material == "red" else GREEN}]
   point3f[] points = [(-0.4, -0.4, 0), (0.4, -0.4, 0), (0.4, 0.4, 0), (-0.4, 0.4, 0)]
   rel material:binding = </W/{material}>{behind} }}"""
 
@@ -65,36 +74,52 @@ def material(name, colour):
 def main():
     binary, out = os.path.abspath(sys.argv[1]), Path(sys.argv[2]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    head = f"""#usda 1.0
-( defaultPrim = "W"
-  upAxis = "Y" )
-def Xform "W" {{
- def Camera "cam" {{ float focalLength = 50
-  float horizontalAperture = {(N + 1) * 2.5}
-  float verticalAperture = {(N + 1) * 2.5}
-  float2 clippingRange = (0.1, 1000) }}""" + material("red", RED) + material("green", GREEN)
+    vulkan = sys.argv[3:] == ["vulkan"]
     plain = "".join(f'\n def Xform "M{k}" {{{place(k, 0)}{body(c)} }}' for k, c in enumerate(CARDS))
     shared = "".join(f'\n class Xform "P{k}" {{{body(c)} }}'
                      + "".join(f'\n def Xform "I{k}_{y}" ( instanceable = true'
                                f'\n  prepend references = </W/P{k}> ) {{{place(k, y)} }}' for y in (0, 2))
                      for k, c in enumerate(CARDS))  # twice: a single use is drawn as a plain mesh
+    # The same view: USD apertures of an orthographic camera are tenths of a scene unit.
+    cameras = {"perspective": (N + 1) * 2.5, "orthographic": (N + 1) * 10}
     bad = 0
-    for name, scene in (("plain", plain), ("instanced", shared)):
-        usd, png = out / f"{name}.usda", out / f"{name}.png"
-        usd.write_text(head + scene + "\n}\n")
-        png.unlink(missing_ok=True)
-        size = (N + 1) * 12
-        run = subprocess.run([binary, str(usd), str(png), "-camera", "/W/cam", "-w", str(size), "-height", str(size)],
-                             capture_output=True, text=True, errors="replace")
-        if run.returncode or not png.exists():
-            sys.exit(f"{name}: no image\n{run.stderr[-600:]}")
-        w, h, pixels = read_png_rgba(png)
-        for k, card in enumerate(CARDS):
-            at = (h // 2 * w + int((k + 1) / (N + 1) * w)) * 4
-            seen = tuple(int(v > 100) for v in pixels[at:at + 3])
-            bad += seen != card[4]
-            if seen != card[4]:
-                print(f"FAIL {name} card {k} {card[:4]}: saw {seen}, want {card[4]}")
+    for projection, aperture in cameras.items():
+        head = f"""#usda 1.0
+( defaultPrim = "W"
+  upAxis = "Y" )
+def Xform "W" {{
+ def Camera "cam" {{ token projection = "{projection}"
+  float focalLength = 50
+  float horizontalAperture = {aperture}
+  float verticalAperture = {aperture}
+  float2 clippingRange = (0.1, 1000) }}""" + material("red", RED) + material("green", GREEN)
+        for name, scene in (("plain", plain), ("instanced", shared)):
+            usd = out / f"{name}-{projection}.usda"
+            usd.write_text(head + scene + "\n}\n")
+            for mode, flags in (VULKAN if vulkan else MODES).items():
+                label = f"{mode}, {name}, {projection}"
+                png = out / f"{name}-{projection}-{mode.replace(' ', '-')}.png"
+                png.unlink(missing_ok=True)
+                size = (N + 1) * 12
+                run = subprocess.run([binary, str(usd), str(png), "-camera", "/W/cam", "-w", str(size),
+                                      "-height", str(size)] + flags,
+                                     capture_output=True, text=True, errors="replace")
+                if run.returncode or not png.exists():
+                    if vulkan and ("Vulkan engine" in run.stderr or "not built" in run.stderr
+                                   or "needs ray query" in run.stderr):
+                        print("SKIP: no Vulkan device with ray query")
+                        sys.exit(77)
+                    sys.exit(f"{label}: no image\n{run.stderr[-600:]}")
+                w, h, pixels = read_png_rgba(png)
+                for k, card in enumerate(CARDS):
+                    at = (h // 2 * w + int((k + 1) / (N + 1) * w)) * 4
+                    # Lit with a colour of its own: the background and the shading are grey at most.
+                    red, green = pixels[at], pixels[at + 1]
+                    seen = RED if red > green + 40 else GREEN if green > red + 40 else NONE
+                    # The Vulkan modes shade both sides with the front material.
+                    if seen != card[4] and not (vulkan and card[3] and seen != NONE):
+                        bad += 1
+                        print(f"FAIL {label}: card {k} {card[:4]} shows {seen}, not {card[4]}")
     print("FAILED" if bad else "plain and instanced cards show the right sides")
     sys.exit(bad != 0)
 
