@@ -87,7 +87,8 @@ joint with several transmissions keeps the first) and
 frame's pose is applied, its scale is not) and `mjcf.obj_polygon_fan` (OBJ
 polygons beyond the MuJoCo-style triangulation work limit became fans) and
 `mjcf.obj_polygon_dropped` (OBJ polygons of more than 100 vertices, dropped as
-MuJoCo's decoder drops them).
+MuJoCo's decoder drops them), `mjcf.material_layer_unsupported` (a material
+`<layer>` other than the `rgb` texture).
 `import.failed` records the final failure.
 
 `counts.inferred_inertia_bodies` counts MJCF bodies whose mass properties were

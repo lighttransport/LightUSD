@@ -102,6 +102,10 @@ bool BuildMujocoPayload(const std::string& xml, const fs::path& input_filename,
     return false;
   }
   const auto hfields = CollectMujocoHFields(root, input_filename.parent_path());
+  if (!active_reader->failure.empty()) {
+    if (err) *err = active_reader->failure;
+    return false;
+  }
   // MuJoCo merges every <worldbody> block (the local one plus any pulled in via
   // <include>) into a single world; visit them all, not just the first.
   const auto worldbodies = Children(root, "worldbody");

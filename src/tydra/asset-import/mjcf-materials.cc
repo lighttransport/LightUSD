@@ -100,11 +100,21 @@ void AddMujocoMaterialsJson(const pugi::xml_node& root,
   const fs::path tex_dir = CompilerAssetDir(root, base_dir, "texturedir");
   std::map<std::string, std::string> tex_files;
   std::set<std::string> generated, referenced;
-  for (const auto& m_node : Children(asset, "material"))
-    if (HasAttr(m_node, "texture")) referenced.insert(Attr(m_node, "texture"));
+  // The color texture: the `texture` attribute or the <layer role="rgb">.
+  const auto color_texture = [](const pugi::xml_node& material) {
+    std::string name = Attr(material, "texture");
+    for (const auto& layer : Children(material, "layer"))
+      if (name.empty() && Attr(layer, "role") == "rgb") name = Attr(layer, "texture");
+    return name;
+  };
+  for (const auto& m_node : Children(asset, "material")) {
+    const std::string name = color_texture(m_node);
+    if (!name.empty()) referenced.insert(name);
+  }
   for (const auto& t_node : Children(asset, "texture")) {
-    const std::string tname = Attr(t_node, "name");
     const std::string tfile = Attr(t_node, "file");
+    std::string tname = Attr(t_node, "name");
+    if (tname.empty() && !tfile.empty()) tname = fs::path(tfile).stem().string();
     if (tfile.empty() && HasAttr(t_node, "builtin") && Attr(t_node, "builtin") != "none" &&
         active_reader) {
       // Material textures and the first skybox (MuJoCo renders only that
@@ -175,7 +185,16 @@ void AddMujocoMaterialsJson(const pugi::xml_node& root,
     const auto repeat = ParseDoubles(Attr(m_node, "texrepeat"));
     if (repeat.size() >= 2 && (repeat[0] != 1.0 || repeat[1] != 1.0))
       mat["texrepeat"] = Json::array({repeat[0], repeat[1]});
-    const std::string tref = Attr(m_node, "texture");
+    for (const auto& layer : Children(m_node, "layer")) {
+      const std::string role = Attr(layer, "role");
+      if (role != "rgb" &&
+          !UnsupportedXML(layer, "MJCF material `" + name + "`: texture layer role `" + role +
+                                     "` is not converted",
+                          "mjcf.material_layer_unsupported", "mjcf.material_layer",
+                          active_reader->root_source))
+        return;
+    }
+    const std::string tref = color_texture(m_node);
     if (!tref.empty()) {
       const auto it = tex_files.find(tref);
       if (it != tex_files.end() && generated.count(it->second)) {

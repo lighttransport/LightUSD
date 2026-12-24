@@ -124,6 +124,21 @@ static bool Color(const Value& shape, double r, double g, double b) {
   const Value& c = shape["rgba"];
   return Close(At(c, 0), r) && Close(At(c, 1), g) && Close(At(c, 2), b);
 }
+// Six times the signed volume of a triangle mesh; positive when it faces out.
+static double SignedVolume(const Value& geometry) {
+  const Value &p = geometry["positions"], &idx = geometry["indices"];
+  double volume = 0;
+  for (size_t f = 0; f + 2 < idx.size(); f += 3) {
+    double v[3][3];
+    for (size_t k = 0; k < 3; ++k)
+      for (size_t c = 0; c < 3; ++c) v[k][c] = At(p, 3 * idx[f + k].get<size_t>() + c);
+    volume += v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1]) -
+              v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0]) +
+              v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]);
+  }
+  return volume;
+}
+
 static const char* kTriangleObj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
 
 // Expected values were read from MuJoCo 3.17 (compiled models) and its source.
@@ -183,8 +198,10 @@ static void TestMjcfDefaultsAndAttach() {
   // References follow their prefixed targets; the world body keeps its name.
   CHECK(m.Named("sensors", "x_a")["objname"].get<std::string>() == "x_km");
   CHECK(m.Named("sensors", "x_f")["refname"].get<std::string>() == "x_s2");
+  CHECK(m.Named("equalities", "x_w")["body1"].get<std::string>().empty());
   CHECK(m.Named("equalities", "x_w")["body2"].get<std::string>() == "x_kb");
   CHECK(Close(At(m.Named("mjcActuators", "x_km")["ctrlRange"], 1), 3));
+  CHECK(m.Named("mjcActuators", "x_kp")["targetJoint"].get<std::string>() == "x_kj");
 
   // A model that attaches itself fails instead of recursing.
   CHECK(!Load({{"p.xml", "<mujoco><asset><model name='p' file='p.xml'/></asset><worldbody>"
@@ -198,6 +215,121 @@ static void TestMjcfDefaultsAndAttach() {
   dirs["dir/meshes/a.obj"] = kTriangleObj;
   m = Load(dirs, "dir/r.xml");
   CHECK(m.ok && m.Shape("b", "collisions", "g").is_object());
+}
+
+static void TestMjcfAssets() {
+  // Inline meshes: explicit faces, or the hull of the vertices.
+  Imported m = LoadMJCF(
+      "<asset><mesh name='h' vertex='0 0 0 1 0 0 0 1 0 0 0 1' scale='2 2 2'/>"
+      "<mesh name='f' vertex='0 0 0 1 0 0 0 1 0 0 0 1' face='0 2 1 0 1 3 0 3 2 1 2 3' "
+      "texcoord='0 0 1 0 0 1 1 1'/></asset><worldbody><body name='b'>"
+      "<geom name='h' type='mesh' mesh='h'/><geom name='f' type='mesh' mesh='f'/></body></worldbody>");
+  CHECK(m.ok);
+  CHECK(Close(SignedVolume(m.Shape("b", "collisions", "h")["geometry"]), 1));
+  CHECK(Close(At(m.Shape("b", "collisions", "h")["matrix"], 0), 2));
+  CHECK(Close(SignedVolume(m.Shape("b", "collisions", "f")["geometry"]), 1));
+  CHECK(Close(At(m.Shape("b", "collisions", "f")["geometry"]["uvs"], 1), 1));  // V up
+  const std::string bad_face =
+      "<asset><mesh name='f' vertex='0 0 0 1 0 0 0 1 0 0 0 1' face='0 2 9'/></asset>"
+      "<worldbody><geom type='mesh' mesh='f'/></worldbody>";
+  m = LoadMJCF(bad_face);
+  CHECK(!m.ok && m.error.find("face index") != std::string::npos);
+
+  // Heightfield text runs top to bottom; without elevations it is flat.
+  const std::string tail = "/></asset><worldbody><geom name='g' type='hfield' hfield='h'/></worldbody>";
+  m = LoadMJCF("<asset><hfield name='h' nrow='2' ncol='2' size='1 1 .1 .1' elevation='1 1 0 0'" + tail);
+  CHECK(m.ok);
+  const Value& high = m.Shape("__world_geoms", "collisions", "g")["geometry"]["positions"];
+  for (size_t v = 0; v < 4; ++v) CHECK(Close(At(high, 3 * v + 2), At(high, 3 * v + 1) > 0 ? .1 : 0));
+  m = LoadMJCF("<asset><hfield name='h' nrow='4' ncol='4' size='1 1 .1 .1'" + tail);
+  CHECK(m.ok);
+  CHECK(m.Shape("__world_geoms", "collisions", "g")["geometry"]["positions"].size() == 48);
+  m = LoadMJCF("<asset><hfield name='h' nrow='2' ncol='2' size='1 1 .1 .1' elevation='1 1 0'" + tail);
+  CHECK(!m.ok && m.error.find("elevation") != std::string::npos);
+  CHECK(!LoadMJCF("<asset><hfield name='h' nrow='2000000000' ncol='2000000000' size='1 1 1 1'" + tail).ok);
+
+  // An unnamed texture is known by its file stem; <layer role="rgb"> is the
+  // color texture and other roles are reported.
+  Files files;
+  files["wood.png"] = "png";
+  files["m.xml"] =
+      "<mujoco><asset><texture type='2d' file='wood.png'/><material name='w' texture='wood'/>"
+      "<texture name='t' type='2d' builtin='checker' width='4' height='4'/>"
+      "<material name='lay'><layer texture='t' role='rgb'/><layer texture='t' role='normal'/></material>"
+      "</asset><worldbody/></mujoco>";
+  m = Load(files, "m.xml");
+  CHECK(m.ok);
+  CHECK(m.Named("materials", "w")["texture"].get<std::string>() == "wood.png");
+  CHECK(m.Named("materials", "lay")["texture"].get<std::string>().find("builtin_t") != std::string::npos);
+  CHECK(m.warnings.find("role `normal`") != std::string::npos);
+}
+
+static void TestMjcfShapes() {
+  // fromto: local Z points from the second point to the first, and a box or
+  // ellipsoid is as wide as it is deep.
+  Imported m = LoadMJCF(
+      "<worldbody><body name='b'><geom name='c' type='capsule' size='.05' fromto='0 0 0 0 0 1'/>"
+      "<geom name='x' type='box' size='.02' fromto='0 0 0 .3 .2 .5'/>"
+      "<geom name='y' type='box' size='.02 .07' fromto='0 0 0 0 0 1'/>"
+      "<site name='s' type='capsule' size='.01' fromto='0 0 0 0 0 1'/>"
+      "<site name='e' type='ellipsoid' size='.01 .03' fromto='0 0 0 0 0 1'/></body>"
+      "<body name='d'><geom type='box' size='.02 .07' density='1000' fromto='0 0 0 0 0 1'/></body></worldbody>");
+  CHECK(m.ok);
+  CHECK(Column(m.Shape("b", "collisions", "c")["matrix"], 2, 0, 0, -1));
+  CHECK(Column(m.Shape("b", "collisions", "c")["matrix"], 0, 1, 0, 0));
+  const Value& box = m.Shape("b", "collisions", "x")["matrix"];
+  const auto length = [&](const Value& matrix, size_t c) {
+    return std::sqrt(At(matrix, 4 * c) * At(matrix, 4 * c) + At(matrix, 4 * c + 1) * At(matrix, 4 * c + 1) +
+                     At(matrix, 4 * c + 2) * At(matrix, 4 * c + 2));
+  };
+  CHECK(Close(length(box, 0), .02) && Close(length(box, 1), .02) && Close(length(box, 2), .308221));
+  CHECK(Column(box, 2, -.15, -.1, -.25));
+  CHECK(Close(length(m.Shape("b", "collisions", "y")["matrix"], 1), .02));
+  CHECK(Column(m.Named("sites", "s")["matrix"], 2, 0, 0, -1));
+  CHECK(Close(At(m.Named("sites", "e")["sizes"], 1), .01) && Close(At(m.Named("sites", "e")["sizes"], 2), .5));
+  CHECK(Close(m.Named("links", "d")["inertial"]["mass"].get<double>(), 8 * .02 * .02 * .5 * 1000));
+
+  // Tessellated shapes face out, and a plane's surface stays at z = 0.
+  m = LoadMJCF(
+      "<worldbody><geom name='p' type='plane' size='2 3 .05'/><body name='b'>"
+      "<geom name='x' type='box' size='.5 .5 .5'/><geom name='c' type='cylinder' size='.5 .5'/>"
+      "</body></worldbody>", "newton", true);
+  CHECK(m.ok);
+  CHECK(Close(SignedVolume(m.Shape("b", "collisions", "x")["geometry"]), 6));
+  CHECK(Close(SignedVolume(m.Shape("b", "collisions", "c")["geometry"]), 6 * .772542));  // a 20-gon
+  const Value& plane = m.Shape("__world_geoms", "collisions", "p")["geometry"]["positions"];
+  double top = -1;
+  for (size_t i = 2; i < plane.size(); i += 3) top = std::max(top, At(plane, i));
+  CHECK(plane.size() > 0 && top == 0);
+}
+
+static void TestMjcfElements() {
+  Imported m = LoadMJCF(
+      "<worldbody><body name='a'><joint name='ball' type='ball'/><geom name='a' size='.1'/>"
+      "<site name='crank'/></body><body name='b'><joint name='sl' type='slide'/><geom name='g' size='.1'/>"
+      "<site name='slide'/></body></worldbody>"
+      "<actuator><motor name='m' jointinparent='ball' gear='1 0 0'/>"
+      "<motor name='c' cranksite='crank' slidersite='slide' cranklength='.3'/>"
+      "<motor name='r' joint='sl' jointinparent='true'/></actuator>"
+      "<sensor><distance name='d' geom1='a' body2='b' cutoff='1'/></sensor>"
+      "<equality><weld name='w' body1='world' body2='b'/></equality>");
+  CHECK(m.ok);
+  CHECK(m.Named("mjcActuators", "m")["targetJoint"].get<std::string>() == "ball");
+  CHECK(m.Named("mjcActuators", "m")["jointInParent"].get<bool>());
+  CHECK(m.Named("mjcActuators", "c")["targetSite"].get<std::string>() == "crank");
+  CHECK(m.Named("mjcActuators", "c")["sliderSite"].get<std::string>() == "slide");
+  CHECK(m.Named("mjcActuators", "r")["targetJoint"].get<std::string>() == "sl");
+  CHECK(m.Named("mjcActuators", "r")["jointInParent"].get<bool>());
+  const Value& d = m.Named("sensors", "d");
+  CHECK(d["objtype"].get<std::string>() == "geom" && d["objname"].get<std::string>() == "a");
+  CHECK(d["reftype"].get<std::string>() == "body" && d["refname"].get<std::string>() == "b");
+  // The weld to the world survives to USD.
+  auto* stage = Import(
+      "<mujoco><worldbody><body name='b'><freejoint/><geom size='.1'/></body></worldbody>"
+      "<equality><weld name='w' body1='world' body2='b'/></equality></mujoco>", LIGHTUSD_IMPORT_MJCF);
+  auto weld = lightusd_stage_prim_at_path(stage, "/World/Equalities/w");
+  CHECK(lightusd_prim_is_valid(weld) && lightusd_rel_target_count(weld, "physics:body1") == 1);
+  lightusd_stage_destroy(stage);
 }
 
 static std::string Dae(const std::string& primitives, const std::string& nodes,
@@ -279,6 +411,9 @@ static void TestDae() {
 
 int main() {
   TestMjcfDefaultsAndAttach();
+  TestMjcfAssets();
+  TestMjcfShapes();
+  TestMjcfElements();
   TestDae();
   auto* stage = Import("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
                        LIGHTUSD_IMPORT_OBJ);

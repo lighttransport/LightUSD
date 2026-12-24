@@ -332,6 +332,10 @@ bool LoadBinarySTL(const fs::path& filename, bool smoothnormal, Mesh* mesh,
 bool ClipPolygon(const std::vector<float>& pos, const int32_t* poly, size_t n,
                  std::vector<int32_t>* tri, size_t* work = nullptr, bool* exhausted = nullptr);
 bool TriangulateLikeMuJoCo(Mesh* mesh);
+bool ConvexHullMesh(const std::vector<float>& vertices, bool smoothnormal, Mesh* mesh,
+                    std::string* why);
+bool BuildInlineMesh(const pugi::xml_node& node, const std::string& name, Mesh* mesh,
+                     std::string* why);
 bool LoadOBJ(const fs::path& filename, bool smoothnormal, Mesh* mesh, std::string* err);
 void PreloadJobs(const std::vector<std::pair<PreloadKey, PreloadJob>>& jobs);
 void PreloadMeshFiles(const std::vector<PreloadKey>& keys);
@@ -388,8 +392,10 @@ bool MeshTriangles(const Mesh& mesh, std::vector<int32_t>* tri);
 bool FitMeshGeom(const pugi::xml_node& geom_node, const AttrMap& cls,
                  const std::map<std::string, MeshAsset>& assets,
                  const std::string& type, MeshFit* fit, std::string* err);
+bool FromtoFrame(const std::vector<double>& fromto, double* half_length,
+                 std::vector<double>* frame);
 void ApplyFromtoFrame(const pugi::xml_node& geom_node, const AttrMap& cls,
-                      const std::vector<double>& body_world, size_t axis,
+                      const std::vector<double>& body_world,
                       std::array<double, 3>* size, std::vector<double>* matrix);
 bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
                       const std::string& cls_name,
@@ -431,6 +437,7 @@ void AddJointFromNode(const pugi::xml_node& joint_node, const AttrMap& jcls,
                       const std::string& child_name,
                       const std::vector<double>& origin_matrix,
                       const std::array<double, 3>& origin_pos, Json* joints);
+bool MjcfJointInParent(const pugi::xml_node& node);
 bool ExpandMjcfActuator(const pugi::xml_node& node, const std::string& type,
                         Json* a);
 AttrMap MjcfShortcutSource(const Defaults& d, std::string cls, const std::string& kind);
