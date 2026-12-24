@@ -337,7 +337,7 @@ void PrintUsage(const char *prog) {
       << "                        adds the camera light (-referenceCameraLightAdd), renders\n"
       << "                        default+proxy purposes and hides the dome from the camera.\n"
       << "  -disableCameraLight   With -usdrecordLook: no camera light (usdrecord flag).\n"
-      << "  -enableDomeLightVisibility  With -usdrecordLook: show the dome (usdrecord flag).\n"
+      << "  -enableDomeLightVisibility  GPU backends, -usdrecordLook: show the dome to the camera.\n"
       << "  -msaa <N>             usdrecord/Storm-style antialiasing: coverage from N\n"
       << "                        samples (2/4/8 use the standard GL/D3D positions),\n"
       << "                        shading once per pixel (CPU preview only).\n"

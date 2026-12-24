@@ -1367,6 +1367,8 @@ struct DrawScene {
   std::vector<DrawVolumeCPU> volumes;  // UsdVol volumes (OpenVDB)
   std::vector<DrawLightCPU> lights;    // USD light parameters for later shading
   std::vector<DrawCameraCPU> cameras;  // USD camera records for loader-equivalence testing
+  // CUDA and HIP: the camera looks through back faces of meshes that are not doubleSided.
+  bool cullSingleSided{false};
   bool hasPreviewLight{false};
   // A single derived key light used by today's simple preview shaders. Full
   // multi-light evaluation will consume DrawLightCPU directly later.

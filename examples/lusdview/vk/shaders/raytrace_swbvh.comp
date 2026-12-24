@@ -114,11 +114,14 @@ layout(push_constant) uniform PC {
   vec4 camPos;        // xyz = camera world position, w = RenderMode
   vec4 lightDir;      // xyz = unit direction *towards* the key light
   vec4 clearColor;    // rgb background for ray misses
-  uint tlasNodeCount;
+  uint tlasNodeCount;  // top bit: paths blend by opacity
   uint sampleIndex;
   uint accumEnabled;
   uint pathParams;
 } pc;
+
+// Paths blend a surface by its opacity (OpenUSD) instead of reading it as glass.
+bool ptBlend() { return (pc.tlasNodeCount & 0x80000000u) != 0u; }
 
 // MaterialX GGX multiple-scattering compensation (mx_ggx_energy_compensation)
 // on the metallic share of the GGX reflection, as LightRT's verified conductor.
@@ -825,7 +828,7 @@ float swOpacityAtHit(int iid, int tri, vec2 bc, out float alphaMode) {
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
   bool mixedOpacityAtlas = alphaMode > 1.5 && opacityTex >= 0 &&
                            authoredOpacity >= 0.999;
-  if (mixedOpacityAtlas && alpha >= 0.5) alpha = 1.0;
+  if (mixedOpacityAtlas && !ptBlend() && alpha >= 0.5) alpha = 1.0;
   if (alphaMode > 0.5 && alphaMode < 1.5)
     alpha = alpha >= mat(mid, 1u).w ? 1.0 : 0.0;
   return alpha;
@@ -1091,7 +1094,7 @@ bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
                          out int hitInst, out int hitTri, out vec2 hitBc,
                          out bool hitFront, out float hitT) {
   hitInst = -1; hitTri = -1; hitBc = vec2(0.0); hitFront = true; hitT = maxT;
-  if (pc.tlasNodeCount == 0u) return false;
+  if ((pc.tlasNodeCount & 0x7fffffffu) == 0u) return false;
   vec3 invD = 1.0 / d;
 
   int stackNode[64];
@@ -1253,6 +1256,7 @@ vec3 swLayerRefractedColor(int iid, int tri, vec2 bc, bool front,
 // but use the same packed material/light ABI and estimators as raytrace.comp.
 struct SwPtSurface {
   vec3 coatDark;
+  float cover;  // fades the diffuse part of an opacityMode "transparent" surface
   vec3 p; vec3 n; vec3 ng; vec3 coatN; vec3 tangent; vec3 bitangent;
   vec3 base; vec3 emission; vec3 transmissionColor;
   vec3 transmissionScatter; vec3 subsurfaceColor; vec3 subsurfaceRadius;
@@ -1581,7 +1585,8 @@ void swResolvePtSurface(int iid, int tri, vec2 bc, bool front,
   float resolvedOpacity = swOpacityAtHit(iid, tri, bc, resolvedMode);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
-  if (resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999)
+  s.cover = 1.0;
+  if (!ptBlend() && resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999)
     s.transmission = max(s.transmission, 1.0 - resolvedOpacity);
   {
     // OpenPBR coat darkening (index 70 = lrt(mid, 17u).z), as in raytrace.comp.
@@ -1853,7 +1858,7 @@ vec3 swPtVisibility(SwPtSurface s, vec3 direction, float maxT,
     if (mode > 0.5 && mode < 1.5 && alpha <= 0.0) continue;
     // Environment sampling (lightIndex 32) must treat transmissive hits as occluders: the BSDF path already carries the
     // light through the refraction, so passing it here counts it twice (rough glass furnace 1.0137 -> 0.9959).
-    if (mode > 1.5 && lightIndex == 32u) return vec3(0.0);
+    if (mode > 1.5 && lightIndex == 32u && !ptBlend()) return vec3(0.0);
     if (mode > 1.5) {
       int mid = swPtMaterial(tri, front);
       float transmission = mid >= 0
@@ -1862,11 +1867,16 @@ vec3 swPtVisibility(SwPtSurface s, vec3 direction, float maxT,
       float authoredOpacity = mid >= 0
           ? (lrt(mid, 12u).w > 0.5 ? lrt(mid, 9u).w : mat(mid, 0u).a)
           : 1.0;
-      if (ior > 1.01 && authoredOpacity < 0.999)
+      if (!ptBlend() && ior > 1.01 && authoredOpacity < 0.999)
         transmission = max(transmission, 1.0 - alpha);
       vec3 tint = mid >= 0 ? max(lrt(mid, 2u).rgb, vec3(0.0)) : vec3(1.0);
       float f0 = pow((ior - 1.0) / max(ior + 1.0, 1.0e-5), 2.0);
-      visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
+      if (!ptBlend())
+        visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
+      else {  // the paths themselves carry environment light through glass
+        visibility *= vec3(1.0 - alpha) +
+            (lightIndex == 32u ? 0.0 : alpha * transmission) * tint * (1.0 - f0);
+      }
       if (max(max(visibility.r, visibility.g), visibility.b) < 1.0e-3)
         return vec3(0.0);
       continue;
@@ -1968,7 +1978,7 @@ vec3 swPtSampleDirect(SwPtSurface s, int iid, vec3 v, inout uint seed) {
                 s.metallic);
   f0 = swApplyThinFilm(f0, max(dot(s.n, v), 0.0), s.thinFilmWeight,
                        s.thinFilmThickness, s.thinFilmIor);
-  vec3 diffuseC = s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
+  vec3 diffuseC = s.cover * s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
                   (1.0 - s.subsurface);
   vec3 sheenC = s.sheenColor * s.sheenWeight * (1.0 - s.metallic) *
                 (1.0 - s.transmission);
@@ -2026,6 +2036,7 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       result += throughput * mediumEmission[mediumDepth] * integral;
       throughput *= tr;
     }
+    float cover = 1.0;
     if (!inSubsurface && transparentEvents < 16u) {
       int alphaMid = triMat[tri];
       float alphaMode = alphaMid >= 0
@@ -2041,10 +2052,20 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
             ? (lrt(alphaMid, 12u).w > 0.5
                    ? lrt(alphaMid, 9u).w : mat(alphaMid, 0u).a)
             : 1.0;
-        bool dielectricBlend = explicitTransmission > 1.0e-4 ||
+        bool dielectricBlend = !ptBlend() && (explicitTransmission > 1.0e-4 ||
                                (materialIor > 1.01 &&
-                                authoredOpacity < 0.999);
-        if (!dielectricBlend && opacity < 1.0 && swRandom(seed) >= opacity) {
+                                authoredOpacity < 0.999));
+        // The chance to stop here is the opacity. Highlights of a transparent
+        // preview surface do not fade, so it stops more often, at less weight.
+        float hit = opacity;
+        if (ptBlend() && !(alphaMid < 0) && lrt(alphaMid, 14u).x > 0.5) {
+          hit += (1.0 - hit) * (0.25 + 0.25 * clamp(mat(alphaMid, 1u).x, 0.0, 1.0));
+          cover = opacity;
+        }
+        bool passes = !dielectricBlend && opacity < 1.0 && swRandom(seed) >= hit;
+        if (!passes && hit > opacity) throughput /= hit;
+        if (passes) {
+          throughput *= (1.0 - opacity) / (1.0 - hit);
           ro += rd * (hitT + 1.0e-4);
           ++transparentEvents;
           bounce = bounce == 0u ? 0xffffffffu : bounce - 1u;
@@ -2065,6 +2086,7 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       continue;
     }
     SwPtSurface s; swResolvePtSurface(iid, tri, bc, front, -rd, s);
+    s.cover = cover;
     result += throughput * s.emission;
     result += throughput * swPtSampleDirect(s, iid, -rd, seed);
     float fr = (s.ior - 1.0) / (s.ior + 1.0);
@@ -2072,7 +2094,7 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
                   s.metallic);
     f0 = swApplyThinFilm(f0, max(dot(s.n, -rd), 0.0), s.thinFilmWeight,
                          s.thinFilmThickness, s.thinFilmIor);
-    vec3 diffuseC = s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
+    vec3 diffuseC = s.cover * s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
                     (1.0 - s.subsurface);
     vec3 sheenC = s.sheenColor * s.sheenWeight * (1.0 - s.metallic) *
                   (1.0 - s.transmission);
@@ -2092,7 +2114,7 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     vec3 interfaceF = clamp(f0 * (interfaceFr / max(fr * fr, 1.0e-6)),
                             vec3(0.0), vec3(1.0));
     transmissionC *= vec3(1.0) - interfaceF;
-    float entry = (subsurfaceEvents < maxSubsurfaceEvents ? s.subsurface : 0.0) *
+    float entry = (subsurfaceEvents < maxSubsurfaceEvents ? s.cover * s.subsurface : 0.0) *
                   (1.0 - s.metallic) * (1.0 - s.transmission);
     vec3 subsurfaceC = (vec3(1.0) - interfaceF) * entry;
     float cr = (s.coatIor - 1.0) / (s.coatIor + 1.0);

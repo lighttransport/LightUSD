@@ -116,7 +116,8 @@ Common flags:
 | `-vkDevice N` | Select a Vulkan physical-device index for explicit multi-GPU validation (`-1`/omitted means automatic selection) |
 | `-cuda` / `-hip` | Headless RT using the GUI-free lusdview core, including packed MaterialX/OpenPBR preview shading |
 | `--path-trace` | Production path tracing on `-vkr`/`-cuda`/`-hip`; tune with `--pt-quality`, `--pt-samples`, `--pt-max-depth`, and `--pt-rr-depth` |
-| `--pt-opacity blend\|glass` | `-cuda --path-trace`: what a `UsdPreviewSurface` with an opacity below 1 is. `blend` (default) follows `opacityMode`: `transparent` fades the diffuse part and keeps the highlights, `presence` fades all; light samples stop at such a surface. `glass` reads an opacity from 0.125 as refracting glass, as assets such as ALab expect and as `-vkr` and lusdview still do |
+| `--pt-opacity blend\|glass` | `-cuda`/`-hip` `--path-trace`: what a `UsdPreviewSurface` with an opacity below 1 is. `blend` (default, and what `-vkr` does) follows `opacityMode`: `transparent` fades the diffuse part and keeps the highlights, `presence` fades all; light samples stop at such a surface. `glass` reads an opacity from 0.125 as refracting glass, as assets such as ALab expect |
+| `-enableDomeLightVisibility` | `-cuda`/`-hip`/`-vkr`/`-vkRaster`: show the DomeLight behind the scene. Without it the camera sees the background colour; the CPU shows the dome unless `-hideDome` is given |
 | `-largeSceneProfile caldera\|island\|alab` | Vulkan large-scene preset over backend/LOD/shared memory policy; explicit flags win |
 | `-w N -height N` | image size (`-height` omitted → from camera aspect) |
 | `-autoframe` | usdrecord-style auto camera framing |
@@ -507,7 +508,10 @@ analytic curve API is available.
   sRGB. Vulkan and HIP path tracing retain linear radiance from HDR and
   half-float OpenEXR maps in reflections and refractions. Like OpenUSD's
   FrameRecorder, the dome illuminates the scene with the camera backdrop
-  hidden. `-gpuNoDome` disables dome lighting. The finite lights honor
+  hidden unless `-enableDomeLightVisibility` is given. `-gpuNoDome` disables
+  dome lighting. `-cuda` and `-hip` hide the back faces of meshes that are not
+  `doubleSided` from the camera, as the CPU does; light samples and bounced rays
+  still meet both sides. `-vkr` shows them. The finite lights honor
   `inputs:shadow:enable` and use a luminance-normalized temperature tint when
   `inputs:enableColorTemperature` is authored.
 * **Memory cap** — the shared automatic host policy caps the target at 32 GiB

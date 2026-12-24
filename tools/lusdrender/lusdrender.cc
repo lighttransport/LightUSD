@@ -3186,7 +3186,9 @@ static int LusdrenderMain(int argc, char **argv) {
         const std::string base_dir = opt.asset_base_dir.empty()
                                          ? DirName(opt.input)
                                          : opt.asset_base_dir;
-        CollectDomeLightForGpu(stage, opt.timecode, base_dir, &gpu_lights);
+        CollectDomeLightForGpu(stage, opt.timecode, base_dir,
+                               opt.dome_light_visible && !opt.hide_dome,
+                               &gpu_lights);
       }
     }
     // -referenceCameraLightAdd: the same camera light, kept IN ADDITION to the

@@ -842,13 +842,17 @@ void Gui::drawDockspaceAndMenu() {
         bool final = pathTrace_.quality == PathTraceQuality::Final;
         if (ImGui::MenuItem("Interactive", nullptr, !final)) {
           const bool enabled = pathTrace_.enabled;
+          const bool glass = pathTrace_.previewGlass;
           pathTrace_ = PathTraceSettings::Interactive();
           pathTrace_.enabled = enabled;
+          pathTrace_.previewGlass = glass;
         }
         if (ImGui::MenuItem("Final", nullptr, final)) {
           const bool enabled = pathTrace_.enabled;
+          const bool glass = pathTrace_.previewGlass;
           pathTrace_ = PathTraceSettings::Final();
           pathTrace_.enabled = enabled;
+          pathTrace_.previewGlass = glass;
         }
         int samples = static_cast<int>(pathTrace_.targetSamples);
         int depth = static_cast<int>(pathTrace_.maxDepth);

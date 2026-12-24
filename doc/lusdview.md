@@ -335,6 +335,10 @@ runtime-loaded CUDA or HIP transport kernel with `--cuda` or `--hip`:
   --screenshot hip.png --linear-output hip.exr scene.usda
 ```
 
+A `UsdPreviewSurface` with an opacity below 1 blends with what is behind it, by its
+`opacityMode`, on every backend. `--pt-opacity glass` reads it as refracting glass
+instead, as assets such as ALab expect.
+
 In an interactive run, click a renderable object and press **Focus selected**
 in the Camera panel's **Depth of field** section. A pixel pick focuses the exact
 clicked surface, including a single instance; hierarchy and marquee selections

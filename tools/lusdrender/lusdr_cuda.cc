@@ -691,6 +691,7 @@ bool RunSharedRT(const char *backend, const Options &opt,
     std::cerr << backend << " RT scene conversion failed.\n";
     return false;
   }
+  scene.cullSingleSided = true;  // as on the CPU
   if (ellipses && !ellipses->empty()) {
     if (scene.materials.empty()) scene.materials.emplace_back();
     if (!scene.hasBounds) {

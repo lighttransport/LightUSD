@@ -996,7 +996,8 @@ __device__ float traverseCutout(
     const int* matTex,
     const float* matTexParam, const unsigned char* texels,
     const TexDesc* textures, int numTextures, const float* uvs,
-    const float* uvs1, int shadowLight, bool shadowLinksAll) {
+    const float* uvs1, int shadowLight, bool shadowLinksAll,
+    bool cullBack=false) {  // look through back faces of single-sided meshes
   float base=0.f;
   for (int pass=0; pass<64 && base<tmax; ++pass){
     F3 ro=add(o,scale(d,base));
@@ -1008,6 +1009,13 @@ __device__ float traverseCutout(
           ? ((insts[*hitInst].shadowLightMask & (1u << shadowLight)) != 0)
           : shadowLinksAll;
       if (!linked) { base += t + 1e-4f; continue; }
+    }
+    if (cullBack && (insts[*hitInst].instId&(1<<30))) {
+      const float* tv=&tris[*ht*9]; const Inst* I=&insts[*hitInst];
+      F3 p0=xfPt(I->o2w,mk(tv[0],tv[1],tv[2]));
+      F3 p1=xfPt(I->o2w,mk(tv[3],tv[4],tv[5]));
+      F3 p2=xfPt(I->o2w,mk(tv[6],tv[7],tv[8]));
+      if (dot3(cross3(sub(p1,p0),sub(p2,p0)),d)>0.f) { base+=t+1e-4f; continue; }
     }
     if (cutoutAllowsHit(*ht,*bu,*bv,*hitInst,cols,tris,d,mats,backMats,
                         matPbr,matLightRt,matGraph,
@@ -1698,7 +1706,13 @@ __device__ F3 productionPath(
                         hashU(__float_as_uint(rndf(seed))^(unsigned)bounce),&gsId,gsTime);
     float t=traverseCutout(tlas,insts,blas,tris,ro,rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
       cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
-      texels,textures,numTextures,uvs,uvs1,-1,false);
+      texels,textures,numTextures,uvs,uvs1,-1,false,
+      // Bounced rays see both sides, or light could not leave glass.
+      bounce==0
+#ifdef LUSD_LIGHT_VOLUME
+      &&lvEvents==0
+#endif
+      );
     F3 lightEmission;float lightT;
 #ifdef LUSD_LIGHT_VOLUME
     // Media fill the space outside glass and skin.
@@ -2404,7 +2418,7 @@ extern "C" __global__ void trace(const float* tris, const float* nrms,
       int vh=-1,vi=-1;float vu=0.f,vv=0.f;
       volumeDepth=traverseCutout(tlas,insts,blas,tris,o,d,1e30f,&vh,&vu,&vv,
           &vi,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,
-          matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+          matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false,true);
     }
     for(int vi=0;vi<numVols;++vi)
       path=compositeVolume(volDens,&volParams[vi],o,d,path,&volumeDepth);
@@ -2430,7 +2444,7 @@ extern "C" __global__ void trace(const float* tris, const float* nrms,
     t=traverseCutout(tlas,insts,blas,tris,o,d,1e30f,&ht,&bu,&bv,
                      &hitInst,cols,mats,backMats,matPbr,matLightRt,matGraph,
                      numMats,matTex,
-                     matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+                     matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false,true);
   } else { ht=-1; hitInst=-1; }
   int pointHit = -1;
   float pointWeight = 0.f;
@@ -3150,7 +3164,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                                   &nht,&nbu,&nbv,&ninst,cols,mats,backMats,
                                   matPbr,matLightRt,matGraph,numMats,matTex,
                                   matTexParam,texels,textures,numTextures,
-                                  uvs,uvs1,-1,false);
+                                  uvs,uvs1,-1,false,topTransmission<=0.f);
           if (nht<0 || ninst<0 || nt>=1.0e29f) break;
           int nmid=mats[nht];
           float na=1.f;
@@ -3276,7 +3290,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
     } else if (rmode==15){  // prim id
       outc=idColor(ht);
     } else if (rmode==26){  // instance id (TLAS instance) -- matches VK-RT
-      outc=idColor(I->instId);
+      outc=idColor(I->instId&~(1<<30));
     } else if (rmode==19){  // missing normals
       outc=(geo[ht]&1)?mk(0.95f,0.1f,0.85f):mk(0.2f,0.2f,0.2f);
     } else if (rmode==18){  // purpose (bits1-2 of geo byte)

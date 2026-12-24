@@ -1162,7 +1162,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
         std::memcpy(instanceInputs[i].transform, hs.instances[i].o2w,
                     sizeof(instanceInputs[i].transform));
         instanceInputs[i].instanceId =
-            static_cast<uint32_t>(hs.instances[i].instId);
+            static_cast<uint32_t>(hs.instances[i].instId & ~kInstCullBack);
         instanceInputs[i].sbtOffset = prototype;
         instanceInputs[i].traversable = optixGasHandles_[prototype];
       }
@@ -1407,7 +1407,7 @@ bool CudaRayTracer::refit(const DrawScene& scene, std::string* err) {
         std::memcpy(instanceInputs[i].transform, hs.instances[i].o2w,
                     sizeof(instanceInputs[i].transform));
         instanceInputs[i].instanceId =
-            static_cast<uint32_t>(hs.instances[i].instId);
+            static_cast<uint32_t>(hs.instances[i].instId & ~kInstCullBack);
         instanceInputs[i].sbtOffset = prototype;
         instanceInputs[i].traversable = optixGasHandles_[prototype];
       }

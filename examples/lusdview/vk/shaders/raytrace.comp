@@ -177,10 +177,13 @@ layout(push_constant) uniform PC {
   vec4 clearColor;   // rgb background for ray misses, w = exposure stops
   vec4 sceneMin;     // xyz = position AOV bbox min, w = accumulated sample index
   vec4 sceneExtent;  // xyz bbox; abs(w)=TLAS chunks, positive=accumulation enabled
-  vec4 lens;         // focus distance, aperture radius, enabled, TLAS chunk stride
+  vec4 lens;         // focus distance, aperture radius, 1 enabled + 2 paths blend, TLAS chunk stride
   vec4 context;      // MaterialX time, frame, reserved, reserved
   uvec4 pointParams; // native Gaussian point count, node count, chunk count
 } pc;
+
+// Paths blend a surface by its opacity (OpenUSD) instead of reading it as glass.
+bool ptBlend() { return (int(pc.lens.z + 0.5) & 2) != 0; }
 
 uint globalInstanceId(uint chunk, int localId) {
   // Every non-final TLAS contains exactly the device's advertised maximum
@@ -1600,7 +1603,7 @@ float materialOpacityAtHit(uint iid, int prim, vec2 bc, bool frontFace,
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
   bool mixedOpacityAtlas = alphaMode > 1.5 && opacityTex >= 0 &&
                            authoredOpacity >= 0.999;
-  if (mixedOpacityAtlas && alpha >= 0.5) alpha = 1.0;
+  if (mixedOpacityAtlas && !ptBlend() && alpha >= 0.5) alpha = 1.0;
   if (alphaMode > 0.5 && alphaMode < 1.5)
     alpha = alpha >= mat(mid, 1u).w ? 1.0 : 0.0;
   return alpha;
@@ -2022,6 +2025,7 @@ float tracePointEllipses(vec3 o, vec3 d, out int hit, out float gaussianWeight) 
 #if !LUSDVIEW_RT_INTERACTIVE_ONLY
 struct PtSurface {
   vec3 coatDark;
+  float cover;  // fades the diffuse part of an opacityMode "transparent" surface
   vec3 p; vec3 n; vec3 ng; vec3 coatN; vec3 tangent; vec3 bitangent;
   vec3 base; vec3 emission;
   vec3 transmissionColor; vec3 subsurfaceColor; vec3 subsurfaceRadius;
@@ -2343,7 +2347,8 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                                                 resolvedMode);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
-  if (resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999)
+  s.cover = 1.0;
+  if (!ptBlend() && resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999)
     s.transmission = max(s.transmission, 1.0 - resolvedOpacity);
   {
     float coatDarkening = clamp(lrt(mid, 17u).z, 0.0, 1.0);
@@ -2696,7 +2701,7 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
     if (mode > 0.5 && mode < 1.5 && alpha <= 0.0) continue;
     // Environment sampling (lightIndex 32) treats transmissive hits as occluders: the BSDF path already carries the
     // light through the refraction (see raytrace_swbvh.comp swPtVisibility).
-    if (mode > 1.5 && lightIndex == 32u) return vec3(0.0);
+    if (mode > 1.5 && lightIndex == 32u && !ptBlend()) return vec3(0.0);
     if (mode > 1.5) {
       MeshDesc md = meshes[insts[iid].meshId];
       uint mid = selectedMaterial(md, prim, front);
@@ -2706,12 +2711,17 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
       float authoredOpacity = mid != 0xffffffffu
           ? (lrt(mid, 12u).w > 0.5 ? lrt(mid, 9u).w : mat(mid, 0u).a)
           : 1.0;
-      if (ior > 1.01 && authoredOpacity < 0.999)
+      if (!ptBlend() && ior > 1.01 && authoredOpacity < 0.999)
         transmission = max(transmission, 1.0 - alpha);
       vec3 tint = mid != 0xffffffffu
           ? max(lrt(mid, 2u).rgb, vec3(0.0)) : vec3(1.0);
       float f0 = pow((ior - 1.0) / max(ior + 1.0, 1.0e-5), 2.0);
-      visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
+      if (!ptBlend())
+        visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
+      else {  // the paths themselves carry environment light through glass
+        visibility *= vec3(1.0 - alpha) +
+            (lightIndex == 32u ? 0.0 : alpha * transmission) * tint * (1.0 - f0);
+      }
       if (max(max(visibility.r, visibility.g), visibility.b) < 1.0e-3)
         return vec3(0.0);
       continue;
@@ -2812,7 +2822,7 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
   vec3 f0 = mix(dielectric, s.base, s.metallic);
   f0 = applyThinFilm(f0, max(dot(s.n, v), 0.0), s.thinFilmWeight,
                      s.thinFilmThickness, s.thinFilmIor);
-  vec3 diffuse = s.base * (1.0 - s.metallic) *
+  vec3 diffuse = s.cover * s.base * (1.0 - s.metallic) *
                  (1.0 - s.transmission) * (1.0 - s.subsurface);
   vec3 sheen = s.sheenColor * s.sheenWeight * (1.0 - s.metallic) *
                (1.0 - s.transmission);
@@ -2898,6 +2908,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       radiance += throughput * mediumEmission[mediumDepth] * integral;
       throughput *= segmentTr;
     }
+    float cover = 1.0;
     if (!inSubsurface && transparentEvents < 16u) {
       InstInfo alphaInst = insts[iid];
       MeshDesc alphaMesh = meshes[alphaInst.meshId];
@@ -2916,10 +2927,20 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
             ? 1.0
             : (lrt(alphaMid, 12u).w > 0.5
                    ? lrt(alphaMid, 9u).w : mat(alphaMid, 0u).a);
-        bool dielectricBlend = explicitTransmission > 1.0e-4 ||
+        bool dielectricBlend = !ptBlend() && (explicitTransmission > 1.0e-4 ||
                                (materialIor > 1.01 &&
-                                authoredOpacity < 0.999);
-        if (!dielectricBlend && opacity < 1.0 && rnd(seed) >= opacity) {
+                                authoredOpacity < 0.999));
+        // The chance to stop here is the opacity. Highlights of a transparent
+        // preview surface do not fade, so it stops more often, at less weight.
+        float hit = opacity;
+        if (ptBlend() && !(alphaMid == 0xffffffffu) && lrt(alphaMid, 14u).x > 0.5) {
+          hit += (1.0 - hit) * (0.25 + 0.25 * clamp(mat(alphaMid, 1u).x, 0.0, 1.0));
+          cover = opacity;
+        }
+        bool passes = !dielectricBlend && opacity < 1.0 && rnd(seed) >= hit;
+        if (!passes && hit > opacity) throughput /= hit;
+        if (passes) {
+          throughput *= (1.0 - opacity) / (1.0 - hit);
           ro += rd * (hitT + 1.0e-4);
           ++transparentEvents;
           bounce = bounce == 0u ? 0xffffffffu : bounce - 1u;
@@ -2948,6 +2969,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     }
     PtSurface s;
     resolvePtSurface(iid, prim, bc, front, o2w, -rd, s);
+    s.cover = cover;
     radiance += throughput * s.emission;
     bool dielectricDelta = s.transmission > 0.999 && s.metallic < 0.001 &&
                            s.roughness <= 0.021 && s.coatWeight <= 0.0;
@@ -2960,7 +2982,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     vec3 f0 = mix(dielectric, s.base, s.metallic);
     f0 = applyThinFilm(f0, max(dot(s.n, -rd), 0.0), s.thinFilmWeight,
                        s.thinFilmThickness, s.thinFilmIor);
-    vec3 diffuseCoefficient = s.base * (1.0 - s.metallic) *
+    vec3 diffuseCoefficient = s.cover * s.base * (1.0 - s.metallic) *
                               (1.0 - s.transmission) *
                               (1.0 - s.subsurface);
     vec3 sheenCoefficient = s.sheenColor * s.sheenWeight *
@@ -2989,7 +3011,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // converted to collision albedo when the random walk begins, so do not
     // multiply it again at the interface.
     vec3 subsurfaceCoefficient = (vec3(1.0) - interfaceF) * vec3(
-        (subsurfaceEvents < maxSubsurfaceEvents ? s.subsurface : 0.0) *
+        (subsurfaceEvents < maxSubsurfaceEvents ? s.cover * s.subsurface : 0.0) *
         (1.0 - s.metallic) * (1.0 - s.transmission));
     float coatF0 = pow((s.coatIor - 1.0) / (s.coatIor + 1.0), 2.0);
     vec3 coatF0Color = s.coatColor * coatF0;
@@ -3209,7 +3231,7 @@ void main() {
   vec3 farW  = farH.xyz / farH.w;
   vec3 origin = nearW;
   vec3 dir = normalize(farW - nearW);
-  if (pc.lens.z > 0.5) {
+  if ((int(pc.lens.z + 0.5) & 1) != 0) {
     vec3 eye = pc.camPos.xyz;
     vec3 right = normalize(
         (pc.invViewProj * vec4(1.0, 0.0, 1.0, 1.0)).xyz /

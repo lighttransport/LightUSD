@@ -362,6 +362,7 @@ int main(int argc, char** argv) {
   std::optional<float> ptFireflyClamp;
   lusdview::PathTraceDenoise ptDenoise = lusdview::PathTraceDenoise::Auto;
   bool ptDenoiseExplicit = false;
+  bool ptPreviewGlass = false;
   float fStopOverride = 0.0f;
   float focusDistanceOverride = 0.0f;
   long long rtMaxInstances = 16000000;  // --max-instances: CUDA/HIP instance cap (0=off)
@@ -1069,6 +1070,12 @@ int main(int argc, char** argv) {
       else if (std::strcmp(d, "auto") == 0) ptDenoise = lusdview::PathTraceDenoise::Auto;
       else if (std::strcmp(d, "on") == 0) ptDenoise = lusdview::PathTraceDenoise::On;
       else { LOGE("--pt-denoise must be off, auto, or on"); return 1; }
+    } if (std::strcmp(argv[i], "--pt-opacity") == 0) {
+      const char* o = i + 1 < argc ? argv[++i] : "";
+      ptPreviewGlass = std::strcmp(o, "glass") == 0;
+      if (!ptPreviewGlass && std::strcmp(o, "blend") != 0) {
+        LOGE("--pt-opacity must be blend or glass"); return 1;
+      }
     } if (std::strcmp(argv[i], "--linear-output") == 0) {
       if (i + 1 >= argc || argv[i + 1][0] == '\0') {
         LOGE("--linear-output requires an EXR path"); return 1;
@@ -1336,6 +1343,8 @@ int main(int argc, char** argv) {
           "  --pt-firefly-clamp X  Robust local firefly threshold (default 8, "
           "lower is stronger, 0 disables; EXR is unaffected).\n"
           "  --pt-denoise off|auto|on  Built-in edge-aware denoising policy.\n"
+          "  --pt-opacity blend|glass  UsdPreviewSurface opacity below 1: blend "
+          "(default) or refracting glass.\n"
           "  --pt-motion-segments N  Stratified shutter snapshots.\n"
           "  --no-raster-motion  Render only the selected timeline pose in "
           "raster mode (for external sampling and debugging).\n"
@@ -1859,6 +1868,7 @@ int main(int argc, char** argv) {
     if (ptVariance) pathTraceSettings.varianceThreshold = *ptVariance;
     if (ptFireflyClamp) pathTraceSettings.fireflyClamp = *ptFireflyClamp;
     if (ptDenoiseExplicit) pathTraceSettings.denoise = ptDenoise;
+    pathTraceSettings.previewGlass = ptPreviewGlass;
     pathTraceSettings.sanitize();
     if (!wantCuda && !wantHip) wantRt = true;
     if ((wantCuda || wantHip) && pathTraceSettings.targetSamples > 0)

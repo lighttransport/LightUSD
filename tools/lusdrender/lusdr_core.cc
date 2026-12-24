@@ -8911,9 +8911,10 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
   return true;
 }
 
-// Keep dome lighting separate from the camera backdrop, as in FrameRecorder.
+// The camera does not see the dome unless asked, as in FrameRecorder.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            const std::string &base_dir, LightCache *cache) {
+                            const std::string &base_dir, bool camera_visible,
+                            LightCache *cache) {
   if (!cache || cache->has_dome) return false;
   lightusd::UsdPrim dome;
   matrix4d dome_world = matrix4d::identity();
@@ -8930,7 +8931,7 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
   light.kind = PreviewLight::Kind::Dome;
   light.radiance = Mul(color, e);
   light.power = std::max(0.0f, Luminance(light.radiance));
-  light.camera_hidden = true;
+  light.camera_hidden = !camera_visible;
   std::string file;
   if (const lightusd::Value *v = dome.GetPropertyValue("inputs:texture:file")) {
     auto ap = v->as_asset_path();

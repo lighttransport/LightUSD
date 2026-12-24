@@ -13890,7 +13890,8 @@ void VulkanRenderer::traceRt(VkCommandBuffer cb) {
                       static_cast<float>(std::max(rtTlasChunkCount_, 1u));
   pc.lens[0] = cameraLens_.focusDistance;
   pc.lens[1] = cameraLens_.apertureRadius;
-  pc.lens[2] = cameraLens_.enabled() ? 1.0f : 0.0f;
+  pc.lens[2] = (cameraLens_.enabled() ? 1.0f : 0.0f) +
+               (pathTrace_.enabled && !pathTrace_.previewGlass ? 2.0f : 0.0f);
   pc.lens[3] = static_cast<float>(rtTlasChunkStride_);
   pc.context[0] = materialXTime_;
   pc.context[1] = materialXFrame_;
@@ -14003,7 +14004,8 @@ void VulkanRenderer::traceRtBvh(VkCommandBuffer cb) {
   for (int i = 0; i < 4; ++i) pc.clearColor[i] = clear_[i];
   pc.lightDir[3] = cameraLens_.focusDistance;
   pc.clearColor[3] = cameraLens_.enabled() ? cameraLens_.apertureRadius : 0.0f;
-  pc.tlasNodeCount = swTlasNodeCount_;
+  pc.tlasNodeCount = swTlasNodeCount_ |
+      (pathTrace_.enabled && !pathTrace_.previewGlass ? 0x80000000u : 0u);
   pc.sampleIndex = rtAccumFrame_;
   pc.accumEnabled = rtAccumEnabled_ ? 1u : 0u;
   // Keep the SW push block within Vulkan's guaranteed 128 bytes.
@@ -15172,6 +15174,7 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
       pathTrace_.maxDepth != params.pathTrace.maxDepth ||
       pathTrace_.russianRouletteDepth !=
           params.pathTrace.russianRouletteDepth ||
+      pathTrace_.previewGlass != params.pathTrace.previewGlass ||
       pathTrace_.seed != params.pathTrace.seed) {
     ++rtAccumGen_;
   }

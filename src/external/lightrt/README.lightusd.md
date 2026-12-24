@@ -69,6 +69,11 @@ Vulkan (`lightrt_c_vk.c`):
 - ray-query AS build inputs are **staged into device-local memory** (the AS build
   input must be device-local on some drivers — "NVIDIA requires it"). Upstream
   uploads them host-visible; on a re-sync, keep the lightusd staging path.
+- `vk/shaders/trace_materialx_path.comp`: `domeTexture()` reads an image dome
+  texel by texel, wrapping in longitude, so that lookups match the sampled
+  cells. The general sampler stretches the image from edge to edge and does not
+  blend across the seam. Regenerate `trace_materialx_path.spv.h` and
+  `trace_materialx_gsplat_path.spv.h` after changing it.
 
 lightusd-only files (no upstream counterpart — never overwrite):
 - `lightrt_c_d3d11.{cpp,h}`, `d3d/shaders/*` — the Direct3D 11 compute backend

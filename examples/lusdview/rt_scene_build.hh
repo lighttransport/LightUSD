@@ -61,12 +61,13 @@ struct BuildProgress {
 };
 
 // Per-instance record (must match `Inst` in the trace kernel: all 4-byte fields).
+constexpr int kInstCullBack = 1 << 30;  // Inst::instId: hide back faces from the camera
 struct Inst {
   float w2o[12];   // world->object (affine inverse of o2w)
   float o2w[12];   // object->world (row-major 3x4)
   float tint[4];   // per-instance color/opacity
   int blasRoot;    // global node index of this instance's BLAS root
-  int instId;      // stable instance id (instance-id AOV)
+  int instId;      // stable instance id (instance-id AOV) | kInstCullBack
   uint32_t directLightMask;
   uint32_t shadowLightMask;
 };

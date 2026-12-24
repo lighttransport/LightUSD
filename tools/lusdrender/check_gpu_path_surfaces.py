@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""lusdrender -cuda --path-trace: light of an image dome, and opacity, against known values.
+"""lusdrender --path-trace on a GPU: domes, opacity and back faces against known values.
 
-check_cuda_path_surfaces.py LUSDRENDER OUTDIR        (exit code 77: no CUDA, skipped)
+check_gpu_path_surfaces.py LUSDRENDER OUTDIR -cuda|-vkr      (exit code 77: no such device, skipped)
 
 - a matte floor under a small latlong image, over the same under a constant dome, is the
   image's irradiance, integrated here;
@@ -9,40 +9,18 @@ check_cuda_path_surfaces.py LUSDRENDER OUTDIR        (exit code 77: no CUDA, ski
 - UsdPreviewSurface opacity: what a card shows is linear in the opacity, for matte and metal,
   "transparent" and "presence"; at opacity 0 presence is invisible and transparent metal is not;
 - a floor under a see-through roof gets the light that the roof lets through;
-- --pt-opacity glass still makes glass of it.
+- the camera sees the dome with -enableDomeLightVisibility, right way round, and not without;
+- -cuda: the camera looks through back faces of a single-sided mesh, light does not;
+- -cuda --pt-opacity glass still makes glass of it.
 """
-import math, os, struct, subprocess, sys, zlib
+import math, os, subprocess, sys
 
-BIN, OUT = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from read_exr import exr  # noqa: E402
+
+BIN, OUT, GPU = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]
 os.makedirs(OUT, exist_ok=True)
 N, bad, count = 48, 0, 0
-
-
-def exr(path):  # an RGB(A) half or float scanline image, uncompressed or ZIP: rows of (r, g, b)
-    d = open(path, "rb").read(); at = 8; head = {}
-    while d[at]:
-        e = d.index(0, at); name = d[at:e].decode(); t = d.index(0, e + 1); n, = struct.unpack_from("<i", d, t + 1)
-        head[name] = d[t + 5:t + 5 + n]; at = t + 5 + n
-    channels, q, c = [], 0, head["channels"]
-    while c[q]:
-        e = c.index(0, q); channels.append((c[q:e].decode(), struct.unpack_from("<i", c, e + 1)[0])); q = e + 17
-    x0, y0, x1, y1 = struct.unpack("<4i", head["dataWindow"]); w, h = x1 - x0 + 1, y1 - y0 + 1
-    comp = head["compression"][0]; lines = {0: 1, 2: 1, 3: 16}[comp]
-    rows = [None] * h
-    for o in struct.unpack_from("<%dQ" % ((h + lines - 1) // lines), d, at + 1):
-        y, n = struct.unpack_from("<ii", d, o); raw = d[o + 8:o + 8 + n]; y -= y0
-        k = min(lines, h - y); size = k * w * sum({1: 2, 2: 4}[t] for _, t in channels)
-        if comp and n < size:
-            b = bytearray(zlib.decompress(raw))
-            for i in range(1, len(b)): b[i] = (b[i - 1] + b[i] - 128) & 255
-            half = (len(b) + 1) // 2; raw = bytearray(len(b)); raw[0::2] = b[:half]; raw[1::2] = b[half:]
-        q = 0
-        for j in range(k):
-            line = {}
-            for name, t in channels:
-                line[name] = struct.unpack_from("<%d%s" % (w, {1: "e", 2: "f"}[t]), raw, q); q += w * {1: 2, 2: 4}[t]
-            rows[y + j] = list(zip(line["R"], line["G"], line["B"]))
-    return rows
 
 
 def check(what, got, want, limit):
@@ -92,13 +70,13 @@ def Xform "W" {
   float2 clippingRange = (0.01, 100000) }
 }
 ''' % (body, camera))
-    r = subprocess.run([BIN, name + ".usda", name + ".png", "-w", str(N), "-height", str(N), "-cuda", "--path-trace",
+    r = subprocess.run([BIN, name + ".usda", name + ".png", "-w", str(N), "-height", str(N), GPU, "--path-trace",
                         "--pt-samples", str(spp), "--pt-variance", "0", "-disableCameraLight",
                         "-camera", "/W/cam", "--linear-output", name + ".exr", *args],
                        capture_output=True, text=True, errors="replace")
     if r.returncode or not os.path.exists(name + ".exr"):
-        if count == 1 and ("CUDA" in r.stderr or "cuda" in r.stderr):
-            print("SKIP: no CUDA:", r.stderr[-300:]); sys.exit(77)
+        if count == 1:
+            print("SKIP: no %s:" % GPU, r.stderr[-300:]); sys.exit(77)
         raise SystemExit("FAIL: render %d\n%s" % (count, r.stderr[-1500:]))
     return exr(name + ".exr")
 
@@ -111,10 +89,10 @@ def dome(image=""):
     return ' def DomeLight "dome" { float inputs:intensity = 1\n%s }\n' % ('  asset inputs:texture:file = @%s@' % image if image else "")
 
 
-def quad(name, points, material):
+def quad(name, points, material, sides=1):
     return ''' def Mesh "%s" ( prepend apiSchemas = ["MaterialBindingAPI"] ) { int[] faceVertexCounts = [4]
   int[] faceVertexIndices = [0, 1, 2, 3]
-  uniform bool doubleSided = 1
+  uniform bool doubleSided = %d
   uniform token subdivisionScheme = "none"
   point3f[] points = %s
   rel material:binding = </W/%s_m> }
@@ -122,7 +100,7 @@ def quad(name, points, material):
   def Shader "S" { uniform token info:id = "UsdPreviewSurface"
 %s
    token outputs:surface } }
-''' % (name, points, name, name, name, material)
+''' % (name, sides, points, name, name, name, material)
 
 
 def paint(opacity, metal=0, mode="transparent", colour="(0.6, 0.3, 0.2)", extra=""):
@@ -162,7 +140,35 @@ roof = lambda o: mean(render(dome() + quad("f", FLOOR, dark) + quad("r", ROOF, p
 v = {o: roof(o) for o in (0, 0.5, 1)}
 check("floor under a half open roof, over an open one", v[0.5] / v[0], 0.5 * (1 + v[1] / v[0]), 0.015)
 
-g = mean(render(dome() + quad("c", CARD, paint(0.5)), AHEAD, "--pt-opacity", "glass"))
-check("--pt-opacity glass: a clear pane under an even sky", g, 1, 0.1)
+SPECK = quad("c", "[(-9, -9, 9), (-8, -9, 9), (-8, -8, 9), (-9, -8, 9)]", matte)  # behind the camera
+check("the dome, not asked for", mean(render(dome() + SPECK, AHEAD)), 0, 0.001)
+check("the dome, asked for", mean(render(dome() + SPECK, AHEAD, "-enableDomeLightVisibility")), 1, 0.005)
+check("the dome, asked for and hidden", mean(render(dome() + SPECK, AHEAD, "-enableDomeLightVisibility", "-hideDome")), 0, 0.001)
+with open(os.path.join(OUT, "ramp.hdr"), "wb") as f:  # red grows to the right, green downwards
+    f.write(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y %d +X %d\n" % (H, W))
+    for y in range(H):
+        for x in range(W): f.write(rgbe((0.2 + 0.6 * x / W, 0.2 + 0.6 * y / H, 0.9)))
+TURN = "double xformOp:rotateY = 90\n  uniform token[] xformOpOrder = [\"xformOp:rotateY\"]"  # towards -X
+SPECK = quad("c", "[(9, -9, 9), (9, -8, 9), (9, -8, 8), (9, -9, 8)]", matte)
+a = render(dome(os.path.join(OUT, "ramp.hdr")) + SPECK, TURN, "-enableDomeLightVisibility", spp=256)
+for name, i, j in (("left", 4, 24), ("right", 43, 24), ("top", 24, 4), ("bottom", 24, 43)):
+    x, y = ((i + 0.5) / N - 0.5) * 0.72, (0.5 - (j + 0.5) / N) * 0.72; n = math.sqrt(x * x + y * y + 1)
+    u, v = 0.5 - math.atan2(-1 / n, -x / n) / (2 * math.pi), math.acos(y / n) / math.pi
+    check("image dome behind the scene, %s, across" % name, a[j][i][0], 0.2 + 0.6 * (u * W - 0.5) / W, 0.008)
+    check("image dome behind the scene, %s, down" % name, a[j][i][1], 0.2 + 0.6 * (v * H - 0.5) / H, 0.008)
+
+if GPU == "-cuda":
+    BACK = "[(-3, 3, -5), (3, 3, -5), (3, -3, -5), (-3, -3, -5)]"
+    red = paint(1, colour="(0, 0, 0)", extra="   color3f inputs:emissiveColor = (0.2, 0.2, 0.2)")
+    see = lambda points, sides: mean(render(dome() + GLOW + quad("c", points, red, sides), AHEAD))
+    front, through = see(CARD, 1), see(BACK, 0)
+    check("single-sided card from the front", see(CARD, 0), front, 0.01)
+    check("double-sided card from the back", see(BACK, 1), front, 0.01)
+    check("single-sided card from the back: what is behind", through, glow, 0.01)
+    roof = lambda points, sides: mean(render(dome() + quad("f", FLOOR, dark) + quad("r", points, paint(1, colour="(0, 0, 0)"), sides), DOWN, spp=256), **ALL)
+    LID = "[(-900, 10, -900), (900, 10, -900), (900, 10, 900), (-900, 10, 900)]"; DIL = "[(-900, 10, 900), (900, 10, 900), (900, 10, -900), (-900, 10, -900)]"
+    for points in (LID, DIL): check("a single-sided lid keeps light out", roof(points, 0), roof(points, 1), 0.002)
+    g = mean(render(dome() + quad("c", CARD, paint(0.5)), AHEAD, "--pt-opacity", "glass"))
+    check("--pt-opacity glass: a clear pane under an even sky", g, 1, 0.1)
 print("FAILED: %d" % bad if bad else "all path-traced surface checks passed")
 sys.exit(bad != 0)

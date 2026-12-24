@@ -1131,6 +1131,19 @@ if(LUSDVIEW_REGISTER_TESTS)
       )
     set_tests_properties(lusdview-mcp-render-batch-vk-rt
                          PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+    foreach(backend vk cuda)
+      add_test(
+        NAME lusdview-path-opacity-${backend}
+        COMMAND ${CMAKE_COMMAND} -E env LUSDVIEW_RT_FORCE_SW=1
+                ${LUSDR_PYTHON}
+                "${PROJECT_SOURCE_DIR}/tests/lusdview/check-path-opacity.py"
+                "$<TARGET_FILE:lusdview>"
+                "${CMAKE_BINARY_DIR}/Testing/lusdview-path-opacity-${backend}" ${backend}
+        )
+      set_tests_properties(lusdview-path-opacity-${backend}
+                           PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360
+                                      LABELS "lusdview;rt;material;${backend}")
+    endforeach()
     add_test(
       NAME lusdview-mcp-live-reload-vulkan
       COMMAND ${LUSDR_PYTHON}

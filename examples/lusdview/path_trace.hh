@@ -31,9 +31,9 @@ struct PathTraceSettings {
   bool motionSegmentsExplicit{false};
   static constexpr uint32_t kShutterMotionSegments = 16;
   uint32_t seed{1};
-  // CUDA and HIP: read a UsdPreviewSurface with 0.125 <= opacity < 1 as glass, as the
-  // other views do, instead of blending it with what is behind it (OpenUSD's meaning).
-  bool previewGlass{true};
+  // Read a UsdPreviewSurface with an opacity below 1 as refracting glass, as assets such
+  // as ALab expect, instead of blending it with what is behind it (OpenUSD's meaning).
+  bool previewGlass{false};
   float varianceThreshold{0.02f};
   // Display-side robust-deviation threshold for isolated luminance samples.
   // Zero disables suppression. Scene-linear EXR output always retains the

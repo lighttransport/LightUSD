@@ -752,9 +752,9 @@ struct Options {
   bool force_wide{false};
   bool gpu_no_dome{false};
   // -hideDome: keep the DomeLight lighting the scene but render the camera
-  // background as `bg`, matching UsdAppUtilsFrameRecorder (usdrecord). The
-  // shared GPU raster backend always hides the dome; the CPU preview and the
-  // GPU ray-tracing backends show it unless this is set.
+  // background as `bg`, matching UsdAppUtilsFrameRecorder (usdrecord). The CPU
+  // shows the dome unless this is set; the GPU backends hide it unless
+  // dome_light_visible is set.
   bool hide_dome{false};
   bool no_ptex{false};
   // Per-face minification levels packed into the descriptor Ptex atlas. 1

@@ -740,7 +740,8 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
 
 // Decode the authored dome into scene-linear latlong radiance for GPU paths.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            const std::string &base_dir, LightCache *cache);
+                            const std::string &base_dir,
+                            bool camera_visible, LightCache *cache);
 
 bool ParseFrameSpec(const std::string &spec, std::vector<double> *times);
 
