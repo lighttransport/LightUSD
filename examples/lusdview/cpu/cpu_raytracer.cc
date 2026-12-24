@@ -2792,6 +2792,14 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                   emitter[1] = hs_.matPbr[static_cast<size_t>(mid) * 6 + 3];
                   emitter[2] = hs_.matPbr[static_cast<size_t>(mid) * 6 + 4];
                 }
+                // A mesh with no emissive material shines with the light's
+                // colour, as on the GPU.
+                if (emitter[0] * emitter[0] + emitter[1] * emitter[1] +
+                        emitter[2] * emitter[2] < 1e-10f) {
+                  emitter[0] = lp[12];
+                  emitter[1] = lp[13];
+                  emitter[2] = lp[14];
+                }
               }
             }
             float L[3] = {lightP[0] - hitP[0], lightP[1] - hitP[1],
@@ -2804,6 +2812,10 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
               const float d2 = std::max(1.0e-6f, L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
               maxShadowT = std::sqrt(d2);
               attenuation = 1.0f / d2;
+              // A mesh light's sample lies on its own triangle: end the shadow
+              // ray just short of it (the origin is moved by up to 1e-3).
+              if (lightType == static_cast<int>(DrawLightCPU::Type::Geometry))
+                maxShadowT = std::max(maxShadowT * 0.999f - 2.0e-3f, 1.0e-4f);
             }
             Normalize3(L);
             float shape = 1.0f;

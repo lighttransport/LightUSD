@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "lusdrender"))
 from check_instanced_back_faces import CARDS, N, NONE, scenes, shown  # noqa: E402
+from check_lusdrender_smoke import read_png_rgba  # noqa: E402
 
 PATH = ["--path-trace", "--pt-samples", "4"]
 MODES = {
@@ -22,6 +23,59 @@ MODES = {
     "cuda": {"preview": ["--cuda"], "path": ["--cuda"] + PATH},
     "cpu": {"preview": ["--cpu-rt"]},
 }
+
+
+def mesh_light(winding, light):
+    """A card over a floor, as a GeometryLight: it shines from its front only."""
+    bound = 'prepend apiSchemas = ["MaterialBindingAPI"]'
+
+    def quad(name, indices, points, material):
+        return f'''
+ def Mesh "{name}" ( {bound} ) {{ uniform token subdivisionScheme = "none"
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = {indices}
+  point3f[] points = {points}
+  rel material:binding = </W/{material}> }}'''
+
+    return '''#usda 1.0
+( defaultPrim = "W"
+  upAxis = "Y" )
+def Xform "W" {
+ def Camera "cam" { float focalLength = 35
+  float horizontalAperture = 36
+  float verticalAperture = 36
+  double3 xformOp:translate = (0, 1, 6)
+  uniform token[] xformOpOrder = ["xformOp:translate"] }
+ def Material "grey" { token outputs:surface.connect = </W/grey/S.outputs:surface>
+  def Shader "S" { uniform token info:id = "UsdPreviewSurface"
+   color3f inputs:diffuseColor = (0.8, 0.8, 0.8)
+   token outputs:surface } }
+ def Material "black" { token outputs:surface.connect = </W/black/S.outputs:surface>
+  def Shader "S" { uniform token info:id = "UsdPreviewSurface"
+   color3f inputs:diffuseColor = (0, 0, 0)
+   token outputs:surface } }''' + quad(
+        "ground", "[0, 1, 2, 3]", "[(-3, 0, 3), (3, 0, 3), (3, 0, -3), (-3, 0, -3)]", "grey"
+    ) + quad("card", winding, "[(-0.5, 1.5, -0.5), (0.5, 1.5, -0.5), (0.5, 1.5, 0.5), (-0.5, 1.5, 0.5)]",
+             "black") + (f'''
+ def GeometryLight "l" {{ rel geometry = </W/card>
+  float inputs:intensity = {light} }}''') + "\n}\n"
+
+
+def check_mesh_light(binary, out, flags):
+    """The floor under a card facing it is brighter than under one facing away."""
+    floor = {}
+    for name, winding in (("down", "[0, 1, 2, 3]"), ("up", "[3, 2, 1, 0]")):
+        usd, png = out / f"light-{name}.usda", out / f"light-{name}.png"
+        usd.write_text(mesh_light(winding, 5))
+        png.unlink(missing_ok=True)
+        subprocess.run([binary, "--headless"] + flags +
+                       ["--no-grid", "--size", "96x96", "--camera", "/W/cam", "--screenshot",
+                        str(png), str(usd)], capture_output=True, check=True)
+        floor[name] = read_png_rgba(png)[2][(66 * 96 + 48) * 4]
+    if floor["down"] > floor["up"] + 40:
+        return 0
+    print(f"FAIL mesh light: the floor is {floor['down']} under its front, {floor['up']} under its back")
+    return 1
 
 
 def main():
@@ -56,6 +110,8 @@ def main():
                     bad += 1
                     print(f"FAIL {backend} {mode}, {name}: card {k} {card[:4]} shows {seen}, "
                           f"not {card[4]}")
+    if backend != "vk":
+        bad += check_mesh_light(binary, out, MODES[backend]["preview"])
     print("FAILED" if bad else f"{backend}: the cards show the right sides")
     sys.exit(bad != 0)
 
