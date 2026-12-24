@@ -75,6 +75,13 @@ const std::vector<::lightusd::Path>* PrimaryDataInputConnection(
   return nullptr;
 }
 
+// A NodeGraph or Material property without a connection is the end of the
+// chain: it is an interface input (or an unconnected output), and its sibling
+// interface inputs have nothing to do with it.
+bool IsInterfaceContainer(const UsdPrim& prim) {
+  return ::lightusd::IsNodeGraph(prim) || ::lightusd::IsMaterial(prim);
+}
+
 bool ResolveConnectedEndpoint(const Stage& stage,
                               const std::string& connection_path,
                               double time_code,
@@ -98,7 +105,7 @@ bool ResolveConnectedEndpoint(const Stage& stage,
     const ::lightusd::PrimSpec* spec = prim.GetPrimSpec();
     const std::vector<::lightusd::Path>* connections =
         spec ? spec->connection(prop_name) : nullptr;
-    if (!connections || connections->empty()) {
+    if ((!connections || connections->empty()) && !IsInterfaceContainer(prim)) {
       connections = PrimaryDataInputConnection(prim);
     }
     if (!connections || connections->empty()) {
@@ -383,7 +390,7 @@ bool FindConnectedUtilityScalar(const Stage& stage, const UsdPrim& shader,
     const ::lightusd::PrimSpec* spec = node.GetPrimSpec();
     const std::vector<::lightusd::Path>* connections =
         spec ? spec->connection(prop_name) : nullptr;
-    if (!connections || connections->empty()) {
+    if ((!connections || connections->empty()) && !IsInterfaceContainer(node)) {
       connections = PrimaryDataInputConnection(node);
     }
     if (!connections || connections->empty()) return false;

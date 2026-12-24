@@ -86,6 +86,9 @@ inline bool BuildRealtimePbrMaterial(
     CopyShaderParam3ToOpenPBR(s.specular_color, p.specularColor);
     p.specularRoughness = s.specular_roughness.value.x;
     p.specularIor = s.specular_ior.value.x > 0.0f ? s.specular_ior.value.x : 1.5f;
+    p.specularAnisotropy = s.specular_anisotropy.value.x;
+    p.specularRoughnessAnisotropy = s.specular_roughness_anisotropy.value.x;
+    p.specularRotation = s.specular_rotation.value.x;
     p.thinFilmWeight = s.thin_film_weight.value.x;
     p.thinFilmThicknessNm = s.thin_film_thickness.value.x * 1000.0f;
     p.thinFilmIor = s.thin_film_ior.value.x;
@@ -152,6 +155,11 @@ inline bool BuildRealtimePbrMaterial(
     p.transmission = s.transmission_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.transmission_color, p.transmissionColor);
     p.transmissionDepth = s.transmission_depth.value.x;
+    CopyShaderParam3ToOpenPBR(s.transmission_scatter, p.transmissionScatter);
+    p.transmissionScatterAnisotropy =
+        s.transmission_scatter_anisotropy.value.x;
+    p.transmissionDispersion = s.transmission_dispersion.value.x;
+    p.transmissionDispersionScale = s.transmission_dispersion_scale.value.x;
     p.subsurface = s.subsurface_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.subsurface_color, p.subsurfaceColor);
     CopyShaderParam3ToOpenPBR(s.subsurface_radius, p.subsurfaceRadius);
@@ -163,6 +171,11 @@ inline bool BuildRealtimePbrMaterial(
     CopyShaderParam3ToOpenPBR(s.coat_color, p.coatColor);
     p.coatRoughness = s.coat_roughness.value.x;
     p.coatIor = s.coat_ior.value.x > 0.0f ? s.coat_ior.value.x : 1.5f;
+    p.coatAnisotropy = s.coat_anisotropy.value.x;
+    p.coatRoughnessAnisotropy = s.coat_roughness_anisotropy.value.x;
+    p.coatRotation = s.coat_rotation.value.x;
+    p.coatAffectColor = s.coat_affect_color.value.x;
+    p.coatAffectRoughness = s.coat_affect_roughness.value.x;
     p.sheenWeight = s.sheen_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.sheen_color, p.sheenColor);
     p.sheenRoughness = s.sheen_roughness.value.x;

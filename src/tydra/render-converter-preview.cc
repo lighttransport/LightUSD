@@ -106,6 +106,10 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
     RenderScene* scene) {
   if (!out || !::lightusd::IsShader(shader_prim)) return false;
   out->is_standard_surface = true;
+  // standard_surface nodedef defaults that differ from the OpenPBR ones.
+  SetParamFloat(&out->specular_roughness, 0.2f);
+  SetParamFloat(&out->coat_roughness, 0.1f);
+  SetParamFloat3(&out->subsurface_color, 1.0f, 1.0f, 1.0f);
 
   // Base layer
   // AttributeEval can return a successful zero-valued result for an
@@ -149,6 +153,10 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
                      &out->transmission_color, scene);
   ExtractShaderParam(stage, shader_prim, "transmission_depth",
                      &out->transmission_depth, scene);
+  ExtractShaderParam(stage, shader_prim, "transmission_scatter",
+                     &out->transmission_scatter, scene);
+  ExtractShaderParam(stage, shader_prim, "transmission_scatter_anisotropy",
+                     &out->transmission_scatter_anisotropy, scene);
   ExtractShaderParam(stage, shader_prim, "transmission_dispersion",
                      &out->transmission_dispersion, scene);
   ExtractShaderParam(stage, shader_prim, "transmission_dispersion_scale",
@@ -163,6 +171,8 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
                      &out->subsurface_radius, scene);
   ExtractShaderParam(stage, shader_prim, "subsurface_scale",
                      &out->subsurface_scale, scene);
+  ExtractShaderParam(stage, shader_prim, "subsurface_anisotropy",
+                     &out->subsurface_anisotropy, scene);
 
   // Sheen
   ExtractShaderParam(stage, shader_prim, "sheen", &out->sheen_weight, scene);
@@ -178,8 +188,19 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
   ExtractShaderParam(stage, shader_prim, "coat_roughness",
                      &out->coat_roughness, scene);
   ExtractShaderParam(stage, shader_prim, "coat_IOR", &out->coat_ior, scene);
+  ExtractShaderParam(stage, shader_prim, "coat_anisotropy",
+                     &out->coat_anisotropy, scene);
+  ExtractShaderParam(stage, shader_prim, "coat_rotation", &out->coat_rotation,
+                     scene);
+  ExtractShaderParam(stage, shader_prim, "coat_affect_color",
+                     &out->coat_affect_color, scene);
+  ExtractShaderParam(stage, shader_prim, "coat_affect_roughness",
+                     &out->coat_affect_roughness, scene);
   ExtractShaderParam(stage, shader_prim, "coat_normal", &out->coat_normal,
                      scene);
+  (void)FindConnectedUtilityScalar(
+      stage, shader_prim, "coat_normal", "ND_normalmap_", "scale",
+      config_.time_code, &out->coat_normal_map_scale);
 
   // Standard Surface uses nanometers and has no separate film weight.
   if (ExtractShaderParam(stage, shader_prim, "thin_film_thickness",
@@ -199,7 +220,13 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
                      &out->emission_color, scene);
 
   // Geometry
+  ExtractShaderParam(stage, shader_prim, "thin_walled", &out->thin_walled,
+                     scene);
   ExtractShaderParam(stage, shader_prim, "normal", &out->normal, scene);
+  (void)FindConnectedUtilityScalar(
+      stage, shader_prim, "normal", "ND_normalmap_", "scale",
+      config_.time_code, &out->normal_map_scale);
+  ExtractShaderParam(stage, shader_prim, "tangent", &out->tangent, scene);
   ExtractShaderParam(stage, shader_prim, "opacity", &out->opacity, scene);
   ExtractShaderParam(stage, shader_prim, "displacement", &out->displacement,
                      scene);

@@ -10513,7 +10513,41 @@ static void TestMtlxConstantFoldingInputs() {
   assert(Near1(MaterialAt(result, "/Defaults").openpbr->coat_weight, 0.35f));
 }
 
-ef Material "Full" {
+static void TestNodeGraphInterfaceEndpoint() {
+  // A constant interface input is not a stand-in for its connected siblings.
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  color3f inputs:tint = (0.9, 0.1, 0.1)
+  token outputs:surface.connect = </M/G.outputs:surface>
+  def NodeGraph "G" {
+    color3f inputs:acolor.connect = </M.inputs:tint>
+    float inputs:rough = 0.3
+    token outputs:surface.connect = </M/G/S.outputs:surface>
+    def Shader "S" {
+      uniform token info:id = "UsdPreviewSurface"
+      color3f inputs:diffuseColor.connect = </M/G.inputs:acolor>
+      float inputs:roughness.connect = </M/G.inputs:rough>
+      token outputs:surface
+    }
+  }
+})");
+  const RenderMaterial& material = MaterialAt(result, "/M");
+  assert(material.preview_surface);
+  assert(Near1(material.preview_surface->roughness, 0.3f));
+  assert(Near3(material.preview_surface->diffuse_color, 0.9f, 0.1f, 0.1f));
+}
+
+static void TestStandardSurfaceDefaultsAndInputs() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "Plain" {
+  token outputs:mtlx:surface.connect = </Plain/S.outputs:out>
+  def Shader "S" {
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+    color3f inputs:base_color = (0.1, 0.2, 0.3)
+    token outputs:out
+  }
+}
+def Material "Full" {
   token outputs:mtlx:surface.connect = </Full/S.outputs:out>
   def Shader "S" {
     uniform token info:id = "ND_standard_surface_surfaceshader"
@@ -10559,6 +10593,151 @@ ef Material "Full" {
   assert(std::fabs(full.normal_map_scale - 0.25f) < 1.0e-6f);
 }
 
+static void TestRealtimePbrPacksOpenPBRExtras() {
+  RenderMaterial material;
+  material.shader_type = RenderMaterial::ShaderType::OpenPBR;
+  material.openpbr = std::make_unique<OpenPBRSurfaceShader>();
+  OpenPBRSurfaceShader& s = *material.openpbr;
+  s.specular_anisotropy.value.x = 0.11f;
+  s.specular_roughness_anisotropy.value.x = 0.8f;
+  s.specular_rotation.value.x = 0.13f;
+  s.transmission_scatter.value = {0.1f, 0.2f, 0.3f, 1.0f};
+  s.transmission_scatter_anisotropy.value.x = 0.14f;
+  s.transmission_dispersion.value.x = 0.15f;
+  s.transmission_dispersion_scale.value.x = 0.16f;
+  s.coat_anisotropy.value.x = 0.17f;
+  s.coat_roughness_anisotropy.value.x = 0.18f;
+  s.coat_rotation.value.x = 0.19f;
+  s.coat_affect_color.value.x = 0.21f;
+  s.coat_affect_roughness.value.x = 0.22f;
+  RealtimePbrMaterial p;
+  assert(BuildRealtimePbrMaterial(material, &p));
+  assert(p.specularAnisotropy == 0.11f);
+  assert(p.specularRoughnessAnisotropy == 0.8f);
+  assert(p.specularRotation == 0.13f);
+  assert(p.transmissionScatter[0] == 0.1f && p.transmissionScatter[1] == 0.2f &&
+         p.transmissionScatter[2] == 0.3f);
+  assert(p.transmissionScatterAnisotropy == 0.14f);
+  assert(p.transmissionDispersion == 0.15f);
+  assert(p.transmissionDispersionScale == 0.16f);
+  assert(p.coatAnisotropy == 0.17f && p.coatRoughnessAnisotropy == 0.18f);
+  assert(p.coatRotation == 0.19f);
+  assert(p.coatAffectColor == 0.21f && p.coatAffectRoughness == 0.22f);
+}
+
+static void TestMtlxGraphInterfaceValue() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  color3f inputs:shared = (0, 0.5, 0)
+  token outputs:mtlx:surface.connect = </M/S.outputs:out>
+  def Shader "S" {
+    uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+    color3f inputs:base_color.connect = </M/G.outputs:out>
+    token outputs:out
+  }
+  def NodeGraph "G" {
+    color3f inputs:tint = (1, 0, 0)
+    color3f inputs:shared.connect = </M.inputs:shared>
+    color3f outputs:out.connect = </M/G/Mul.outputs:out>
+    def Shader "Mul" {
+      uniform token info:id = "ND_multiply_color3"
+      color3f inputs:in1.connect = </M/G.inputs:shared>
+      color3f inputs:in2.connect = </M/G.inputs:tint>
+      color3f outputs:out
+    }
+  }
+})");
+  const std::string& json = MaterialAt(result, "/M").openpbr->nodegraph_json;
+  assert(json.find("{\"name\":\"in2\",\"value\":[1,0,0]") != std::string::npos);
+  assert(json.find("{\"name\":\"in1\",\"value\":[0,0.5,0]") !=
+         std::string::npos);
+  assert(json.find("inputs:") == std::string::npos);
+}
+
+static void TestTexturedTransmissionBlends() {
+  const char* shaders[][3] = {
+      {"Pbr", "ND_open_pbr_surface_surfaceshader", "transmission_weight"},
+      {"Std", "ND_standard_surface_surfaceshader", "transmission"},
+      {"Unlit", "ND_surface_unlit_surfaceshader", "transmission"}};
+  std::string usda = "#usda 1.0\n";
+  for (const auto& s : shaders) {
+    const std::string name = s[0];
+    usda += "def Material \"" + name +
+            "\" {\n token outputs:mtlx:surface.connect = </" + name +
+            "/S.outputs:out>\n def Shader \"S\" {\n uniform token info:id = \"" +
+            s[1] + "\"\n float inputs:" + s[2] + ".connect = </" + name +
+            "/I.outputs:out>\n token outputs:out\n }\n def Shader \"I\" {\n"
+            " uniform token info:id = \"ND_image_float\"\n"
+            " asset inputs:file = @t.png@\n float outputs:out\n }\n}\n";
+  }
+  const ConvertResult result = ConvertMaterialStage(usda);
+  for (const auto& s : shaders) {
+    const RenderMaterial& m = MaterialAt(result, std::string("/") + s[0]);
+    assert(m.openpbr && m.openpbr->transmission_weight.is_texture());
+    assert(m.alpha_mode == RenderMaterial::AlphaMode::Blend);
+  }
+}
+
+static void TestNodeGraphTerminalPriority() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  token outputs:surface.connect = </M/P.outputs:surface>
+  token outputs:mtlx:surface.connect = </M/G.outputs:surface>
+  def Shader "P" {
+    uniform token info:id = "UsdPreviewSurface"
+    token outputs:surface
+  }
+  def NodeGraph "G" {
+    token outputs:surface.connect = </M/G/S.outputs:out>
+    def Shader "S" {
+      uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+      color3f inputs:base_color = (1, 0, 0)
+      token outputs:out
+    }
+  }
+})");
+  const RenderMaterial& material = MaterialAt(result, "/M");
+  assert(material.shader_type == RenderMaterial::ShaderType::OpenPBR);
+  assert(Near3(material.openpbr->base_color, 1, 0, 0));
+}
+
+static void TestPxrDisneyDisplacement() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  token outputs:ri:surface.connect = </M/D.outputs:bxdf_out>
+  token outputs:ri:displacement.connect = </M/Disp.outputs:displace_out>
+  def Shader "D" {
+    uniform token info:id = "PxrDisneyBsdf"
+    token outputs:bxdf_out
+  }
+  def Shader "Disp" {
+    uniform token info:id = "PxrDisplace"
+    float inputs:dispAmount = 2
+    float inputs:dispScalar.connect = </M/T.outputs:resultF>
+    token outputs:displace_out
+  }
+  def Shader "T" {
+    uniform token info:id = "PxrDispTransform"
+    int inputs:dispRemapMode = 2
+    float inputs:dispCenter = 0.5
+    float inputs:dispScalar.connect = </M/X.outputs:resultR>
+    float outputs:resultF
+  }
+  def Shader "X" {
+    uniform token info:id = "PxrPtexture"
+    asset inputs:filename = @d.ptx@
+    float outputs:resultR
+  }
+})");
+  const RenderMaterial& material = MaterialAt(result, "/M");
+  assert(material.openpbr && material.has_displacement);
+  const ShaderParam& p = material.openpbr->displacement;
+  assert(p.is_texture());
+  const RenderTexture& texture = result.scene.textures[size_t(p.texture_id)];
+  assert(texture.asset_path == "d.ptx");
+  assert(texture.scale_value.x == 2.0f && texture.bias.x == -1.0f);
+}
+
 ef Material "All" {}
 def Material "Full" {}
 def Material "Preview" {}
@@ -10580,6 +10759,13 @@ static void TestMaterialTextureRegressions() {
   TestMtlxHueOutOfRange();
   TestMtlxSharedNodeChain();
   TestMtlxConstantFoldingInputs();
+  TestNodeGraphInterfaceEndpoint();
+  TestStandardSurfaceDefaultsAndInputs();
+  TestRealtimePbrPacksOpenPBRExtras();
+  TestMtlxGraphInterfaceValue();
+  TestTexturedTransmissionBlends();
+  TestNodeGraphTerminalPriority();
+  TestPxrDisneyDisplacement();
   std::cout << "  material and texture regressions: PASSED\n";
 }
 
