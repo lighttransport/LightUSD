@@ -1714,9 +1714,19 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
     return hs_.face[static_cast<size_t>(src)];
   };
 
-  auto cpuLayerAlpha = [&](int tri, int inst, float bu, float bv) {
+  // The material a ray with this direction meets: the back one, from behind.
+  auto matAt = [&](int tri, int inst, const float* dir) {
+    const size_t t = static_cast<size_t>(tri);
+    if (t < hs_.backMat.size() && hs_.backMat[t] >= 0 && inst >= 0 &&
+        HitsBack(tri, hs_.instances[static_cast<size_t>(inst)].w2o, dir))
+      return hs_.backMat[t];
+    return cpuMat_[t];
+  };
+
+  auto cpuLayerAlpha = [&](int tri, int inst, float bu, float bv,
+                           const float* dir) {
     if (tri < 0 || static_cast<size_t>(tri) >= cpuMat_.size()) return 1.0f;
-    const int mid = cpuMat_[static_cast<size_t>(tri)];
+    const int mid = matAt(tri, inst, dir);
     if (mid < 0 || static_cast<size_t>(mid) * 6 + 5 >= hs_.matPbr.size())
       return 1.0f;
     float alpha = hs_.matPbr[static_cast<size_t>(mid) * 6 + 5];
@@ -1786,11 +1796,12 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
     return alpha;
   };
 
-  auto cpuLayerColor = [&](int tri, int inst, float bu, float bv) {
+  auto cpuLayerColor = [&](int tri, int inst, float bu, float bv,
+                           const float* dir) {
     float color[3] = {0.6f, 0.6f, 0.6f};
     if (tri < 0 || static_cast<size_t>(tri) >= cpuMat_.size())
       return std::array<float, 3>{color[0], color[1], color[2]};
-    const int mid = cpuMat_[static_cast<size_t>(tri)];
+    const int mid = matAt(tri, inst, dir);
     if (mid >= 0 && static_cast<size_t>(mid) * 3 + 2 < hs_.matBase.size()) {
       color[0] = hs_.matBase[static_cast<size_t>(mid) * 3 + 0];
       color[1] = hs_.matBase[static_cast<size_t>(mid) * 3 + 1];
@@ -1935,10 +1946,11 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
         color[2] * scale * (1.0f - diffusion) + subsurfaceColor[2] * diffusion + coatColor[2] * coatSpec};
   };
 
-  auto cpuLayerTransmission = [&](int tri, float travelDistance) {
+  auto cpuLayerTransmission = [&](int tri, float travelDistance, int inst,
+                                  const float* dir) {
     std::array<float, 3> tint{1.0f, 1.0f, 1.0f};
     if (tri < 0 || static_cast<size_t>(tri) >= cpuMat_.size()) return tint;
-    const int mid = cpuMat_[static_cast<size_t>(tri)];
+    const int mid = matAt(tri, inst, dir);
     if (mid < 0) return tint;
     const size_t base = static_cast<size_t>(mid) * kLightRtOpenPBRFloats;
     if (base + 11 >= hs_.matLightRt.size()) return tint;
@@ -1985,10 +1997,10 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
     return tint;
   };
 
-  auto cpuLayerTransmissionWeight = [&](int tri, int inst, float bu,
-                                         float bv) {
+  auto cpuLayerTransmissionWeight = [&](int tri, int inst, float bu, float bv,
+                                         const float* dir) {
     if (tri < 0 || static_cast<size_t>(tri) >= cpuMat_.size()) return 0.0f;
-    const int mid = cpuMat_[static_cast<size_t>(tri)];
+    const int mid = matAt(tri, inst, dir);
     if (mid < 0) return 0.0f;
     const size_t base = static_cast<size_t>(mid) * kLightRtOpenPBRFloats;
     if (base + 54 >= hs_.matLightRt.size()) return 0.0f;
@@ -1999,7 +2011,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
     if (hs_.matLightRt[base + 54] > 1.5f &&
         hs_.matLightRt[base + 43] > 1.01f && authoredOpacity < 0.999f)
       transmission =
-        std::max(transmission, 1.0f - cpuLayerAlpha(tri, inst, bu, bv));
+        std::max(transmission, 1.0f - cpuLayerAlpha(tri, inst, bu, bv, dir));
     return transmission;
   };
 
@@ -2067,7 +2079,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
         for (float& v : n) v = -v;
       }
       int mid = currentTri < static_cast<int>(cpuMat_.size())
-                    ? cpuMat_[static_cast<size_t>(currentTri)]
+                    ? matAt(currentTri, currentInst, currentDir)
                     : -1;
       const size_t mb = mid >= 0 ? static_cast<size_t>(mid) *
                                       kLightRtOpenPBRFloats
@@ -2119,7 +2131,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
       float nt = 0.0f, nu = 0.0f, nv = 0.0f;
       int nInst = -1, nSrc = -1;
       if (!Intersect(nextRay, &nt, &nu, &nv, &nInst, &nSrc)) return result;
-      const auto tint = cpuLayerTransmission(currentTri, nt);
+      const auto tint = cpuLayerTransmission(currentTri, nt, currentInst, currentDir);
       for (int c = 0; c < 3; ++c) throughput[c] *= tint[c];
       currentTri = nSrc;
       currentInst = nInst;
@@ -2127,10 +2139,11 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
       currentBv = nv;
       std::copy(refr, refr + 3, currentDir);
       if (cpuLayerTransmissionWeight(currentTri, currentInst, currentBu,
-                                     currentBv) <= 1.0e-4f ||
+                                     currentBv, currentDir) <= 1.0e-4f ||
           bounce == 2) {
         const auto color =
-            cpuLayerColor(currentTri, currentInst, currentBu, currentBv);
+            cpuLayerColor(currentTri, currentInst, currentBu, currentBv,
+                          currentDir);
         result.color = {color[0] * throughput[0], color[1] * throughput[1],
                         color[2] * throughput[2]};
         return result;
@@ -2365,7 +2378,9 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
           outCol[1] = nrm[1] * 0.5f + 0.5f;
           outCol[2] = nrm[2] * 0.5f + 0.5f;
         } else if (renderMode == 3) {  // MaterialId (hashed color)
-          const int matId = (tri < cpuMat_.size()) ? cpuMat_[tri] : -1;
+          const int matId = (tri < cpuMat_.size())
+                                ? matAt(static_cast<int>(tri), hitInst, dir)
+                                : -1;
           const uint32_t hcol = HashColor(static_cast<uint32_t>(matId + 1));
           outCol[0] = ((hcol >> 16) & 0xFF) / 255.0f;
           outCol[1] = ((hcol >> 8) & 0xFF) / 255.0f;
@@ -2374,7 +2389,9 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
           const float d = std::clamp(hit.t / std::max(1e-3f, depthScale), 0.0f, 1.0f);
           outCol[0] = outCol[1] = outCol[2] = d;
         } else {  // Shaded (default) -- flat Lambertian, one directional light + ambient
-          const int matId = (tri < cpuMat_.size()) ? cpuMat_[tri] : -1;
+          const int matId = (tri < cpuMat_.size())
+                                ? matAt(static_cast<int>(tri), hitInst, dir)
+                                : -1;
           // Per-hit intrinsic-UV footprint. Triangle UVs are affine, so the
           // world-space UV gradients give |duv/dpixel| at the hit distance; a
           // PTex sampler turns that into a per-face mip level.
@@ -2838,7 +2855,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                     if (mediumDepth > 0 && maxShadowT < 1.0e20f) {
                       const auto volumeTint = cpuLayerTransmission(
                           media[static_cast<size_t>(mediumDepth)].entryTri,
-                          std::max(0.0f, maxShadowT - cursor));
+                          std::max(0.0f, maxShadowT - cursor), -1, L);
                       for (int c = 0; c < 3; ++c)
                         transmittance[c] *= volumeTint[c];
                     }
@@ -2848,19 +2865,19 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                   if (mediumDepth > 0) {
                     const auto volumeTint = cpuLayerTransmission(
                         media[static_cast<size_t>(mediumDepth)].entryTri,
-                        std::max(0.0f, shadowT - cursor));
+                        std::max(0.0f, shadowT - cursor), -1, L);
                     for (int c = 0; c < 3; ++c)
                       transmittance[c] *= volumeTint[c];
                   }
                   const float alpha = cpuLayerAlpha(shadowTri, shadowInst,
-                                                    shadowU, shadowV);
+                                                    shadowU, shadowV, L);
                   // Zero-depth OpenPBR color is an interface tint. For a
                   // positive depth this is unity; attenuation was applied to
                   // the measured segment above.
-                  const auto tint = cpuLayerTransmission(shadowTri, 0.0f);
+                  const auto tint = cpuLayerTransmission(shadowTri, 0.0f, shadowInst, L);
                   const float transmissionWeight =
                       cpuLayerTransmissionWeight(shadowTri, shadowInst,
-                                                 shadowU, shadowV);
+                                                 shadowU, shadowV, L);
                   for (int c = 0; c < 3; ++c) {
                     const float through = transmissionWeight > 0.0f
                                               ? tint[c] * (1.0f - alpha)
@@ -2870,7 +2887,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                   const int shadowInstance = shadowInst;
                   const int shadowMaterial =
                       static_cast<size_t>(shadowTri) < cpuMat_.size()
-                          ? cpuMat_[static_cast<size_t>(shadowTri)] : -1;
+                          ? matAt(shadowTri, shadowInst, L) : -1;
                   const size_t shadowMb = shadowMaterial >= 0
                       ? static_cast<size_t>(shadowMaterial) *
                             kLightRtOpenPBRFloats
@@ -3360,14 +3377,16 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                  specColor[c] * domeSpecular[c] * envSpecWeight);
           }
           if (renderMode == 0) {
-            const int mid = (tri < cpuMat_.size()) ? cpuMat_[tri] : -1;
+            const int mid = (tri < cpuMat_.size())
+                                ? matAt(static_cast<int>(tri), hitInst, dir)
+                                : -1;
             float alphaMode = 0.0f;
             if (mid >= 0 && static_cast<size_t>(mid) * kLightRtOpenPBRFloats + 54 <
                                hs_.matLightRt.size())
               alphaMode = hs_.matLightRt[static_cast<size_t>(mid) *
                                          kLightRtOpenPBRFloats + 54];
             const float topAlpha =
-                cpuLayerAlpha(static_cast<int>(tri), hitInst, hit.u, hit.v);
+                cpuLayerAlpha(static_cast<int>(tri), hitInst, hit.u, hit.v, dir);
             if (alphaMode > 0.5f && alphaMode < 1.5f && topAlpha <= 0.0f) {
               outCol[0] = clearColor[0]; outCol[1] = clearColor[1];
               outCol[2] = clearColor[2];
@@ -3376,9 +3395,9 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
               const auto refracted = cpuLayerRefracted(
                   static_cast<int>(tri), hitInst, hit.u, hit.v, rayOrg, dir);
               const auto topTint =
-                  cpuLayerTransmission(static_cast<int>(tri), 0.0f);
+                  cpuLayerTransmission(static_cast<int>(tri), 0.0f, hitInst, dir);
               const float topTransmission = cpuLayerTransmissionWeight(
-                  static_cast<int>(tri), hitInst, hit.u, hit.v);
+                  static_cast<int>(tri), hitInst, hit.u, hit.v, dir);
               float underAccum[3] = {0.0f, 0.0f, 0.0f};
               float throughput[3] = {1.0f, 1.0f, 1.0f};
               // Continue the underlayer walk from the last refracted interface.
@@ -3412,13 +3431,13 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                   break;
                 const int nextTri = nextSrc;
                 const float layerAlpha =
-                    cpuLayerAlpha(nextTri, nextInst, nextU, nextV);
+                    cpuLayerAlpha(nextTri, nextInst, nextU, nextV, walkDir);
                 const auto layerColor =
-                    cpuLayerColor(nextTri, nextInst, nextU, nextV);
+                    cpuLayerColor(nextTri, nextInst, nextU, nextV, walkDir);
                 underAccum[0] += layerColor[0] * throughput[0] * layerAlpha;
                 underAccum[1] += layerColor[1] * throughput[1] * layerAlpha;
                 underAccum[2] += layerColor[2] * throughput[2] * layerAlpha;
-                const auto layerTint = cpuLayerTransmission(nextTri, 0.0f);
+                const auto layerTint = cpuLayerTransmission(nextTri, 0.0f, nextInst, walkDir);
                 for (int c = 0; c < 3; ++c)
                   throughput[c] *= layerTint[c] * (1.0f - layerAlpha);
                 // Intermediate transparent interfaces can change the
@@ -3426,7 +3445,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                 // refraction instead of continuing every layer along the
                 // previous ray; opaque/alpha-only layers remain straight.
                 if (cpuLayerTransmissionWeight(nextTri, nextInst, nextU,
-                                               nextV) > 0.0f) {
+                                               nextV, walkDir) > 0.0f) {
                   const auto layerRefracted = cpuLayerRefracted(
                       nextTri, nextInst, nextU, nextV, walkOrigin, walkDir);
                   std::copy(layerRefracted.origin.begin(),

@@ -31,8 +31,6 @@ def main():
         usd = out / f"{name}.usda"
         usd.write_text(text)
         for mode, flags in MODES[backend].items():
-            if mode == "raster" and name == "instanced":
-                continue  # one indirect draw for all prototypes: it cannot cull per mesh
             png = out / f"{name}-{mode}.png"
             png.unlink(missing_ok=True)
             size = (N + 1) * 12
@@ -44,8 +42,9 @@ def main():
                 print(f"SKIP: no image from {backend} {mode}\n{(run.stdout + run.stderr)[-600:]}")
                 sys.exit(77)
             for k, (card, seen) in enumerate(zip(CARDS, shown(png))):
-                # The CPU tracer shades both sides with the front material.
-                if seen != card[4] and not (backend == "cpu" and card[3] and seen != NONE):
+                # Instanced raster draws one colour per instance, also on the back.
+                flat = mode == "raster" and name == "instanced" and card[3] and seen != NONE
+                if seen != card[4] and not flat:
                     bad += 1
                     print(f"FAIL {backend} {mode}, {name}: card {k} {card[:4]} shows {seen}, "
                           f"not {card[4]}")

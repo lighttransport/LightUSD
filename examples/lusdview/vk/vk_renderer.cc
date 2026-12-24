@@ -15890,7 +15890,8 @@ void VulkanRenderer::ensureDrawMeta() {
     const auto& m = meshes_[mi];
     meta[mi].ids[0] = static_cast<int32_t>(mi);  // meshId
     meta[mi].ids[1] = (m.geometricNormal ? 1 : 0) | (m.doubleSided ? 2 : 0) |
-                      ((m.purposeId & 3) << 2) | ((m.kindId & 7) << 4);
+                      ((m.purposeId & 3) << 2) | ((m.kindId & 7) << 4) |
+               (m.showsBackFaces ? 0 : 128);
     meta[mi].ids[2] = static_cast<int32_t>(
         RasterLightMaskForMesh(rasterLights_, static_cast<int>(mi)));
     meta[mi].ids[3] = 0;
@@ -15951,7 +15952,8 @@ void VulkanRenderer::refreshMdiDrawMeta() {
     const auto& m = meshes_[mi];
     d.ids[0] = static_cast<int32_t>(mi);
     d.ids[1] = (m.geometricNormal ? 1 : 0) | (m.doubleSided ? 2 : 0) |
-               ((m.purposeId & 3) << 2) | ((m.kindId & 7) << 4);
+               ((m.purposeId & 3) << 2) | ((m.kindId & 7) << 4) |
+               (m.showsBackFaces ? 0 : 128);
     d.ids[2] = static_cast<int32_t>(
         RasterLightMaskForMesh(rasterLights_, static_cast<int>(mi)));
     d.ids[3] = 0;
@@ -17653,7 +17655,6 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       // per instance.
       if (mdiActive_) {
         InstPushC lodPush{};
-        int lodCullState = -1;
         VkBuffer lodBufs[5] = {
             mdiVbo_, mdiInstDevLocal_ ? mdiInstDevBuf_ : mdiInstBuf_,
             mdiInstDevLocal_ ? mdiInstColDevBuf_ : mdiInstColBuf_,
@@ -17673,14 +17674,6 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
                        mesh.lodInstanceCount[lod.level] != 0;
               });
           if (!drawsLod) continue;
-          if (dynCullSupported_) {
-            const VkCullModeFlags want =
-                mesh.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
-            if (static_cast<int>(want) != lodCullState) {
-              vkCmdSetCullMode_(cb, want);
-              lodCullState = static_cast<int>(want);
-            }
-          }
           lodPush.draw[0] = static_cast<int>(mdiMeshMetaBase_ + mi);
           vkCmdPushConstants(cb, instPipelineLayout_,
                              VK_SHADER_STAGE_VERTEX_BIT |
@@ -17715,7 +17708,6 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
             translucentInst ? instTranslucentPipeline_ : instPl;
         if (pipe == VK_NULL_HANDLE) continue;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        int instCullState = -1;  // dedup vkCmdSetCullMode across prototypes
         InstPushC ipc{};
         for (size_t oi = 0; oi < rasterMeshOrder_.size(); ++oi) {
           const size_t mi = translucentInst ? rasterMeshOrder_[oi] : oi;
@@ -17737,16 +17729,6 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
           if (classCount == 0) continue;
           if (mesh.instanceCount == 0 || mesh.drawInstanceCount == 0) continue;
           if (!mesh.instVbo || !mesh.instColorBuf || !mesh.instVtxColorBuf) continue;
-          // Back-face cull single-sided prototypes (parity with GL's instanced
-          // pass); only touched on a transition.
-          if (dynCullSupported_) {
-            const VkCullModeFlags want =
-                mesh.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
-            if (static_cast<int>(want) != instCullState) {
-              vkCmdSetCullMode_(cb, want);
-              instCullState = static_cast<int>(want);
-            }
-          }
           ipc.draw[0] =
               static_cast<int>(mdiMeshMetaBase_ + mi);  // per-mesh DrawMeta slot
           vkCmdPushConstants(cb, instPipelineLayout_,
@@ -17849,7 +17831,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
                                   instPipelineLayout_, 3, 1, &drawMetaSet_, 0,
                                   nullptr);
         }
-        int instCullState = -1;
+        if (dynCullSupported_) vkCmdSetCullMode_(cb, VK_CULL_MODE_NONE);
         InstPushC ipc{};
         for (size_t oi = 0; oi < rasterMeshOrder_.size(); ++oi) {
           const size_t mi = rasterMeshOrder_[oi];
@@ -17866,14 +17848,6 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
               !mesh.instVbo || !mesh.instColorBuf ||
               !mesh.instVtxColorBuf) {
             continue;
-          }
-          if (dynCullSupported_) {
-            const VkCullModeFlags want =
-                mesh.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
-            if (static_cast<int>(want) != instCullState) {
-              vkCmdSetCullMode_(cb, want);
-              instCullState = static_cast<int>(want);
-            }
           }
           ipc.draw[0] = static_cast<int>(mdiMeshMetaBase_ + mi);
           vkCmdPushConstants(cb, instPipelineLayout_,

@@ -92,6 +92,7 @@ layout(location = 2) out vec3 vColor;
 layout(location = 3) out float vOpacity;
 layout(location = 4) flat out int vInstanceId;
 layout(location = 5) flat out int vDrawSlot;
+layout(location = 6) flat out int vMirrored;  // the instance flips the winding
 
 void main() {
   vInstanceId = gl_InstanceIndex;
@@ -132,6 +133,7 @@ void main() {
   vec3 n = vec3(dot(nrm, aRow0.xyz), dot(nrm, aRow1.xyz),
                 dot(nrm, aRow2.xyz));
   vWorldPos = wp;
+  vMirrored = determinant(mat3(aRow0.xyz, aRow1.xyz, aRow2.xyz)) < 0.0 ? 1 : 0;
   vNormal = normalize(n);
   vColor = aInstColor.rgb * aVtxColor.rgb;
   vOpacity = clamp(aInstColor.a * aVtxColor.a, 0.0, 1.0);

@@ -11,6 +11,7 @@ layout(location = 2) in vec3 vColor;
 layout(location = 3) in float vOpacity;
 layout(location = 4) flat in int vInstanceId;
 layout(location = 5) flat in int vDrawSlot;
+layout(location = 6) flat in int vMirrored;
 struct RasterLight { vec4 positionType; vec4 directionAngle;
                      vec4 colorDiffuse; vec4 specularShape; vec4 areaParams;
                      vec4 iesAxisX; vec4 iesAxisY; vec4 iesProfile[6]; };
@@ -118,6 +119,10 @@ void shadeFragment() {
   const bool dsided = (ids.y & 2) != 0;
   const int purpose = (ids.y >> 2) & 3;
   const int kind = (ids.y >> 4) & 7;
+  // Back faces are dropped here, not by the pipeline: one indirect batch holds
+  // single- and double-sided prototypes, and a mirroring instance keeps its
+  // authored front although its winding is reversed.
+  if ((ids.y & 128) != 0 && gl_FrontFacing == (vMirrored != 0)) discard;
   if (fr.mode.x != 0) {
     vec3 Nshade = geoNrm ? Ngeo : normalize(vNormal);
     if (fr.mode.x == 2) { outColor = vec4(Nshade * 0.5 + 0.5, 1.0); return; }
