@@ -135,12 +135,12 @@ EOF
     "$LUSDRENDER" "$TMP/ring.usda" "$TMP/ring-$mode.png" -rtPreview -camera Cam \
       -width 400 -height 400 -samples 1 -ribbonMode $mode >"$TMP/ring.log" 2>&1 || {
       cat "$TMP/ring.log"; echo "FAIL: ring render"; exit 1; }
-    python3 - "$REPO_ROOT/benchmark/curves" "$TMP/ring-$mode.png" $mode <<'EOF' || exit 1
+    python3 - "$REPO_ROOT/tools/lusdrender" "$TMP/ring-$mode.png" $mode <<'EOF' || exit 1
 import math, sys
 sys.path.insert(0, sys.argv[1])
-import imageio_png
-img = imageio_png.read(sys.argv[2])
-covered = sum(1 for row in img for px in row if max(px[:3]) > 0)
+from check_lusdrender_smoke import read_png_rgba  # no numpy: CI lacks it
+_, _, rgba = read_png_rgba(sys.argv[2])
+covered = sum(1 for i in range(0, len(rgba), 4) if any(rgba[i:i + 3]))
 ring = math.pi / 4 * (1.4 ** 2 - 0.6 ** 2) * 200 ** 2
 part = covered / ring
 print(f"ring, {sys.argv[3]}: {100 * part:.2f}% of the exact area")
