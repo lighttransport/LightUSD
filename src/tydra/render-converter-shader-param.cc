@@ -432,9 +432,9 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
     (void)MaterialXConfiguredColorSpace(evaluation_context,
                                         &evaluation_space);
     MtlxConstantValue evaluated;
-    std::set<std::string> visiting;
+    MtlxEvalState eval_state;
     if (EvalMtlxConstantConnection(stage, connection_path, config_.time_code,
-                                   evaluation_space, &evaluated, &visiting,
+                                   evaluation_space, &evaluated, &eval_state,
                                    0)) {
       if (evaluated.components >= 3) {
         SetParamFloat3(out, evaluated.value[0], evaluated.value[1],

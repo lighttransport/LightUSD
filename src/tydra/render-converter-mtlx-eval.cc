@@ -208,10 +208,12 @@ static void MtlxHsvToRgb(const float* hsv, float* rgb) {
     rgb[0] = rgb[1] = rgb[2] = hsv[2];
     return;
   }
-  float hue = std::fmod(hsv[0], 1.0f);
+  // The hue comes from the file: any sign, any magnitude, or not finite.
+  float hue = std::isfinite(hsv[0]) ? std::fmod(hsv[0], 1.0f) : 0.0f;
   if (hue < 0.0f) hue += 1.0f;
   const float sector_position = hue * 6.0f;
-  const int sector = static_cast<int>(std::floor(sector_position)) % 6;
+  const int sector =
+      std::clamp(static_cast<int>(std::floor(sector_position)) % 6, 0, 5);
   const float fraction = sector_position - std::floor(sector_position);
   const float p = hsv[2] * (1.0f - hsv[1]);
   const float q = hsv[2] * (1.0f - hsv[1] * fraction);
@@ -420,7 +422,7 @@ bool EvalMtlxConstantConnection(const Stage& stage,
                                 double time_code,
                                 const std::string& evaluation_space,
                                 MtlxConstantValue* out,
-                                std::set<std::string>* visiting,
+                                MtlxEvalState* state,
                                 int depth);
 
 bool TransformMtlxColorInput(const UsdPrim& node,
@@ -458,10 +460,26 @@ bool TransformMtlxColorInput(const UsdPrim& node,
   return true;
 }
 
+// The value authored on `property` itself, in `evaluation_space`.
+static bool EvalMtlxAuthoredValue(const Stage& stage, const UsdPrim& prim,
+                                  const std::string& property,
+                                  double time_code,
+                                  const std::string& evaluation_space,
+                                  MtlxConstantValue* out) {
+  ::lightusd::AttributeEval eval(&stage);
+  eval.SetTime(time_code);
+  ::lightusd::EvalOptions options = eval.GetOptions();
+  options.follow_connections = false;
+  const ::lightusd::EvalResult result =
+      eval.EvalWith(prim, property, options);
+  return result.success && ValueToMtlxConstant(result.value, out) &&
+         TransformMtlxColorInput(prim, property, evaluation_space, out);
+}
+
 bool EvalMtlxInput(const Stage& stage, const UsdPrim& node,
                    const std::string& input, double time_code,
                    const std::string& evaluation_space,
-                   MtlxConstantValue* out, std::set<std::string>* visiting,
+                   MtlxConstantValue* out, MtlxEvalState* state,
                    int depth) {
   if (!out || depth > kMaxMtlxConstantDepth) return false;
   const std::string property = "inputs:" + input;
@@ -470,17 +488,11 @@ bool EvalMtlxInput(const Stage& stage, const UsdPrim& node,
       spec ? spec->connection(property) : nullptr;
   if (connections && !connections->empty()) {
     return EvalMtlxConstantConnection(stage, (*connections)[0].str(),
-                                      time_code, evaluation_space, out,
-                                      visiting, depth + 1);
+                                      time_code, evaluation_space, out, state,
+                                      depth + 1);
   }
-  ::lightusd::AttributeEval eval(&stage);
-  eval.SetTime(time_code);
-  ::lightusd::EvalOptions options = eval.GetOptions();
-  options.follow_connections = false;
-  const ::lightusd::EvalResult result =
-      eval.EvalWith(node, property, options);
-  return result.success && ValueToMtlxConstant(result.value, out) &&
-         TransformMtlxColorInput(node, property, evaluation_space, out);
+  return EvalMtlxAuthoredValue(stage, node, property, time_code,
+                               evaluation_space, out);
 }
 
 static bool MtlxHexagon(float u, float v, float radius) {
@@ -507,28 +519,87 @@ static bool MtlxCloverleaf(float x, float y, float radius) {
          inside(sx, sy - radius) || inside(sx, sy + radius);
 }
 
+// Component count of a MaterialX type name, ignoring a nodedef suffix such as
+// the FA of `color3FA`.
+static int MtlxTypeComponents(const std::string& type) {
+  if (type.rfind("color4", 0) == 0 || type.rfind("vector4", 0) == 0) return 4;
+  if (type.rfind("color3", 0) == 0 || type.rfind("vector3", 0) == 0) return 3;
+  return type.rfind("vector2", 0) == 0 ? 2 : 1;
+}
+
+// Component count of the `index`-th type in a nodedef name:
+// ND_<node>_<type0>[_<type1>].
+static int MtlxNodeDefComponents(const std::string& id, int index) {
+  size_t pos = 0;
+  for (int i = 0; i < index + 2; ++i) {
+    pos = id.find('_', pos);
+    if (pos == std::string::npos) return 1;
+    ++pos;
+  }
+  return MtlxTypeComponents(id.substr(pos));
+}
+
+static bool EvalMtlxNodeUncached(const Stage& stage, const UsdPrim& node,
+                                 double time_code,
+                                 const std::string& evaluation_space,
+                                 MtlxConstantValue* out, MtlxEvalState* state,
+                                 int depth);
+
 bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
                           double time_code,
                           const std::string& evaluation_space,
                           MtlxConstantValue* out,
-                          std::set<std::string>* visiting, int depth) {
-  if (!out || !node.IsValid() || depth > kMaxMtlxConstantDepth || !visiting) {
+                          MtlxEvalState* state, int depth) {
+  if (!out || !node.IsValid() || depth > kMaxMtlxConstantDepth || !state) {
     return false;
   }
+  // A node may feed several inputs. Evaluate it once: re-evaluating it per
+  // path is exponential in the graph depth, and the graph comes from the file.
   const std::string key = node.GetPath().str();
-  if (!visiting->insert(key).second) return false;
-  struct VisitGuard {
-    std::set<std::string>* set;
-    std::string key;
-    ~VisitGuard() { set->erase(key); }
-  } guard{visiting, key};
+  const auto known = state->results.find(key);
+  if (known != state->results.end()) {
+    if (known->second.ok) *out = known->second.value;
+    return known->second.ok;
+  }
+  if (!state->visiting.insert(key).second) return false;
+  MtlxEvalState::Result result;
+  result.ok = EvalMtlxNodeUncached(stage, node, time_code, evaluation_space,
+                                   &result.value, state, depth);
+  state->visiting.erase(key);
+  if (result.ok) *out = result.value;
+  state->results.emplace(key, result);
+  return result.ok;
+}
 
+static bool EvalMtlxNodeUncached(const Stage& stage, const UsdPrim& node,
+                                 double time_code,
+                                 const std::string& evaluation_space,
+                                 MtlxConstantValue* out, MtlxEvalState* state,
+                                 int depth) {
   std::string id;
   GetToken(node, "info:id", &id);
   auto input = [&](const char* name, MtlxConstantValue* value) {
     return EvalMtlxInput(stage, node, name, time_code, evaluation_space, value,
-                         visiting, depth + 1);
+                         state, depth + 1);
   };
+  auto authored = [&](const char* name) {
+    const ::lightusd::PrimSpec* spec = node.GetPrimSpec();
+    const std::string property = std::string("inputs:") + name;
+    return spec && (spec->property(property) || spec->connection(property));
+  };
+  // As `input`, but an unauthored input takes its MaterialX nodedef default
+  // (`components` copies of `fallback`). An authored input that cannot be
+  // evaluated still fails, so textured graphs are never folded.
+  auto input_or = [&](const char* name, float fallback,
+                      MtlxConstantValue* value, int components = 1) {
+    if (input(name, value)) return true;
+    if (authored(name)) return false;
+    *value = MtlxConstantValue();
+    value->components = components;
+    std::fill_n(value->value.begin(), components, fallback);
+    return true;
+  };
+  const int type_components = MtlxNodeDefComponents(id, 0);
   auto starts = [&id](const char* prefix) { return id.rfind(prefix, 0) == 0; };
 
   if (starts("ND_unifiednoise2d_") || starts("ND_unifiednoise3d_")) {
@@ -644,14 +715,17 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (id == "ND_constant_float" || id == "ND_constant_color3" ||
       id == "ND_constant_vector3" || id == "ND_constant_color4") {
-    return input("value", out);
+    return input_or("value", 0.0f, out, type_components);
   }
 
   if (starts("ND_add_") || starts("ND_subtract_") ||
       starts("ND_multiply_") || starts("ND_divide_") ||
       starts("ND_min_") || starts("ND_max_") || starts("ND_power_")) {
     MtlxConstantValue a, b;
-    if (!input("in1", &a) || !input("in2", &b)) return false;
+    const bool unit_in2 = starts("ND_multiply_") || starts("ND_divide_") ||
+                          starts("ND_power_");
+    if (!input_or("in1", 0.0f, &a, type_components) ||
+        !input_or("in2", unit_in2 ? 1.0f : 0.0f, &b)) return false;
     if (starts("ND_add_")) *out = MtlxBinary(a, b, [](float x, float y) { return x + y; });
     else if (starts("ND_subtract_")) *out = MtlxBinary(a, b, [](float x, float y) { return x - y; });
     else if (starts("ND_multiply_")) *out = MtlxBinary(a, b, [](float x, float y) { return x * y; });
@@ -664,7 +738,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_safepower_")) {
     MtlxConstantValue base, exponent;
-    if (!input("in1", &base) || !input("in2", &exponent)) return false;
+    if (!input_or("in1", 0.0f, &base, type_components) ||
+        !input_or("in2", 1.0f, &exponent)) return false;
     *out = MtlxBinary(base, exponent, [](float x, float y) {
       return x == 0.0f ? 0.0f : std::copysign(std::pow(std::fabs(x), y), x);
     });
@@ -673,8 +748,9 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_mix_")) {
     MtlxConstantValue bg, fg, amount;
-    if (!input("bg", &bg) || !input("fg", &fg) ||
-        !input("mix", &amount)) return false;
+    if (!input_or("bg", 0.0f, &bg, type_components) ||
+        !input_or("fg", 0.0f, &fg, type_components) ||
+        !input_or("mix", 0.0f, &amount)) return false;
     const float t = amount.component(0);
     *out = MtlxBinary(bg, fg, [t](float x, float y) {
       return x * (1.0f - t) + y * t;
@@ -684,8 +760,9 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_clamp_")) {
     MtlxConstantValue value, low, high;
-    if (!input("in", &value) || !input("low", &low) ||
-        !input("high", &high)) return false;
+    if (!input_or("in", 0.0f, &value, type_components) ||
+        !input_or("low", 0.0f, &low) ||
+        !input_or("high", 1.0f, &high)) return false;
     *out = value;
     out->color_managed = value.color_managed || low.color_managed ||
                          high.color_managed;
@@ -698,9 +775,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_remap_")) {
     MtlxConstantValue value, in_low, in_high, out_low, out_high;
-    if (!input("in", &value) || !input("inlow", &in_low) ||
-        !input("inhigh", &in_high) || !input("outlow", &out_low) ||
-        !input("outhigh", &out_high)) return false;
+    if (!input_or("in", 0.0f, &value, type_components) ||
+        !input_or("inlow", 0.0f, &in_low) ||
+        !input_or("inhigh", 1.0f, &in_high) ||
+        !input_or("outlow", 0.0f, &out_low) ||
+        !input_or("outhigh", 1.0f, &out_high)) return false;
     *out = value;
     out->color_managed = value.color_managed || in_low.color_managed ||
                          in_high.color_managed || out_low.color_managed ||
@@ -718,7 +797,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_combine3_")) {
     MtlxConstantValue a, b, c;
-    if (!input("in1", &a) || !input("in2", &b) || !input("in3", &c)) {
+    if (!input_or("in1", 0.0f, &a) || !input_or("in2", 0.0f, &b) ||
+        !input_or("in3", 0.0f, &c)) {
       return false;
     }
     out->components = 3;
@@ -730,7 +810,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_extract_")) {
     MtlxConstantValue value, index;
-    if (!input("in", &value) || !input("index", &index)) return false;
+    if (!input_or("in", 0.0f, &value, type_components) ||
+        !input_or("index", 0.0f, &index)) return false;
     int component = static_cast<int>(index.component(0));
     if (component < 0 || component >= value.components) component = 0;
     out->components = 1;
@@ -741,7 +822,7 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_normalize_")) {
     MtlxConstantValue value;
-    if (!input("in", &value)) return false;
+    if (!input_or("in", 0.0f, &value, type_components)) return false;
     float length_squared = 0.0f;
     for (int i = 0; i < value.components; ++i) {
       const float component = value.component(i);
@@ -759,7 +840,7 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_magnitude_")) {
     MtlxConstantValue value;
-    if (!input("in", &value)) return false;
+    if (!input_or("in", 0.0f, &value, type_components)) return false;
     float length_squared = 0.0f;
     for (int i = 0; i < value.components; ++i) {
       const float component = value.component(i);
@@ -773,7 +854,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_distance_")) {
     MtlxConstantValue a, b;
-    if (!input("in1", &a) || !input("in2", &b)) return false;
+    if (!input_or("in1", 0.0f, &a, type_components) ||
+        !input_or("in2", 0.0f, &b, type_components)) return false;
     float length_squared = 0.0f;
     const int components = std::max(a.components, b.components);
     for (int i = 0; i < components; ++i) {
@@ -788,9 +870,12 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_range_")) {
     MtlxConstantValue value, in_low, in_high, out_low, out_high, gamma, do_clamp;
-    if (!input("in", &value) || !input("inlow", &in_low) ||
-        !input("inhigh", &in_high) || !input("outlow", &out_low) ||
-        !input("outhigh", &out_high) || !input("gamma", &gamma)) return false;
+    if (!input_or("in", 0.0f, &value, type_components) ||
+        !input_or("inlow", 0.0f, &in_low) ||
+        !input_or("inhigh", 1.0f, &in_high) ||
+        !input_or("outlow", 0.0f, &out_low) ||
+        !input_or("outhigh", 1.0f, &out_high) ||
+        !input_or("gamma", 1.0f, &gamma)) return false;
     if (!input("doclamp", &do_clamp)) {
       const ::lightusd::PrimSpec* spec = node.GetPrimSpec();
       if (spec && (spec->property("inputs:doclamp") ||
@@ -817,7 +902,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_ramplr_")) {
     MtlxConstantValue left, right, texcoord;
-    if (!input("valuel", &left) || !input("valuer", &right) ||
+    if (!input_or("valuel", 0.0f, &left, type_components) ||
+        !input_or("valuer", 0.0f, &right, type_components) ||
         !input("texcoord", &texcoord) || texcoord.components < 2) {
       return false;
     }
@@ -832,7 +918,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_ramptb_")) {
     MtlxConstantValue top, bottom, texcoord;
-    if (!input("valuet", &top) || !input("valueb", &bottom) ||
+    if (!input_or("valuet", 0.0f, &top, type_components) ||
+        !input_or("valueb", 0.0f, &bottom, type_components) ||
         !input("texcoord", &texcoord) || texcoord.components < 2) {
       return false;
     }
@@ -848,9 +935,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
   if (starts("ND_ramp4_")) {
     MtlxConstantValue top_left, top_right, bottom_left, bottom_right,
         texcoord;
-    if (!input("valuetl", &top_left) || !input("valuetr", &top_right) ||
-        !input("valuebl", &bottom_left) ||
-        !input("valuebr", &bottom_right) || !input("texcoord", &texcoord) ||
+    if (!input_or("valuetl", 0.0f, &top_left, type_components) ||
+        !input_or("valuetr", 0.0f, &top_right, type_components) ||
+        !input_or("valuebl", 0.0f, &bottom_left, type_components) ||
+        !input_or("valuebr", 0.0f, &bottom_right, type_components) ||
+        !input("texcoord", &texcoord) ||
         texcoord.components < 2) {
       return false;
     }
@@ -873,8 +962,9 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_splitlr_")) {
     MtlxConstantValue left, right, center, texcoord;
-    if (!input("valuel", &left) || !input("valuer", &right) ||
-        !input("center", &center) || !input("texcoord", &texcoord) ||
+    if (!input_or("valuel", 0.0f, &left, type_components) ||
+        !input_or("valuer", 0.0f, &right, type_components) ||
+        !input_or("center", 0.5f, &center) || !input("texcoord", &texcoord) ||
         texcoord.components < 2) {
       return false;
     }
@@ -886,8 +976,9 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_splittb_")) {
     MtlxConstantValue top, bottom, center, texcoord;
-    if (!input("valuet", &top) || !input("valueb", &bottom) ||
-        !input("center", &center) || !input("texcoord", &texcoord) ||
+    if (!input_or("valuet", 0.0f, &top, type_components) ||
+        !input_or("valueb", 0.0f, &bottom, type_components) ||
+        !input_or("center", 0.5f, &center) || !input("texcoord", &texcoord) ||
         texcoord.components < 2) {
       return false;
     }
@@ -899,9 +990,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_checkerboard_")) {
     MtlxConstantValue color1, color2, texcoord, tiling, offset;
-    if (!input("color1", &color1) || !input("color2", &color2) ||
-        !input("texcoord", &texcoord) || !input("uvtiling", &tiling) ||
-        !input("uvoffset", &offset) || color1.components < 3 ||
+    if (!input_or("color1", 1.0f, &color1, 3) ||
+        !input_or("color2", 0.0f, &color2, 3) ||
+        !input("texcoord", &texcoord) ||
+        !input_or("uvtiling", 8.0f, &tiling, 2) ||
+        !input_or("uvoffset", 0.0f, &offset, 2) || color1.components < 3 ||
         color2.components < 3 || texcoord.components < 2 ||
         tiling.components < 2 || offset.components < 2) {
       return false;
@@ -925,9 +1018,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_grid_")) {
     MtlxConstantValue texcoord, tiling, offset, thickness, staggered;
-    if (!input("texcoord", &texcoord) || !input("uvtiling", &tiling) ||
-        !input("uvoffset", &offset) || !input("thickness", &thickness) ||
-        !input("staggered", &staggered) || texcoord.components < 2 ||
+    if (!input("texcoord", &texcoord) ||
+        !input_or("uvtiling", 1.0f, &tiling, 2) ||
+        !input_or("uvoffset", 0.0f, &offset, 2) ||
+        !input_or("thickness", 0.05f, &thickness) ||
+        !input_or("staggered", 0.0f, &staggered) || texcoord.components < 2 ||
         tiling.components < 2 || offset.components < 2) {
       return false;
     }
@@ -988,9 +1083,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
     const bool cloverleaf = starts("ND_tiledcloverleafs_");
     const bool hexagon = starts("ND_tiledhexagons_");
     MtlxConstantValue texcoord, tiling, offset, size, staggered;
-    if (!input("texcoord", &texcoord) || !input("uvtiling", &tiling) ||
-        !input("uvoffset", &offset) || !input("size", &size) ||
-        !input("staggered", &staggered) || texcoord.components < 2 ||
+    if (!input("texcoord", &texcoord) ||
+        !input_or("uvtiling", 1.0f, &tiling, 2) ||
+        !input_or("uvoffset", 0.0f, &offset, 2) ||
+        !input_or("size", 0.5f, &size) ||
+        !input_or("staggered", 0.0f, &staggered) || texcoord.components < 2 ||
         tiling.components < 2 || offset.components < 2) return false;
     const float x = texcoord.component(0) * tiling.component(0) - offset.component(0);
     const float y = texcoord.component(1) * tiling.component(1) - offset.component(1);
@@ -1021,9 +1118,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_crosshatch_")) {
     MtlxConstantValue texcoord, tiling, offset, thickness, staggered;
-    if (!input("texcoord", &texcoord) || !input("uvtiling", &tiling) ||
-        !input("uvoffset", &offset) || !input("thickness", &thickness) ||
-        !input("staggered", &staggered) || texcoord.components < 2 ||
+    if (!input("texcoord", &texcoord) ||
+        !input_or("uvtiling", 1.0f, &tiling, 2) ||
+        !input_or("uvoffset", 0.0f, &offset, 2) ||
+        !input_or("thickness", 0.05f, &thickness) ||
+        !input_or("staggered", 0.0f, &staggered) || texcoord.components < 2 ||
         tiling.components < 2 || offset.components < 2) {
       return false;
     }
@@ -1056,8 +1155,9 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_hexagon_")) {
     MtlxConstantValue texcoord, center, radius;
-    if (!input("texcoord", &texcoord) || !input("center", &center) ||
-        !input("radius", &radius) || texcoord.components < 2 ||
+    if (!input("texcoord", &texcoord) ||
+        !input_or("center", 0.0f, &center, 2) ||
+        !input_or("radius", 0.5f, &radius) || texcoord.components < 2 ||
         center.components < 2) {
       return false;
     }
@@ -1072,8 +1172,10 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_cloverleaf_")) {
     MtlxConstantValue texcoord, center, radius;
-    if (!input("texcoord", &texcoord) || !input("center", &center) ||
-        !input("radius", &radius) || texcoord.components < 2 || center.components < 2) return false;
+    if (!input("texcoord", &texcoord) ||
+        !input_or("center", 0.0f, &center, 2) ||
+        !input_or("radius", 0.5f, &radius) || texcoord.components < 2 ||
+        center.components < 2) return false;
     out->components = 1;
     out->value[0] = MtlxCloverleaf(texcoord.component(0) - center.component(0),
                                    texcoord.component(1) - center.component(1),
@@ -1084,8 +1186,9 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_circle_")) {
     MtlxConstantValue texcoord, center, radius;
-    if (!input("texcoord", &texcoord) || !input("center", &center) ||
-        !input("radius", &radius) || texcoord.components < 2 ||
+    if (!input("texcoord", &texcoord) ||
+        !input_or("center", 0.0f, &center, 2) ||
+        !input_or("radius", 0.5f, &radius) || texcoord.components < 2 ||
         center.components < 2) {
       return false;
     }
@@ -1103,9 +1206,11 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_line_")) {
     MtlxConstantValue texcoord, center, radius, point1, point2;
-    if (!input("texcoord", &texcoord) || !input("center", &center) ||
-        !input("radius", &radius) || !input("point1", &point1) ||
-        !input("point2", &point2) || texcoord.components < 2 ||
+    if (!input("texcoord", &texcoord) ||
+        !input_or("center", 0.0f, &center, 2) ||
+        !input_or("radius", 0.1f, &radius) ||
+        !input_or("point1", 0.25f, &point1, 2) ||
+        !input_or("point2", 0.75f, &point2, 2) || texcoord.components < 2 ||
         center.components < 2 || point1.components < 2 ||
         point2.components < 2) {
       return false;
@@ -1136,7 +1241,7 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_trianglewave_")) {
     MtlxConstantValue value;
-    if (!input("in", &value)) return false;
+    if (!input_or("in", 0.0f, &value)) return false;
     out->components = 1;
     const float q = std::fmod(std::fabs(value.component(0)), 1.0f);
     out->value[0] = 0.5f - std::fabs(q - 0.5f);
@@ -1146,9 +1251,12 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_place2d_")) {
     MtlxConstantValue texcoord, pivot, scale, offset, rotation, order;
-    if (!input("texcoord", &texcoord) || !input("pivot", &pivot) ||
-        !input("scale", &scale) || !input("offset", &offset) ||
-        !input("rotate", &rotation) || texcoord.components < 2) return false;
+    if (!input_or("texcoord", 0.0f, &texcoord, 2) ||
+        !input_or("pivot", 0.0f, &pivot, 2) ||
+        !input_or("scale", 1.0f, &scale, 2) ||
+        !input_or("offset", 0.0f, &offset, 2) ||
+        !input_or("rotate", 0.0f, &rotation) ||
+        texcoord.components < 2) return false;
     if (!input("operationorder", &order)) {
       const ::lightusd::PrimSpec* spec = node.GetPrimSpec();
       if (spec && (spec->property("inputs:operationorder") ||
@@ -1195,7 +1303,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
   if (starts("ND_refract_")) {
     MtlxConstantValue value, normal, ior;
     if (!input("in", &value) || !input("normal", &normal) ||
-        !input("ior", &ior) || value.components < 3 || normal.components < 3) return false;
+        !input_or("ior", 1.0f, &ior) || value.components < 3 ||
+        normal.components < 3) return false;
     float dot = 0.0f;
     for (int i = 0; i < 3; ++i) dot += value.value[static_cast<size_t>(i)] * normal.value[static_cast<size_t>(i)];
     const float eta = ior.component(0);
@@ -1212,7 +1321,10 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_atan2_")) {
     MtlxConstantValue y, x;
-    if (!input("iny", &y) || !input("inx", &x)) return false;
+    // The nodedef defaults differ: (0, 1) for float, (1, 0) for vectors.
+    const float y_default = type_components == 1 ? 0.0f : 1.0f;
+    if (!input_or("iny", y_default, &y, type_components) ||
+        !input_or("inx", 1.0f - y_default, &x, type_components)) return false;
     *out = MtlxBinary(y, x, [](float yy, float xx) {
       return std::atan2(yy, xx);
     });
@@ -1221,7 +1333,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_rotate2d_")) {
     MtlxConstantValue value, amount;
-    if (!input("in", &value) || !input("amount", &amount) ||
+    if (!input_or("in", 0.0f, &value, 2) ||
+        !input_or("amount", 0.0f, &amount) ||
         value.components < 2) return false;
     const float radians = amount.component(0) * (3.14159265358979323846f / 180.0f);
     const float x = value.component(0), y = value.component(1);
@@ -1233,7 +1346,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_rgbtohsv_") || starts("ND_hsvtorgb_")) {
     MtlxConstantValue value;
-    if (!input("in", &value) || value.components < 3) return false;
+    if (!input_or("in", 0.0f, &value, type_components) ||
+        value.components < 3) return false;
     *out = value;
     float converted[3];
     if (starts("ND_rgbtohsv_")) MtlxRgbToHsv(value.value.data(), converted);
@@ -1288,8 +1402,10 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
 
   if (starts("ND_hsvadjust_")) {
     MtlxConstantValue value, amount;
-    if (!input("in", &value) || !input("amount", &amount) ||
-        value.components < 3 || amount.components < 3) return false;
+    if (!input_or("in", 0.0f, &value, type_components) ||
+        !input_or("amount", 1.0f, &amount, 3)) return false;
+    if (!authored("amount")) amount.value[0] = 0.0f;  // default: (0, 1, 1)
+    if (value.components < 3 || amount.components < 3) return false;
     float hsv[3], rgb[3];
     MtlxRgbToHsv(value.value.data(), hsv);
     hsv[0] += amount.component(0);
@@ -1312,7 +1428,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
       starts("ND_sin_") || starts("ND_cos_") ||
       starts("ND_tan_")) {
     MtlxConstantValue value;
-    if (!input("in", &value)) return false;
+    const float in_default = starts("ND_ln_") ? 1.0f : 0.0f;
+    if (!input_or("in", in_default, &value, type_components)) return false;
     *out = value;
     for (int i = 0; i < out->components; ++i) {
       const float x = value.component(i);
@@ -1337,7 +1454,8 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
   if (starts("ND_ifgreater_") || starts("ND_ifgreatereq_") ||
       starts("ND_ifequal_")) {
     MtlxConstantValue value1, value2;
-    if (!input("value1", &value1) || !input("value2", &value2)) return false;
+    if (!input_or("value1", starts("ND_ifequal_") ? 0.0f : 1.0f, &value1) ||
+        !input_or("value2", 0.0f, &value2)) return false;
     const float a = value1.component(0);
     const float b = value2.component(0);
     bool condition = false;
@@ -1356,12 +1474,28 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
       return true;
     }
     MtlxConstantValue when_true, when_false;
-    if (!input("in1", &when_true) || !input("in2", &when_false)) return false;
+    if (!input_or("in1", 0.0f, &when_true, type_components) ||
+        !input_or("in2", 0.0f, &when_false, type_components)) return false;
     *out = condition ? when_true : when_false;
     return true;
   }
 
-  if (starts("ND_convert_")) return input("in", out);
+  if (starts("ND_convert_")) {
+    // ND_convert_<from>_<to>: a scalar fills every channel; otherwise extra
+    // channels are dropped and missing ones are 0 (vector2 -> vector3) or 1.
+    if (!input_or("in", 0.0f, out, type_components)) return false;
+    const int from = out->components;
+    const int to = MtlxNodeDefComponents(id, 1);
+    for (int i = from; i < to; ++i) {
+      out->value[static_cast<size_t>(i)] =
+          from == 1 ? out->value[0] : (from == 2 && i == 2 ? 0.0f : 1.0f);
+    }
+    for (size_t i = static_cast<size_t>(to); i < out->value.size(); ++i) {
+      out->value[i] = 0.0f;
+    }
+    out->components = to;
+    return true;
+  }
 
   if (id == "ND_hsv_adjust_color3" || id == "ND_hsvadjust_color3") {
     MtlxConstantValue color, hue, saturation, value, factor;
@@ -1399,20 +1533,13 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
     }
     float s = maximum > 0.0f ? delta / maximum : 0.0f;
     float v = maximum;
-    h = std::fmod(h + (hue.component(0) - hue_neutral) + 1.0f, 1.0f);
+    h += hue.component(0) - hue_neutral;
     s *= saturation.component(0);
     v *= value.component(0);
     float adjusted[3] = {v, v, v};
     if (s > 0.0f) {
-      const float hh = h * 6.0f;
-      const int sector = static_cast<int>(std::floor(hh)) % 6;
-      const float fraction = hh - std::floor(hh);
-      const float p = v * (1.0f - s);
-      const float q = v * (1.0f - s * fraction);
-      const float t = v * (1.0f - s * (1.0f - fraction));
-      const float table[6][3] = {{v, t, p}, {q, v, p}, {p, v, t},
-                                 {p, q, v}, {t, p, v}, {v, p, q}};
-      for (int i = 0; i < 3; ++i) adjusted[i] = table[sector][i];
+      const float hsv[3] = {h, s, v};
+      MtlxHsvToRgb(hsv, adjusted);
     }
     const float mix = factor.component(0);
     out->components = 3;
@@ -1431,7 +1558,7 @@ bool EvalMtlxConstantConnection(const Stage& stage,
                                 double time_code,
                                 const std::string& evaluation_space,
                                 MtlxConstantValue* out,
-                                std::set<std::string>* visiting,
+                                MtlxEvalState* state,
                                 int depth) {
   if (!out || depth > kMaxMtlxConstantDepth) return false;
   std::string prim_path, property;
@@ -1443,12 +1570,20 @@ bool EvalMtlxConstantConnection(const Stage& stage,
       spec ? spec->connection(property) : nullptr;
   if (forwarded && !forwarded->empty()) {
     return EvalMtlxConstantConnection(stage, (*forwarded)[0].str(), time_code,
-                                      evaluation_space, out, visiting,
+                                      evaluation_space, out, state,
                                       depth + 1);
+  }
+  // A graph node reading a constant Material/NodeGraph interface input. (A
+  // surface input wired straight to one has no node on the stack and is
+  // resolved by ExtractShaderParam.)
+  if (state && !state->visiting.empty() && property.rfind("inputs:", 0) == 0 &&
+      (::lightusd::IsNodeGraph(prim) || ::lightusd::IsMaterial(prim))) {
+    return EvalMtlxAuthoredValue(stage, prim, property, time_code,
+                                 evaluation_space, out);
   }
   if (::lightusd::IsShader(prim)) {
     return EvalMtlxConstantNode(stage, prim, time_code, evaluation_space, out,
-                                visiting, depth + 1);
+                              state, depth + 1);
   }
   return false;
 }

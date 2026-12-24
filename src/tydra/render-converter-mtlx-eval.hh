@@ -6,6 +6,7 @@
 #include <functional>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 namespace lightusd {
 class Value; class Stage; class UsdPrim;
@@ -25,6 +26,17 @@ struct MtlxConstantValue {
   }
 };
 
+// State of one top-level constant evaluation. Use a fresh one for every
+// evaluation: `results` holds for a single stage, time and evaluation space.
+struct MtlxEvalState {
+  struct Result {
+    bool ok = false;
+    MtlxConstantValue value;
+  };
+  std::set<std::string> visiting;  // nodes on the evaluation stack (cycles)
+  std::unordered_map<std::string, Result> results;  // evaluated nodes
+};
+
 std::string SourcePrimPathFromConnection(const std::string& connection_path);
 bool SplitConnectionPath(const std::string& connection_path, std::string* prim_path, std::string* prop_name);
 void SetParamFloat(ShaderParam* out, float x);
@@ -33,9 +45,9 @@ void SetParamFloat4(ShaderParam* out, float x, float y, float z, float w);
 bool ValueToShaderParam(const Value& value, ShaderParam* out);
 bool ValueToMtlxConstant(const Value& value, MtlxConstantValue* out);
 MtlxConstantValue MtlxBinary(const MtlxConstantValue& a, const MtlxConstantValue& b, const std::function<float(float, float)>& op);
-bool EvalMtlxConstantConnection(const Stage& stage, const std::string& connection, double time_code, const std::string& evaluation_space, MtlxConstantValue* out, std::set<std::string>* visiting, int depth);
+bool EvalMtlxConstantConnection(const Stage& stage, const std::string& connection, double time_code, const std::string& evaluation_space, MtlxConstantValue* out, MtlxEvalState* state, int depth);
 bool TransformMtlxColorInput(const UsdPrim& node, const std::string& property, const std::string& evaluation_space, MtlxConstantValue* value);
-bool EvalMtlxInput(const Stage& stage, const UsdPrim& node, const std::string& input, double time_code, const std::string& evaluation_space, MtlxConstantValue* out, std::set<std::string>* visiting, int depth);
-bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node, double time_code, const std::string& evaluation_space, MtlxConstantValue* out, std::set<std::string>* visiting, int depth);
+bool EvalMtlxInput(const Stage& stage, const UsdPrim& node, const std::string& input, double time_code, const std::string& evaluation_space, MtlxConstantValue* out, MtlxEvalState* state, int depth);
+bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node, double time_code, const std::string& evaluation_space, MtlxConstantValue* out, MtlxEvalState* state, int depth);
 }
 }

@@ -210,14 +210,14 @@ def Scope "M" {
   };
   for (const Case& test : cases) {
     MtlxConstantValue value;
-    std::set<std::string> visiting;
+    MtlxEvalState visiting;
     const UsdPrim node = stage.GetPrimAtPath(test.path);
     if (!EvalMtlxConstantNode(stage, node, 0.0, "", &value, &visiting, 0)) {
       std::cerr << "MaterialX constant evaluation failed for " << test.path
                 << "\n";
       for (const char* input : {"in", "amount"}) {
         MtlxConstantValue debug;
-        std::set<std::string> input_visiting;
+        MtlxEvalState input_visiting;
         const bool ok = EvalMtlxInput(stage, node, input, 0.0, "", &debug,
                                       &input_visiting, 0);
         std::cerr << input << ": " << ok << " components=" << debug.components
@@ -232,13 +232,13 @@ def Scope "M" {
     }
   }
   MtlxConstantValue unresolved_value;
-  std::set<std::string> unresolved_visiting;
+  MtlxEvalState unresolved_visiting;
   assert(!EvalMtlxConstantNode(stage, stage.GetPrimAtPath("/M/RangeUnresolved"),
                                0.0, "", &unresolved_value, &unresolved_visiting, 0));
-  unresolved_visiting.clear();
+  unresolved_visiting = MtlxEvalState();
   assert(!EvalMtlxConstantNode(stage, stage.GetPrimAtPath("/M/PlaceUnresolved"),
                                0.0, "", &unresolved_value, &unresolved_visiting, 0));
-  unresolved_visiting.clear();
+  unresolved_visiting = MtlxEvalState();
   assert(!EvalMtlxConstantNode(stage, stage.GetPrimAtPath("/M/ColorCorrectUnresolved"),
                                0.0, "", &unresolved_value, &unresolved_visiting, 0));
 }
@@ -433,7 +433,7 @@ void TestMtlxBooleanConditionals() {
       {"gt", 1}, {"gt_eq", 0}, {"ge", 1}, {"ge_low", 0},
       {"eq", 1}, {"eq_no", 0}, {"eq_bool", 0}, {"eq_near", 0}};
   for (const auto& c : cases) {
-    MtlxConstantValue actual; std::set<std::string> visiting;
+    MtlxConstantValue actual; MtlxEvalState visiting;
     assert(EvalMtlxConstantNode(stage, stage.GetPrimAtPath(std::string("/M/") + c.first),
                                 0.0, "", &actual, &visiting, 0));
     assert(actual.components == 1 && actual.value[0] == c.second);
@@ -466,7 +466,7 @@ void TestMtlxLineClassification() {
   assert(LoadUSDFromMemory(reinterpret_cast<const uint8_t*>(usda.data()),
                            usda.size(), &stage, &warning, &error));
   for (const auto& c : {std::pair<const char*, float>{"line", 1}, {"negative", 0}}) {
-    MtlxConstantValue actual; std::set<std::string> visiting;
+    MtlxConstantValue actual; MtlxEvalState visiting;
     assert(EvalMtlxConstantNode(stage, stage.GetPrimAtPath(std::string("/M/") + c.first),
                                 0.0, "", &actual, &visiting, 0));
     assert(actual.components == 1 && actual.value[0] == c.second);
@@ -537,7 +537,7 @@ void TestMtlxConstantEvaluatorLeanVectors() {
   for (const LeanMtlxEvalApproxVector* vector : selected) {
     const std::string path = "/M/V" + std::to_string(vector->id);
     MtlxConstantValue actual;
-    std::set<std::string> visiting;
+    MtlxEvalState visiting;
     if (!EvalMtlxConstantNode(stage, stage.GetPrimAtPath(path), 0.0, "",
                               &actual, &visiting, 0)) {
       std::cerr << "LightUSD constant evaluator rejected Lean vector "
@@ -10359,6 +10359,230 @@ static void TestAuthoredPlaneTextureDomain() {
   }
 }
 
+// ---- Material and texture conversion regressions ----
+
+static ConvertResult ConvertMaterialStage(
+    const std::string& usda, const ConverterConfig* custom = nullptr) {
+  LoadResult loaded = LoadUSDAFromString(usda);
+  if (!loaded.success) std::cerr << loaded.error_summary << "\n";
+  assert(loaded.success);
+  ConverterConfig config;
+  config.material.load_textures = false;
+  if (custom) config = *custom;
+  RenderSceneConverter converter(config);
+  ConvertResult result = converter.Convert(loaded.stage);
+  assert(result.success);
+  return result;
+}
+
+static const RenderMaterial& MaterialAt(const ConvertResult& result,
+                                        const std::string& path) {
+  const auto it = result.scene.material_by_path.find(path);
+  assert(it != result.scene.material_by_path.end());
+  return result.scene.materials[static_cast<size_t>(it->second)];
+}
+
+static bool Near3(const ShaderParam& p, float x, float y, float z,
+                  float tolerance = 1.0e-4f) {
+  return std::fabs(p.value.x - x) < tolerance &&
+         std::fabs(p.value.y - y) < tolerance &&
+         std::fabs(p.value.z - z) < tolerance;
+}
+
+static bool Near1(const ShaderParam& p, float x) {
+  return std::fabs(p.value.x - x) < 1.0e-4f;
+}
+
+// An OpenPBR material `name` whose surface shader and utility nodes are `body`.
+static std::string OpenPBRMaterial(const std::string& name,
+                                   const std::string& inputs,
+                                   const std::string& nodes,
+                                   const std::string& interface_inputs = "") {
+  return "def Material \"" + name + "\" {\n" + interface_inputs +
+         "\n token outputs:mtlx:surface.connect = </" + name +
+         "/S.outputs:out>\n def Shader \"S\" {\n"
+         "  uniform token info:id = \"ND_open_pbr_surface_surfaceshader\"\n" +
+         inputs + "\n  token outputs:out\n }\n" + nodes + "\n}\n";
+}
+
+static void TestMtlxHueOutOfRange() {
+  // hue is a file value: nothing may index the HSV sector table with it.
+  std::string usda = "#usda 1.0\n";
+  const char* hues[] = {"-1", "-0.75", "7.25", "inf", "-inf", "nan", "1e30"};
+  for (size_t i = 0; i < 7; ++i) {
+    const std::string n = std::to_string(i);
+    usda += OpenPBRMaterial(
+        "Adjust" + n, "color3f inputs:base_color.connect = </Adjust" + n +
+                          "/N.outputs:out>",
+        std::string("def Shader \"N\" {\n uniform token info:id = "
+                    "\"ND_hsv_adjust_color3\"\n color3f inputs:in = (1,0.2,0)\n"
+                    " float inputs:hue = ") + hues[i] +
+            "\n float inputs:saturation = 1\n float inputs:value = 1\n"
+            " float inputs:fac = 1\n color3f outputs:out\n}");
+    usda += OpenPBRMaterial(
+        "ToRgb" + n, "color3f inputs:base_color.connect = </ToRgb" + n +
+                         "/N.outputs:out>",
+        std::string("def Shader \"N\" {\n uniform token info:id = "
+                    "\"ND_hsvtorgb_color3\"\n color3f inputs:in = (") +
+            hues[i] + ",1,1)\n color3f outputs:out\n}");
+  }
+  const ConvertResult result = ConvertMaterialStage(usda);
+  for (size_t i = 0; i < 7; ++i) {
+    for (const char* kind : {"/Adjust", "/ToRgb"}) {
+      const auto& p =
+          MaterialAt(result, kind + std::to_string(i)).openpbr->base_color;
+      for (float v : {p.value.x, p.value.y, p.value.z})
+        assert(v >= 0.0f && v <= 1.0f);
+      // A valid HSV conversion with value 1 always has a channel at 1.
+      assert(std::max({p.value.x, p.value.y, p.value.z}) > 0.99f);
+    }
+  }
+  // hue 7.25 is 0.25: chartreuse.
+  assert(Near3(MaterialAt(result, "/ToRgb2").openpbr->base_color, 0.5f, 1, 0));
+}
+
+static void TestMtlxSharedNodeChain() {
+  // Every node reads the previous one through five inputs. Evaluation must be
+  // linear in the node count, not 5^depth.
+  std::string nodes =
+      "def Shader \"N0\" {\n uniform token info:id = \"ND_constant_float\"\n"
+      " float inputs:value = 0.25\n float outputs:out\n}\n";
+  for (int i = 1; i <= 20; ++i) {
+    nodes += "def Shader \"N" + std::to_string(i) +
+             "\" {\n uniform token info:id = \"ND_remap_float\"\n";
+    for (const char* input : {"in", "inlow", "inhigh", "outlow", "outhigh"})
+      nodes += std::string(" float inputs:") + input + ".connect = </Chain/N" +
+               std::to_string(i - 1) + ".outputs:out>\n";
+    nodes += " float outputs:out\n}\n";
+  }
+  const ConvertResult result = ConvertMaterialStage(
+      "#usda 1.0\n" +
+      OpenPBRMaterial("Chain",
+                      "float inputs:specular_roughness.connect = "
+                      "</Chain/N20.outputs:out>",
+                      nodes));
+  assert(MaterialAt(result, "/Chain").openpbr);
+}
+
+static void TestMtlxConstantFoldingInputs() {
+  const ConvertResult result = ConvertMaterialStage(
+      "#usda 1.0\n" +
+      // A scalar converted to a color fills every channel.
+      OpenPBRMaterial("Convert",
+                      "color3f inputs:base_color.connect = "
+                      "</Convert/N.outputs:out>",
+                      R"(def Shader "N" {
+        uniform token info:id = "ND_convert_float_color3"
+        float inputs:in = 0.5
+        color3f outputs:out
+      })") +
+      // Interface inputs are operands like any other.
+      OpenPBRMaterial("Interface",
+                      "color3f inputs:base_color.connect = "
+                      "</Interface/N.outputs:out>",
+                      R"(def Shader "N" {
+        uniform token info:id = "ND_multiply_color3"
+        color3f inputs:in1.connect = </Interface.inputs:color>
+        color3f inputs:in2 = (0.5, 0.5, 0.5)
+        color3f outputs:out
+      })", "color3f inputs:color = (0.8, 0.4, 0.2)") +
+      // Unauthored inputs take their nodedef defaults (inlow 0, inhigh 1).
+      OpenPBRMaterial("Defaults",
+                      "float inputs:specular_roughness.connect = "
+                      "</Defaults/N.outputs:out>\n"
+                      "float inputs:coat_weight.connect = "
+                      "</Defaults/M.outputs:out>",
+                      R"(def Shader "N" {
+        uniform token info:id = "ND_remap_float"
+        float inputs:in = 0.5
+        float inputs:outlow = 0.6
+        float inputs:outhigh = 0.8
+        float outputs:out
+      }
+      def Shader "M" {
+        uniform token info:id = "ND_multiply_float"
+        float inputs:in1 = 0.35
+        float outputs:out
+      })"));
+  assert(Near3(MaterialAt(result, "/Convert").openpbr->base_color, 0.5f, 0.5f,
+               0.5f));
+  assert(Near3(MaterialAt(result, "/Interface").openpbr->base_color, 0.4f, 0.2f,
+               0.1f));
+  assert(Near1(MaterialAt(result, "/Defaults").openpbr->specular_roughness,
+               0.7f));
+  assert(Near1(MaterialAt(result, "/Defaults").openpbr->coat_weight, 0.35f));
+}
+
+ef Material "Full" {
+  token outputs:mtlx:surface.connect = </Full/S.outputs:out>
+  def Shader "S" {
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+    float inputs:transmission = 1
+    bool inputs:thin_walled = true
+    float inputs:coat_affect_color = 0.9
+    float inputs:coat_affect_roughness = 0.8
+    float inputs:coat_anisotropy = 0.7
+    float inputs:coat_rotation = 0.6
+    float inputs:subsurface_anisotropy = 0.5
+    color3f inputs:transmission_scatter = (0.1, 0.2, 0.3)
+    float inputs:transmission_scatter_anisotropy = 0.4
+    vector3f inputs:normal.connect = </Full/N.outputs:out>
+    token outputs:out
+  }
+  def Shader "N" {
+    uniform token info:id = "ND_normalmap_float"
+    vector3f inputs:in.connect = </Full/I.outputs:out>
+    float inputs:scale = 0.25
+    vector3f outputs:out
+  }
+  def Shader "I" {
+    uniform token info:id = "ND_image_vector3"
+    asset inputs:file = @n.png@
+    vector3f outputs:out
+  }
+})");
+  const OpenPBRSurfaceShader& plain = *MaterialAt(result, "/Plain").openpbr;
+  assert(Near1(plain.specular_roughness, 0.2f));
+  assert(Near1(plain.coat_roughness, 0.1f));
+  assert(Near3(plain.subsurface_color, 1, 1, 1));
+  assert(plain.thin_walled.value.x == 0.0f);
+  const OpenPBRSurfaceShader& full = *MaterialAt(result, "/Full").openpbr;
+  assert(full.thin_walled.value.x == 1.0f);
+  assert(Near1(full.coat_affect_color, 0.9f));
+  assert(Near1(full.coat_affect_roughness, 0.8f));
+  assert(Near1(full.coat_anisotropy, 0.7f));
+  assert(Near1(full.coat_rotation, 0.6f));
+  assert(Near1(full.subsurface_anisotropy, 0.5f));
+  assert(Near3(full.transmission_scatter, 0.1f, 0.2f, 0.3f));
+  assert(Near1(full.transmission_scatter_anisotropy, 0.4f));
+  assert(full.normal.is_texture());
+  assert(std::fabs(full.normal_map_scale - 0.25f) < 1.0e-6f);
+}
+
+ef Material "All" {}
+def Material "Full" {}
+def Material "Preview" {}
+)";
+  for (const char* purpose : {"full", "preview"}) {
+    ConverterConfig config;
+    config.material.binding_purpose = purpose;
+    const ConvertResult result = ConvertMaterialStage(usda, &config);
+    assert(result.scene.meshes.size() == 1);
+    assert(result.scene.meshes[0].material_subsets.size() == 1);
+    const int32_t id = result.scene.meshes[0].material_subsets[0].material_id;
+    const char* expected =
+        std::string(purpose) == "full" ? "/Full" : "/Preview";
+    assert(id == result.scene.material_by_path.find(expected)->second);
+  }
+}
+
+static void TestMaterialTextureRegressions() {
+  TestMtlxHueOutOfRange();
+  TestMtlxSharedNodeChain();
+  TestMtlxConstantFoldingInputs();
+  std::cout << "  material and texture regressions: PASSED\n";
+}
+
 static void TestGeneratedSmoothNormals() {
   using namespace lightusd::tydra;
   auto painted = LoadUSDAFromString(R"(#usda 1.0
@@ -10567,6 +10791,7 @@ int main() {
   TestMtlxLineClassification();
   TestMtlxConstantEvaluatorLeanVectors();
   TestAuthoredPlaneTextureDomain();
+  TestMaterialTextureRegressions();
   TestGeneratedSmoothNormals();
   TestGroupedIndexedMeshNormals();
   TestEmptyMeshNormalSelectors();
