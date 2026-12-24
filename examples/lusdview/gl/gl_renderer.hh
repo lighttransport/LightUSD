@@ -152,6 +152,7 @@ class GLRenderer final : public Renderer {
     std::vector<DrawSubmesh> submeshes;
     float world[16];
     bool doubleSided{false};
+    bool showsBackFaces{false};  // camera rays do not cull it
     bool skinned{false};
     bool extendedSkinned{false};
     int influenceTexWidth{0};
@@ -391,6 +392,7 @@ class GLRenderer final : public Renderer {
   // Instanced-program debug-AOV uniforms (mirror the non-instanced material shader).
   GLint iRenderMode_{-1}, iDepthScale_{-1}, iSceneMin_{-1}, iSceneExtent_{-1};
   GLint iMeshId_{-1}, iGeometricNormal_{-1}, iDoubleSided_{-1}, iPurpose_{-1}, iKind_{-1};
+  GLint iCullBack_{-1};
 
   // Wireframe programs: a geometry shader expands each polygon edge (GL_LINES from
   // wireEbo) into a thin screen-space quad with analytic edge-distance AA, giving

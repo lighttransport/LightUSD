@@ -808,6 +808,7 @@ void main() {
       "out vec3 vColor;\n"
       "out float vOpacity;\n"
       "flat out int vInstanceId;\n"
+      "flat out int vMirrored;\n"  // the instance flips the winding
       "void main(){\n"
       "  vInstanceId = gl_InstanceID;\n"
       "  vec3 pos = aPosition;\n"
@@ -839,6 +840,7 @@ void main() {
       "  vec3 n = vec3(dot(nrm, aRow0.xyz), dot(nrm, aRow1.xyz),\n"
       "                dot(nrm, aRow2.xyz));\n"
       "  vWorldPos = wp;\n"
+      "  vMirrored = determinant(mat3(aRow0.xyz, aRow1.xyz, aRow2.xyz)) < 0.0 ? 1 : 0;\n"
       "  vNormal = normalize(n);\n"
       // Prototype per-vertex displayColor x per-instance color (both default 1).
       "  vColor = aColor * aVtxColor.rgb;\n"
@@ -852,6 +854,8 @@ void main() {
       "in vec3 vColor;\n"
       "in float vOpacity;\n"
       "flat in int vInstanceId;\n"
+      "flat in int vMirrored;\n"
+      "uniform bool uCullBack;\n"
       "uniform int uClippingPlaneCount;\n"
       "uniform vec4 uClippingPlanes[8];\n"
       "uniform vec3 uCameraPos;\n"
@@ -917,6 +921,9 @@ void main() {
       "float shadowVis(vec3 wp,vec3 n,vec3 l){if(uHasPointShadowMap){vec3 d=wp-uPointShadowLightPos,a=abs(d);int f=a.x>=a.y&&a.x>=a.z?(d.x>=0?0:1):(a.y>=a.z?(d.y>=0?2:3):(d.z>=0?4:5));vec4 c=uPointShadowViewProj[f]*vec4(wp,1);vec3 p=c.xyz/c.w;p=p*.5+.5;if(p.z<=0||p.z>=1)return 1.0;float b=max(.00035,.0015*(1-max(dot(n,l),0)));return (p.z-b<=texture(uPointShadowMap,normalize(d)).r)?1.0:0.0;}if(!uHasShadowMap)return 1.0;vec4 c=uShadowViewProj*vec4(wp,1);vec3 p=c.xyz/c.w;p=p*.5+.5;if(p.z<=0||p.z>=1||any(lessThan(p.xy,vec2(0)))||any(greaterThan(p.xy,vec2(1))))return 1.0;float b=max(.00035,.0015*(1-max(dot(n,l),0))),v=0;vec2 t=1.0/vec2(textureSize(uShadowMap,0));for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x)v+=p.z-b<=texture(uShadowMap,p.xy+vec2(x,y)*t).r?1:0;return v/9;}\n"
       "void main(){\n"
       "  for(int i=0;i<uClippingPlaneCount;++i) if(dot(vec4(vWorldPos,1.0),uClippingPlanes[i])<0.0) discard;\n"
+      // Back faces are dropped here: a mirroring instance keeps its authored
+      // front although its winding is reversed.
+      "  if (uCullBack && gl_FrontFacing == (vMirrored != 0)) discard;\n"
       // Geometric (screen-derivative) normal: instanced prototypes usually ship
       // without authored normals, and faceted shading reads cleanly for them.
       "  vec3 Ngeo = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));\n"
@@ -991,6 +998,7 @@ void main() {
   iMeshId_ = glGetUniformLocation(instProgram_, "uMeshId");
   iGeometricNormal_ = glGetUniformLocation(instProgram_, "uGeometricNormal");
   iDoubleSided_ = glGetUniformLocation(instProgram_, "uDoubleSided");
+  iCullBack_ = glGetUniformLocation(instProgram_, "uCullBack");
   iPurpose_ = glGetUniformLocation(instProgram_, "uPurpose");
   iKind_ = glGetUniformLocation(instProgram_, "uKind");
   iHasMorph_ = glGetUniformLocation(instProgram_, "uHasMorph");
@@ -2824,6 +2832,7 @@ void GLRenderer::appendMeshImpl(const DrawMeshCPU& sm, bool includeAux) {
   gm.submeshes = sm.submeshes;
   std::memcpy(gm.world, sm.world, sizeof(gm.world));
   gm.doubleSided = sm.doubleSided;
+  gm.showsBackFaces = sm.showsBackFaces();
   gm.purposeId = PurposeId(sm.purpose);
   gm.kindId = sm.kindId;
   gm.skinned = sm.jointIdx.size() == sm.vertices.size() * 4 &&
@@ -4486,7 +4495,8 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_2D, boneTex_ ? boneTex_ : whiteTex_);
     glActiveTexture(GL_TEXTURE0);
-    cullState = -1;  // reset across the program switch; dedup within this pass
+    glDisable(GL_CULL_FACE);  // the fragment shader drops back faces
+    cullState = 0;
     for (size_t mi = 0; mi < meshes_.size(); ++mi) {
       if (params.meshVisible && mi < static_cast<size_t>(params.meshVisibleCount) &&
           !params.meshVisible[mi]) {
@@ -4510,15 +4520,7 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
       glUniform1i(iSkinningEnabled_, instSkinOn ? 1 : 0);
       glUniform1i(iBoneTexWidth_, boneTexWidth_ > 0 ? boneTexWidth_ : 4);
       glUniform1i(iBoneMatrixCount_, boneMatrixCount_);
-      // Only touch cull state on a transition: across tens of thousands of
-      // prototypes the back-face cull flag almost never changes, so the per-draw
-      // glEnable/glDisable/glCullFace was pure redundant driver traffic.
-      const int wantCull = (mesh.doubleSided || wireframe) ? 0 : 1;
-      if (wantCull != cullState) {
-        if (wantCull) { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
-        else glDisable(GL_CULL_FACE);
-        cullState = wantCull;
-      }
+      glUniform1i(iCullBack_, mesh.showsBackFaces || wireframe ? 0 : 1);
       glBindVertexArray(mesh.vao);
       if (!mesh.jointVbo) {  // no skin attrs: constant zero weights
         glVertexAttribI4ui(6, 0, 0, 0, 0);
@@ -4562,6 +4564,7 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
       UploadRasterLightMask(instProgram_, rasterLights_, -1);
       glUniform1i(iGeometricNormal_, 1);
       glUniform1i(iDoubleSided_, 0);
+      glUniform1i(iCullBack_, 0);
       glUniform1i(iPurpose_, 0);
       glUniform1i(iKind_, 0);
       glUniform1i(iHasMorph_, 0);

@@ -7,6 +7,7 @@ The cards of tools/lusdrender/check_instanced_back_faces.py: camera rays look th
 a single-sided mesh, also of a mirrored one, and a back material shows from behind.
 """
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from check_instanced_back_faces import CARDS, N, NONE, scenes, shown  # noqa: E4
 PATH = ["--path-trace", "--pt-samples", "4"]
 MODES = {
     "vk": {"preview": ["--backend", "vk", "--rt"], "path": ["--backend", "vk"] + PATH,
-           "raster": ["--backend", "vk"]},
+           "raster": ["--backend", "vk"], "opengl": ["--backend", "gl", "--frames", "2"]},
     "cuda": {"preview": ["--cuda"], "path": ["--cuda"] + PATH},
     "cpu": {"preview": ["--cpu-rt"]},
 }
@@ -34,16 +35,23 @@ def main():
             png = out / f"{name}-{mode}.png"
             png.unlink(missing_ok=True)
             size = (N + 1) * 12
-            run = subprocess.run([binary, "--headless"] + flags +
+            # OpenGL needs a window.
+            start = ["xvfb-run", "-a", binary] if mode == "opengl" else [binary, "--headless"]
+            if mode == "opengl" and not shutil.which("xvfb-run"):
+                continue
+            run = subprocess.run(start + flags +
                                  ["--no-grid", "--size", f"{size}x{size}", "--camera", "/W/cam",
                                   "--screenshot", str(png), str(usd)],
                                  capture_output=True, text=True, errors="replace")
+            if mode == "opengl" and not (shutil.which("xvfb-run") and png.exists()):
+                print("no OpenGL image, not checked")
+                continue
             if run.returncode or not png.exists():
                 print(f"SKIP: no image from {backend} {mode}\n{(run.stdout + run.stderr)[-600:]}")
                 sys.exit(77)
             for k, (card, seen) in enumerate(zip(CARDS, shown(png))):
                 # Instanced raster draws one colour per instance, also on the back.
-                flat = mode == "raster" and name == "instanced" and card[3] and seen != NONE
+                flat = mode in ("raster", "opengl") and name == "instanced" and card[3] and seen != NONE
                 if seen != card[4] and not flat:
                     bad += 1
                     print(f"FAIL {backend} {mode}, {name}: card {k} {card[:4]} shows {seen}, "

@@ -322,11 +322,9 @@ the back faces of meshes that are not `doubleSided`, as lusdrender does. Shadow
 and bounced rays meet both sides. A mesh with a back material
 (`material:binding:back`) or a cutout texture stays visible from behind.
 
-- Vulkan raster drops the back faces of instanced prototypes in the fragment
-  shader, so a mirroring instance keeps its front. It shades a back material
-  there with the instance's one colour.
-- OpenGL raster culls instanced prototypes by their winding: a mirrored instance
-  of a single-sided mesh shows its back instead of its front.
+- Vulkan and OpenGL raster drop the back faces of instanced prototypes in the
+  fragment shader, so a mirroring instance keeps its front. They shade a back
+  material there with the instance's one colour.
 
 ## Production path tracing
 
