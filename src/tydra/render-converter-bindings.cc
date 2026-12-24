@@ -94,14 +94,15 @@ void RenderSceneConverter::Impl::AssignMeshMaterialBinding(const Stage& stage,
   if (!mesh_prim.IsValid()) return;
   for (const GeomSubset& sub : GetGeomSubsets(mesh_prim)) {
     if (!sub.family_name.empty() && sub.family_name != "materialBind") continue;
-    std::string sub_mat = sub.material_path;
-    if (sub_mat.empty()) {
-      UsdPrim sub_prim = stage.GetPrimAtPath(sub.path);
-      if (sub_prim.IsValid()) {
-        sub_mat = FirstValidBoundMaterialPath(
-            stage, sub_prim, config_.material.binding_purpose);
-      }
+    // sub.material_path only knows the all-purpose binding; resolve the
+    // configured purpose the same way as for the mesh.
+    std::string sub_mat;
+    const UsdPrim sub_prim = stage.GetPrimAtPath(sub.path);
+    if (sub_prim.IsValid()) {
+      sub_mat = FirstValidBoundMaterialPath(stage, sub_prim,
+                                            config_.material.binding_purpose);
     }
+    if (sub_mat.empty()) sub_mat = sub.material_path;
     if (sub_mat.empty()) continue;
     const auto mit = scene.material_by_path.find(sub_mat);
     if (mit == scene.material_by_path.end()) continue;

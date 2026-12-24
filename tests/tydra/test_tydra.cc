@@ -11130,7 +11130,22 @@ static void TestFitTexturesKeepsAlphaAndFittingOriginals() {
   }
 }
 
-ef Material "All" {}
+static void TestSubsetBindingPurpose() {
+  const char* usda = R"(#usda 1.0
+def Mesh "Mesh" {
+  int[] faceVertexCounts = [3, 3]
+  int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+  point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0)]
+  def GeomSubset "Part" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    uniform token elementType = "face"
+    uniform token familyName = "materialBind"
+    int[] indices = [1]
+    rel material:binding = </All>
+    rel material:binding:full = </Full>
+    rel material:binding:preview = </Preview>
+  }
+}
+def Material "All" {}
 def Material "Full" {}
 def Material "Preview" {}
 )";
@@ -11144,6 +11159,48 @@ def Material "Preview" {}
     const char* expected =
         std::string(purpose) == "full" ? "/Full" : "/Preview";
     assert(id == result.scene.material_by_path.find(expected)->second);
+  }
+}
+
+static void TestPlaneTextureDomainAllAxes() {
+  // Corner i of UsdGeomPlane's quad (UsdImagingGeneratePlaneMeshPoints for
+  // width 4, length 2) carries st[i].
+  const float corners[3][4][3] = {
+      {{0, 1, 2}, {0, -1, 2}, {0, -1, -2}, {0, 1, -2}},
+      {{-2, 0, 1}, {2, 0, 1}, {2, 0, -1}, {-2, 0, -1}},
+      {{2, 1, 0}, {-2, 1, 0}, {-2, -1, 0}, {2, -1, 0}}};
+  const char* axes[] = {"X", "Y", "Z"};
+  for (int a = 0; a < 3; ++a) {
+    auto loaded = LoadUSDAFromString(std::string(R"(#usda 1.0
+def Plane "Plane" {
+  uniform token axis = ")") + axes[a] + R"("
+  double width = 4
+  double length = 2
+  texCoord2f[] primvars:st = [(0,0),(8,0),(8,8),(0,8)] (interpolation = "vertex")
+})");
+    assert(loaded.success);
+    ConverterConfig config;
+    config.mesh.triangulate = false;
+    RenderSceneConverter converter(config);
+    RenderMesh mesh;
+    assert(converter.ConvertRenderableMesh(
+        loaded.stage, loaded.stage.GetPrimAtPath("/Plane"), &mesh));
+    assert(mesh.face_vertex_indices.size() == 4);
+    assert(mesh.texcoords_0.size() == 8);
+    const float st[4][2] = {{0, 0}, {8, 0}, {8, 8}, {0, 8}};
+    for (size_t corner = 0; corner < 4; ++corner) {
+      const size_t index = mesh.face_vertex_indices[corner];
+      int canonical = -1;
+      for (int i = 0; i < 4; ++i) {
+        if (std::fabs(mesh.points[index * 3] - corners[a][i][0]) < 1e-5f &&
+            std::fabs(mesh.points[index * 3 + 1] - corners[a][i][1]) < 1e-5f &&
+            std::fabs(mesh.points[index * 3 + 2] - corners[a][i][2]) < 1e-5f)
+          canonical = i;
+      }
+      assert(canonical >= 0);
+      assert(mesh.texcoords_0[corner * 2] == st[canonical][0]);
+      assert(mesh.texcoords_0[corner * 2 + 1] == st[canonical][1]);
+    }
   }
 }
 
@@ -11165,6 +11222,8 @@ static void TestMaterialTextureRegressions() {
   TestUdimWithoutBaseDirectory();
   TestUsdzClosestEntryWins();
   TestFitTexturesKeepsAlphaAndFittingOriginals();
+  TestSubsetBindingPurpose();
+  TestPlaneTextureDomainAllAxes();
   std::cout << "  material and texture regressions: PASSED\n";
 }
 
