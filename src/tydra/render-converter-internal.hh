@@ -113,6 +113,9 @@ class RenderSceneConverter::Impl {
   /// Lazily create the shared default material (MaterialConfig::
   /// assign_default_material); returns its id.
   int32_t GetOrCreateDefaultMaterial(RenderScene* scene);
+  // Resolves the prototypes of every converted PointInstancer and, when
+  // configured, expands their draws. Runs once all of them are in the scene.
+  void ResolvePointInstancers(RenderScene* scene);
   void AssignPointInstanceDrawMaterials(RenderScene* scene);
   void DuplicatePointInstanceMeshes(RenderScene* scene);
 

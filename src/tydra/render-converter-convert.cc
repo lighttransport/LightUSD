@@ -48,40 +48,6 @@ namespace lightusd {
 namespace tydra {
 
 namespace {
-std::string LeafNameFromJointPath(const std::string& path) {
-  size_t pos = path.rfind('/');
-  if (pos == std::string::npos) return path;
-  if (pos + 1 >= path.size()) return "";
-  return path.substr(pos + 1);
-}
-
-bool JointTokenMatches(const SkeletonJoint& joint, const std::string& token) {
-  if (token.empty()) return false;
-  if (joint.path == token || joint.name == token) return true;
-  if (LeafNameFromJointPath(joint.path) == token) return true;
-  if (joint.path.size() > token.size() &&
-      joint.path.compare(joint.path.size() - token.size(), token.size(),
-                         token) == 0) {
-    const size_t sep = joint.path.size() - token.size();
-    return sep == 0 || joint.path[sep - 1] == '/';
-  }
-  return false;
-}
-
-
-std::vector<std::string> ReadRelationshipTargets(const UsdPrim& prim,
-                                                 const std::string& name) {
-  std::vector<std::string> out;
-  const std::vector<::lightusd::Path>* targets =
-      prim.GetRelationship(name);
-  if (!targets) return out;
-  out.reserve(targets->size());
-  for (const ::lightusd::Path& target : *targets) {
-    out.push_back(target.str());
-  }
-  return out;
-}
-
 void ReleaseMeshGeometry(RenderMesh* mesh, bool keep_binding_inputs,
                          bool keep_triangulation = false,
                          bool keep_custom_primvars = false) {
@@ -354,12 +320,14 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
     }
 
     std::vector<RenderMesh> mesh_out(mesh_count);
-    std::vector<uint8_t> mesh_ok(mesh_count, 0);
+    enum : uint8_t { kMeshFailed = 0, kMeshOk, kMeshOverBudget };
+    std::vector<uint8_t> mesh_ok(mesh_count, kMeshFailed);
     std::atomic<bool> mesh_budget_hit{false};
 
     task_arena.Run(mesh_count, [&](size_t mi) {
       ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
       if (mesh_budget_hit.load(std::memory_order_relaxed)) {
+        mesh_ok[mi] = kMeshOverBudget;
         return;
       }
       // Cumulative budget guard: skip the rest of the geometry rather than
@@ -369,6 +337,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       // is state_mu_-guarded and latches).
       if (BudgetWouldExceed(mesh_estimates[mi], "mesh conversion")) {
         mesh_budget_hit.store(true, std::memory_order_relaxed);
+        mesh_ok[mi] = kMeshOverBudget;
         return;
       }
       const UsdPrim& prim = extracted.meshes[mi].prim;
@@ -377,7 +346,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
         mesh = RenderMesh();
         return;
       }
-      mesh_ok[mi] = 1;
+      mesh_ok[mi] = kMeshOk;
       if (mesh.has_alloc_failure()) return;
       const bool analytic = prim.GetTypeName() != "Mesh";
       if (!config_.mesh.retain_geometry &&
@@ -390,17 +359,19 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       mesh.compact();
     });
 
-    const bool budget_latched = mesh_budget_hit.load(std::memory_order_relaxed);
-
     // Serial merge in original prim order. Progress is reported here on the
     // calling thread as items complete (the previous scheduler reported
     // dispatch progress from the batch-fill loop; both are advisory).
     for (size_t mi = 0; mi < mesh_count; ++mi) {
-      if (!mesh_ok[mi]) {
-        if (budget_latched) {
-          // Remaining geometry was skipped by the memory budget.
-          break;
-        }
+      if (mesh_ok[mi] == kMeshOverBudget) {
+        // BudgetWouldExceed warned once for the whole run. Meshes that other
+        // workers finished after this one are still merged below.
+        result.scene.conversion_diagnostics.push_back({ConversionDisposition::Failed,
+            extracted.meshes[mi].prim.GetPath().str(),
+            "mesh skipped: operation memory limit reached"});
+        continue;
+      }
+      if (mesh_ok[mi] != kMeshOk) {
         AddWarning("Failed to convert renderable mesh prim: " +
                             extracted.meshes[mi].prim.GetPath().str());
         result.scene.conversion_diagnostics.push_back({ConversionDisposition::Failed,
@@ -501,9 +472,10 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
 
     // ConvertPointInstancer itself (reading positions/orientations/scales/
     // velocities/ids arrays) touches no shared converter or scene state, so
-    // it runs in the worker batch; prototype-binding resolution, instance
-    // draw expansion and id/scene bookkeeping all mutate result.scene and
-    // stay serial in original record order.
+    // it runs in the worker batch; id/scene bookkeeping stays serial in
+    // original record order. Prototype-binding resolution and instance draw
+    // expansion follow once every instancer is in the scene (prototypes may
+    // hold further instancers).
     for (size_t batch_start = 0; batch_start < extracted.point_instancers.size();
          batch_start += mesh_workers) {
       const size_t batch_end = std::min(batch_start + mesh_workers,
@@ -528,33 +500,11 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
         int32_t instancer_id =
             static_cast<int32_t>(result.scene.point_instancers.size());
         result.scene.point_instancer_by_path[instancer.prim_path] = instancer_id;
-        if (!instancer.valid) {
-          AddWarning("Invalid PointInstancer data at " +
-                              instancer.prim_path + ": " +
-                              instancer.validation_error);
-        }
-        ResolvePointInstancerPrototypeBindings(&result.scene, &instancer);
-        for (size_t proto_i = 0; proto_i < instancer.prototype_paths.size();
-             ++proto_i) {
-          if (proto_i >= instancer.prototype_node_ids.size() ||
-              instancer.prototype_node_ids[proto_i] < 0) {
-            AddWarning("Unresolved PointInstancer prototype at " +
-                                instancer.prim_path + ": " +
-                                instancer.prototype_paths[proto_i]);
-          } else if (instancer.prototype_mesh_count(proto_i) == 0) {
-            AddWarning("PointInstancer prototype has no meshes at " +
-                                instancer.prim_path + ": " +
-                                instancer.prototype_paths[proto_i]);
-          }
-        }
-        if (config_.point_instancer.build_instance_draws ||
-            config_.point_instancer.duplicate_meshes) {
-          AppendPointInstanceDraws(instancer_id, &instancer, &result.scene);
-        }
         result.scene.point_instancers.push_back(std::move(instancer));
         AssignNodeDataId(&result.scene, rec.path, instancer_id);
       }
     }
+    ResolvePointInstancers(&result.scene);
 
     // Convert materials. Each ConvertMaterial call is given its own
     // per-worker LOCAL scratch RenderScene (tl_material_local_scope_ set for
@@ -793,10 +743,6 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
     // transform computation) is the expensive part and touches no shared
     // state, so it runs in the worker batch; the skel:animationSource
     // ancestor walk and id/scene bookkeeping stay serial in original order.
-    // The path->id map is populated only for skeletons that were actually
-    // appended: a failed conversion must not shift later ids.
-    std::unordered_map<std::string, int32_t> skeleton_id_by_path;
-    skeleton_id_by_path.reserve(extracted.skeletons.size());
     for (size_t batch_start = 0; batch_start < extracted.skeletons.size();
          batch_start += mesh_workers) {
       const size_t batch_end =
@@ -818,103 +764,19 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
         }
         const auto& rec = extracted.skeletons[batch_start + bi];
         Skeleton& skeleton = batch_skel[bi];
-        // skel:animationSource may be authored on the SkelRoot (or another
-        // ancestor) instead of the Skeleton itself; every descendant
-        // Skeleton inherits it (UsdSkel binding inheritance).
-        if (skeleton.animation_source_path.empty()) {
-          UsdPrim anc = GetParent(stage, rec.prim);
-          while (anc.IsValid()) {
-            const std::vector<std::string> sources =
-                ReadRelationshipTargets(anc, "skel:animationSource");
-            if (!sources.empty()) {
-              skeleton.animation_source_path = sources[0];
-              break;
-            }
-            if (::lightusd::tydra::IsSkelRoot(anc)) break;
-            anc = GetParent(stage, anc);
-          }
-        }
+        InheritSkeletonAnimationSource(stage, rec.prim, &skeleton);
         int32_t skeleton_id = static_cast<int32_t>(result.scene.skeletons.size());
         result.scene.skeletons.push_back(std::move(skeleton));
-        skeleton_id_by_path[rec.path] = skeleton_id;
         AssignNodeDataId(&result.scene, rec.path, skeleton_id);
       }
     }
 
     // Resolve mesh skin bindings to skeleton ids (successfully converted ones).
-    std::vector<std::unordered_map<std::string, int32_t>> skeleton_joint_lookup;
-    if (!result.scene.skeletons.empty()) {
-      skeleton_joint_lookup.resize(result.scene.skeletons.size());
-      for (size_t si = 0; si < result.scene.skeletons.size(); ++si) {
-        const auto& skel = result.scene.skeletons[si];
-        if (skel.joints.empty()) continue;
-        auto& lookup = skeleton_joint_lookup[si];
-        lookup.reserve(skel.joints.size());
-        lookup.max_load_factor(0.7f);
-        for (size_t ji = 0; ji < skel.joints.size(); ++ji) {
-          const SkeletonJoint& joint = skel.joints[ji];
-          const std::string& key = joint.path.empty() ? joint.name : joint.path;
-          if (!key.empty()) {
-            lookup.emplace(key, static_cast<int32_t>(ji));
-          }
-        }
-      }
-    }
-    for (RenderMesh& mesh : result.scene.meshes) {
-      if (!mesh.skin || mesh.skin->skeleton_path.empty()) continue;
-      const auto sit = skeleton_id_by_path.find(mesh.skin->skeleton_path);
-      if (sit != skeleton_id_by_path.end()) {
-        mesh.skin->skeleton_id = sit->second;
-      }
-
-      // Mesh-local `skel:joints`: jointIndices index into the mesh's own
-      // (subset/permuted) joint list — remap them onto the skeleton's joint
-      // order. Unmatched tokens zero the influence weight rather than
-      // silently deforming by joint 0.
-      if (!mesh.skin->mesh_joint_order.empty() &&
-          mesh.skin->skeleton_id >= 0) {
-        const Skeleton& skel =
-            result.scene.skeletons[static_cast<size_t>(mesh.skin->skeleton_id)];
-        const auto& joint_lookup =
-            skeleton_joint_lookup[static_cast<size_t>(mesh.skin->skeleton_id)];
-        std::vector<int32_t> remap(mesh.skin->mesh_joint_order.size(), -1);
-        bool identity = true;
-        for (size_t k = 0; k < mesh.skin->mesh_joint_order.size(); ++k) {
-          const std::string& token = mesh.skin->mesh_joint_order[k];
-          auto it = joint_lookup.find(token);
-          if (it != joint_lookup.end()) {
-            remap[k] = it->second;
-          } else {
-            for (size_t ji = 0; ji < skel.joints.size(); ++ji) {
-              if (JointTokenMatches(skel.joints[ji], token)) {
-                remap[k] = static_cast<int32_t>(ji);
-                break;
-              }
-            }
-          }
-          if (remap[k] != static_cast<int32_t>(k)) identity = false;
-          if (remap[k] < 0) {
-            AddWarning("Mesh " + mesh.prim_path +
-                                " skel:joints token '" + token +
-                                "' not found in skeleton " + skel.prim_path);
-          }
-        }
-        if (!identity) {
-          const size_t n = mesh.skin->joint_indices.size();
-          for (size_t k = 0; k < n; ++k) {
-            const uint16_t local = mesh.skin->joint_indices[k];
-            const int32_t target =
-                local < remap.size() ? remap[local] : -1;
-            if (target >= 0 && target <= 65535) {
-              mesh.skin->joint_indices.mutable_at(k) = static_cast<uint16_t>(target);
-            } else {
-              mesh.skin->joint_indices.mutable_at(k) = 0;
-              if (k < mesh.skin->joint_weights.size()) {
-                mesh.skin->joint_weights.mutable_at(k) = 0.0f;
-              }
-            }
-          }
-        }
+    {
+      const SkinBindingResolver skin_bindings(result.scene.skeletons);
+      const auto warn = [this](std::string msg) { AddWarning(std::move(msg)); };
+      for (RenderMesh& mesh : result.scene.meshes) {
+        skin_bindings.Resolve(&mesh, warn);
       }
     }
 
