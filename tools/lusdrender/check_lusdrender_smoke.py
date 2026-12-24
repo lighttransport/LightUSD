@@ -497,6 +497,7 @@ def Xform "World"
 {
     def Mesh "Ground"
     {
+        uniform bool doubleSided = 1  # it faces down
         int[] faceVertexCounts = [3]
         int[] faceVertexIndices = [0, 1, 2]
         point3f[] points = [(-10, 0, -10), (10, 0, -10), (0, 0, 10)]

@@ -511,7 +511,10 @@ analytic curve API is available.
   hidden unless `-enableDomeLightVisibility` is given. `-gpuNoDome` disables
   dome lighting. `-cuda`, `-hip` and `-vkr` hide the back faces of meshes that
   are not `doubleSided` from the camera, as the CPU does; light samples and
-  bounced rays still meet both sides. The finite lights honor
+  bounced rays still meet both sides. The Vulkan modes that shade on the host
+  show back faces: `-vk`, `-vkInstanced`, `-vkInstancedStream`, and `-vkr`
+  without `--path-trace` above `-gpuMaterialPathTriangles` or with an explicit
+  `-gpuTriangleChunk`. The finite lights honor
   `inputs:shadow:enable` and use a luminance-normalized temperature tint when
   `inputs:enableColorTemperature` is authored.
 * **Memory cap** — the shared automatic host policy caps the target at 32 GiB

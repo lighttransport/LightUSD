@@ -55,6 +55,8 @@ Core CPU kernel (`lightrt_c_tri.{c,h}`), not upstream:
 - `lrt_tri_intersect_n_window()`: multi-hit query that keeps only hits within
   a window past the closest one (pruned during traversal, cut exactly on
   return); `lusdrender`'s visible-hit query depends on it
+- `lrt_tlas_intersect1_with()`: two-level closest hit with a caller's query per
+  instance; `lusdrender` looks through back faces of single-sided meshes with it
 - SSE 4-wide node test in the `lrt_tri_intersect_n` walk (bit-identical to the
   scalar test)
 - `lrt_tri_scene_save_to_memory_edges()`: serializes a watertight scene with

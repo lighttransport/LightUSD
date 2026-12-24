@@ -990,6 +990,17 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
                         lrt_tlas_hit *hit);
 int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask);
 
+/* Closest hit where fn finds the closest hit of one instance, in place of
+ * lrt_tri_intersect1, e.g. to pass over some of its triangles. The ray is in the
+ * space of the BLAS, its t is that of the world ray, and tmax is the closest hit
+ * so far. Returns 1 and fills *hit on a hit. */
+typedef int (*lrt_tlas_instance_fn)(void *user, uint32_t inst_id,
+                                    uint32_t blas_id, const lrt_tri_scene *blas,
+                                    const lrt_ray *ray, lrt_hit *hit);
+int lrt_tlas_intersect1_with(const lrt_tlas *t, const lrt_ray *ray,
+                             uint32_t ray_mask, lrt_tlas_instance_fn fn,
+                             void *user, lrt_tlas_hit *hit);
+
 /* Update instance transforms (same count/blas_ids) and rebuild the small TLAS
  * BVH over the new world bounds. */
 lrt_result lrt_tlas_refit(lrt_tlas *t, const lrt_instance *insts, size_t ninsts);

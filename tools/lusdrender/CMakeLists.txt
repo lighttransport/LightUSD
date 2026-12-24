@@ -1094,6 +1094,13 @@ if(LIGHTUSD_BUILD_TESTS)
     set_tests_properties(tool-lusdrender-materialx-volume-cpu PROPERTIES
                          TIMEOUT 180 SKIP_RETURN_CODE 77
                          LABELS "lusdrender;cpu;volume;materialx")
+    add_test(NAME tool-lusdrender-instanced-back-faces
+      COMMAND ${LUSDR_PYTHON}
+              ${PROJECT_SOURCE_DIR}/tools/lusdrender/check_instanced_back_faces.py
+              "$<TARGET_FILE:lusdrender>"
+              ${CMAKE_BINARY_DIR}/tools/lusdrender/instanced-back-faces)
+    set_tests_properties(tool-lusdrender-instanced-back-faces PROPERTIES
+                         TIMEOUT 60 LABELS "lusdrender;cpu;instancing;regression")
     # Skipped without such a device.
     foreach(gpu cuda vkr)
       add_test(NAME tool-lusdrender-path-surfaces-${gpu}

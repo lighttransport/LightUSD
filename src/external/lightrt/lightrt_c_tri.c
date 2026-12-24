@@ -17685,8 +17685,9 @@ lrt_result lrt_tlas_refit(lrt_tlas *t, const lrt_instance *insts,
     return tlas_rebuild(t, 1u) ? LRT_RESULT_OUT_OF_MEMORY : LRT_RESULT_OK;
 }
 
-int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask,
-                        lrt_tlas_hit *hit) {
+static inline int tlas_closest(const lrt_tlas *t, const lrt_ray *ray,
+                               uint32_t ray_mask, lrt_tlas_instance_fn fn,
+                               void *user, lrt_tlas_hit *hit) {
     if (!t || !ray) {
         if (hit) hit->prim_id = LRT_TRI_NO_HIT;
         return 0;
@@ -17720,7 +17721,9 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
                 q.tmin = ray->tmin;
                 q.tmax = best_t;
                 lrt_hit lh;
-                if (lrt_tri_intersect1(t->blas[in->blas_id], &q, &lh) &&
+                if ((fn ? fn(user, in->instance_id, in->blas_id,
+                            t->blas[in->blas_id], &q, &lh)
+                       : lrt_tri_intersect1(t->blas[in->blas_id], &q, &lh)) &&
                     lh.t < best_t) {
                     best_t = lh.t;
                     best_u = lh.u;
@@ -17774,6 +17777,17 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
         hit->inst_id = best_inst;
     }
     return best_prim != LRT_TRI_NO_HIT;
+}
+
+int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask,
+                        lrt_tlas_hit *hit) {
+    return tlas_closest(t, ray, ray_mask, NULL, NULL, hit);
+}
+
+int lrt_tlas_intersect1_with(const lrt_tlas *t, const lrt_ray *ray,
+                             uint32_t ray_mask, lrt_tlas_instance_fn fn,
+                             void *user, lrt_tlas_hit *hit) {
+    return tlas_closest(t, ray, ray_mask, fn, user, hit);
 }
 
 int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask) {

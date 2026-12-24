@@ -1637,6 +1637,16 @@ void InterpolateMaterialXGeomProps(
   }
 }
 
+namespace {
+// Whether the instance's transform reverses the winding.
+bool Mirrors(const InstanceRT &inst) {
+  const float *m = inst.o2w;
+  return double(m[0]) * (double(m[5]) * m[10] - double(m[6]) * m[9]) -
+             double(m[1]) * (double(m[4]) * m[10] - double(m[6]) * m[8]) +
+             double(m[2]) * (double(m[4]) * m[9] - double(m[5]) * m[8]) < 0.0;
+}
+}  // namespace
+
 bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
                     const std::vector<InstanceRT> &instances,
                     const std::vector<Texture> *textures, const Vec3 &ray_org,
@@ -1716,7 +1726,7 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   Vec3 wp2 = TransformPointO2W(inst.o2w, Vec3{lv[6], lv[7], lv[8]});
   uint32_t mid = ts.mat_id;
   if (size_t(mid) < b.mat_table.size() &&
-      Dot(Cross(Sub(wp1, wp0), Sub(wp2, wp0)), ray_dir) > 0.0f) {
+      Dot(Cross(Sub(wp1, wp0), Sub(wp2, wp0)), ray_dir) * (Mirrors(inst) ? -1.0f : 1.0f) > 0.0f) {
     const uint32_t back = b.mat_table[mid].backface_id;
     if (size_t(back) < b.mat_table.size()) mid = back;
   }
@@ -2026,6 +2036,79 @@ Vec3 WalkSubsurface(const lrt_tri_scene *boundary,
           channel == 2 ? result : 0.0f};
 }
 
+namespace {
+// Corners of a prototype's triangle, in its own space.
+bool BlasTriangle(const Blas &b, uint32_t prim, Vec3 p[3]) {
+  float v[9];
+  if (!b.vertices.empty()) {
+    if (size_t(prim) * 9 + 8 >= b.vertices.size()) return false;
+    std::memcpy(v, &b.vertices[size_t(prim) * 9], sizeof(v));
+  } else if (!lrt_tri_get_verts(b.scene, prim, &v[0], &v[3], &v[6])) {
+    return false;
+  }
+  for (int i = 0; i < 3; ++i) p[i] = Vec3{v[i * 3], v[i * 3 + 1], v[i * 3 + 2]};
+  return true;
+}
+
+bool SingleSidedTriangle(const Blas &b, uint32_t prim) {
+  if (b.is_curve || size_t(prim) >= b.tris.size()) return false;
+  const size_t mid = b.tris[prim].mat_id;
+  return mid < b.mat_table.size() && !b.mat_table[mid].double_sided;
+}
+
+// Closest hit in one instance that is not on the back of a single-sided mesh.
+// The ray and the winding are both in the prototype's space, so a mirroring
+// instance keeps the authored front.
+int VisibleInstanceHit(void *user, uint32_t, uint32_t blas_id, const lrt_tri_scene *scene,
+                       const lrt_ray *ray, lrt_hit *hit) {
+  const std::vector<Blas> &blas = *reinterpret_cast<const std::vector<Blas> *>(user);
+  if (size_t(blas_id) >= blas.size() || blas[blas_id].is_curve)
+    return lrt_tri_intersect1(scene, ray, hit);
+  const Blas &b = blas[blas_id];
+  const Vec3 dir{ray->dir[0], ray->dir[1], ray->dir[2]};
+  static constexpr size_t kMaxHits = 64;
+  lrt_hit hits[kMaxHits];
+  lrt_ray query = *ray;
+  while (query.tmin < query.tmax) {
+    const size_t n = lrt_tri_intersect_n(scene, &query, hits, kMaxHits);
+    for (size_t i = 0; i < n; ++i) {
+      Vec3 p[3];
+      if (SingleSidedTriangle(b, hits[i].prim_id) && BlasTriangle(b, hits[i].prim_id, p) &&
+          Dot(Cross(Sub(p[1], p[0]), Sub(p[2], p[0])), dir) > 0.0f)
+        continue;
+      *hit = hits[i];
+      return 1;
+    }
+    if (n < kMaxHits) return 0;
+    query.tmin = std::nextafter(hits[n - 1].t, query.tmax);
+  }
+  return 0;
+}
+
+// Closest hit in an instanced scene; as in the flat path, a camera ray looks
+// through the back faces of single-sided meshes. Most rays meet a front face
+// first, so the slower query that tests every triangle runs only behind a back.
+bool IntersectVisibleTLAS(const lrt_tlas *tlas, const std::vector<Blas> *blas,
+                          const std::vector<InstanceRT> *instances, const lrt_ray &ray,
+                          lrt_tlas_hit *hit) {
+  if (!lrt_tlas_intersect1(tlas, &ray, 0xffffffffu, hit)) return false;
+  if (!blas || !instances || !CullBackFaces() || size_t(hit->inst_id) >= instances->size())
+    return true;
+  const InstanceRT &inst = (*instances)[hit->inst_id];
+  Vec3 p[3];
+  if (size_t(inst.blas_id) >= blas->size() ||
+      !SingleSidedTriangle((*blas)[inst.blas_id], hit->prim_id) ||
+      !BlasTriangle((*blas)[inst.blas_id], hit->prim_id, p))
+    return true;
+  for (Vec3 &v : p) v = TransformPointO2W(inst.o2w, v);
+  const float side = Dot(Cross(Sub(p[1], p[0]), Sub(p[2], p[0])),
+                         Vec3{ray.dir[0], ray.dir[1], ray.dir[2]});
+  if (!(Mirrors(inst) ? side < 0.0f : side > 0.0f)) return true;
+  return lrt_tlas_intersect1_with(tlas, &ray, 0xffffffffu, VisibleInstanceHit,
+                                  const_cast<std::vector<Blas> *>(blas), hit) != 0;
+}
+}  // namespace
+
 // Whether Shade's primary ray would hit a surface (the same tests: TLAS hit it
 // can resolve, visible flat triangle, direct/analytic scene), without shading.
 // -msaa uses it for coverage samples whose shade is not used.
@@ -2052,7 +2135,7 @@ static bool PrimaryCovered(lrt_tri_scene *scene, const DirectScene *direct,
     Vec3 gn{0, 0, 0}, sn{0, 0, 0};
     MaterialXHitContext materialx_hit;
     std::vector<lusdview::MaterialXGeomPropValue> values;
-    if (lrt_tlas_intersect1(tlas, &ray, 0xffffffffu, &th) && blas && instances &&
+    if (IntersectVisibleTLAS(tlas, blas, instances, ray, &th) && blas && instances &&
         ResolveTLASHit(th, *blas, *instances, textures, ray_org, ray_dir, rd, &info,
                        &openpbr, &gn, &sn, &materialx_hit, geomprop_requests, &values))
       best_t = th.t;
@@ -2360,7 +2443,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
   const lightusd::tydra::LightRtOpenPBRParams *hit_openpbr = nullptr;
   if (tlas) {
     lrt_tlas_hit th;
-    if (lrt_tlas_intersect1(tlas, &ray, 0xffffffffu, &th) && blas && instances &&
+    if (IntersectVisibleTLAS(tlas, blas, instances, ray, &th) && blas && instances &&
         ResolveTLASHit(th, *blas, *instances, textures, ray_org, ray_dir, rd,
                        &hit_tri, &hit_openpbr, &hit_geometric_normal,
                        &hit_shading_normal, &materialx_hit,
