@@ -104,6 +104,18 @@ size_t MatchFloatSpecial(const char* p, const char* end) {
 
 int HexVal(char c) { return lu_lex_hex_val(c); }
 
+// True when [p, end) has a `/*` or `//`, in a comment or not. The array scan
+// does not stop at '/', which array literals rarely contain.
+bool HasSlashComment(const char* p, const char* end) {
+  while (p < end) {
+    p = static_cast<const char*>(std::memchr(p, '/', static_cast<size_t>(end - p)));
+    if (!p || p + 1 >= end) return false;
+    if (p[1] == '*' || p[1] == '/') return true;
+    ++p;
+  }
+  return false;
+}
+
 
 // Keyword lookup lives in the C11 core (src/c/lexer.c).
 TokenType LookupKeyword(const char* p, size_t n) {
@@ -138,22 +150,12 @@ void Lexer::skip_whitespace() {
     char c = current_char();
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
       advance();
-    } else if (c == '#') {
+    } else if (c == '#' || (c == '/' && peek_char() == '/')) {
       skip_comment();
     } else if (c == '/' && peek_char() == '*') {
       // USDA accepts C-style separating comments in addition to `#` line
       // comments. They are whitespace and may occur between a type and name.
-      advance();
-      advance();
-      while (pos_ < length_) {
-        if (current_char() == '*' && peek_char() == '/') {
-          advance();
-          advance();
-          break;
-        }
-        advance();
-      }
-      if (pos_ >= length_) {
+      if (!skip_block_comment()) {
         set_fatal_error("Unterminated block comment");
         return;
       }
@@ -161,6 +163,20 @@ void Lexer::skip_whitespace() {
       break;
     }
   }
+}
+
+bool Lexer::skip_block_comment() {
+  advance();
+  advance();
+  while (pos_ < length_) {
+    if (current_char() == '*' && peek_char() == '/') {
+      advance();
+      advance();
+      return true;
+    }
+    advance();
+  }
+  return false;
 }
 
 void Lexer::skip_comment() {
@@ -197,109 +213,63 @@ bool Lexer::capture_bracketed_literal(const char** out_data, size_t* out_len,
   bool simple = true;
   size_t commas = 0;
   int depth = 1;
-  while (pos_ < length_ && depth > 0) {
-    // SIMD-skip the "boring" array bytes (digits/commas/whitespace) straight to
-    // the next structural byte {[ ] " ' @ #}; only those need per-char handling.
-    // Equivalent to the old byte-by-byte advance() loop (same stop positions),
-    // just far faster on the big numeric arrays that dominate flattened scenes.
-    {
-      const char* base = data_ + pos_;
-      size_t nl = 0;
-      const char* hit =
-          simdscan::ScanArrayStructural(base, data_ + length_, &nl, &commas);
-      pos_ += static_cast<size_t>(hit - base);
-      line_ += nl;  // column_ left approximate inside arrays (error cosmetics)
-      if (pos_ >= length_ || depth <= 0) break;
-    }
-    const char c = current_char();
-
-    if (c == '#') {
-      simple = false;  // comment bytes may contain commas/parens/']'
-      skip_comment();
-      continue;
-    }
-
-    if (c == '"' || c == '\'') {
-      simple = false;  // string bytes may contain separators
-      const char quote = c;
-      advance();
-      bool triple = false;
-      if (current_char() == quote && peek_char() == quote) {
-        triple = true;
-        advance();
-        advance();
+  const size_t start_line = line_;
+  const size_t start_column = column_;
+  for (bool slash_comments = false;; slash_comments = true) {
+    while (pos_ < length_ && depth > 0) {
+      // SIMD-skip the "boring" array bytes (digits/commas/whitespace) straight to
+      // the next structural byte {[ ] " ' @ #}; only those need per-char handling.
+      // Equivalent to the old byte-by-byte advance() loop (same stop positions),
+      // just far faster on the big numeric arrays that dominate flattened scenes.
+      if (!slash_comments) {
+        const char* base = data_ + pos_;
+        size_t nl = 0;
+        const char* hit =
+            simdscan::ScanArrayStructural(base, data_ + length_, &nl, &commas);
+        pos_ += static_cast<size_t>(hit - base);
+        line_ += nl;  // column_ left approximate inside arrays (error cosmetics)
+        if (pos_ >= length_ || depth <= 0) break;
       }
-      while (pos_ < length_) {
-        if (current_char() == '\\') {
-          advance();
-          if (pos_ < length_) advance();
-          continue;
-        }
-        if (triple) {
-          if (current_char() == quote && peek_char() == quote && peek_char(2) == quote) {
-            advance();
-            advance();
-            advance();
-            break;
-          }
-        } else if (current_char() == quote) {
-          advance();
-          break;
-        }
-        advance();
-      }
-      continue;
-    }
+      const char c = current_char();
 
-    if (c == '@') {
-      simple = false;  // asset-ref bytes may contain separators
-      // Triple-@ form (@@@path@@@, used when the path itself contains '@'):
-      // terminated only by an unescaped @@@ run.
-      const bool triple = (pos_ + 2 < length_ && data_[pos_ + 1] == '@' &&
-                           data_[pos_ + 2] == '@');
-      advance();
-      if (triple) {
-        advance();
-        advance();
-        while (pos_ < length_) {
-          if (current_char() == '\\') {
-            advance();
-            if (pos_ < length_) advance();
-            continue;
-          }
-          if (current_char() == '@' && pos_ + 2 < length_ &&
-              data_[pos_ + 1] == '@' && data_[pos_ + 2] == '@') {
-            advance();
-            advance();
-            advance();
-            break;
-          }
-          advance();
-        }
+      if (c == '#' || (slash_comments && c == '/' && peek_char() == '/')) {
+        simple = false;  // comment bytes may contain commas/parens/']'
+        skip_comment();
         continue;
       }
-      while (pos_ < length_) {
-        if (current_char() == '\\') {
-          advance();
-          if (pos_ < length_) advance();
-          continue;
-        }
-        if (current_char() == '@') {
-          advance();
-          break;
-        }
-        advance();
+      if (slash_comments && c == '/' && peek_char() == '*') {
+        skip_block_comment();
+        continue;
       }
-      continue;
-    }
 
-    if (c == '[') {
-      simple = false;  // nested array: separators are not flat
-      depth++;
-    } else if (c == ']') {
-      depth--;
+      if (c == '"' || c == '\'') {
+        simple = false;  // string bytes may contain separators
+        skip_quoted_raw();
+        continue;
+      }
+
+      if (c == '@') {
+        simple = false;  // asset-ref bytes may contain separators
+        skip_asset_raw();
+        continue;
+      }
+
+      if (c == '[') {
+        simple = false;  // nested array: separators are not flat
+        depth++;
+      } else if (c == ']') {
+        depth--;
+      }
+      advance();
     }
-    advance();
+    // A `/* ]' */` or `// ]` comment may have ended the scan at the wrong place:
+    // go over the literal again, byte by byte.
+    if (slash_comments || !HasSlashComment(data_ + start, data_ + pos_)) break;
+    simple = false;
+    depth = 1;
+    pos_ = start + 1;
+    line_ = start_line;
+    column_ = start_column;
   }
 
   if (depth != 0) {
@@ -357,9 +327,10 @@ void Lexer::skip_asset_raw() {
     advance();
   }
   while (pos_ < length_) {
-    if (current_char() == '\\') {
-      advance();
-      if (pos_ < length_) advance();
+    // Same rule as scan_asset_ref: a backslash escapes only a @@@.
+    if (triple && current_char() == '\\' && peek_char() == '@' &&
+        peek_char(2) == '@' && peek_char(3) == '@') {
+      for (int k = 0; k < 4; ++k) advance();
       continue;
     }
     if (triple) {
@@ -446,8 +417,8 @@ bool Lexer::capture_prim_block(size_t min_bytes, size_t max_bytes,
       continue;
     }
     if (c == '/') {
-      if (peek_char() == '*') {
-        // C-style block comment: rare; leave the whole prim to the inline
+      if (peek_char() == '*' || peek_char() == '/') {
+        // C-style comment: rare; leave the whole prim to the inline
         // parser rather than teaching every raw scanner about it.
         bail = true;
         break;
@@ -460,6 +431,7 @@ bool Lexer::capture_prim_block(size_t min_bytes, size_t max_bytes,
       // Skip the whole bracketed literal with the ARRAY scanner: numeric
       // tuple arrays are full of parens, and stopping at each one here made
       // the prim scan far slower than the inline parse it replaces.
+      const size_t literal_start = pos_;
       advance();  // '['
       int bracket_depth = 1;
       while (pos_ < length_ && bracket_depth > 0) {
@@ -495,6 +467,10 @@ bool Lexer::capture_prim_block(size_t min_bytes, size_t max_bytes,
         advance();
       }
       if (pos_ > scan_limit) break;
+      if (HasSlashComment(data_ + literal_start, data_ + pos_)) {
+        bail = true;
+        break;
+      }
       continue;
     }
 

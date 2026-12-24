@@ -170,6 +170,14 @@ private:
   bool ReadArcRef(std::string* out);
   bool ParseNamespacedName(std::string* out, const char* what);
   bool ParseOrderList(std::vector<std::string>* out);
+  /// One name, `[a, "b"]` or `None`. A wrong entry is an error.
+  bool ParseNameList(const char* what, std::vector<std::string>* out);
+  /// `[</a>, </b>]`, resolved against `owner`. A wrong entry is an error.
+  bool ParseTargetList(const char* what, const std::string& owner,
+                       std::vector<Path>* out);
+  /// `{ string set = "variant" ... }`.
+  bool ParseVariantSelections(
+      std::vector<std::pair<std::string, std::string>>* out);
   bool SkipBalancedBlock(TokenType open, TokenType close, size_t depth = 0);
   bool SkipValueLike();
   /// pxr and the AOUSD grammar reject an empty `[]` after a list-op

@@ -1306,20 +1306,7 @@ std::string PrintDictionaryIndented(DictView  d, const PrintOptions& opts,
   // Keys that aren't valid identifiers (spaces, punctuation, leading digit,
   // namespace separators included; keywords are allowed) must be quoted or the output is
   // unparseable.
-  auto key_text = [](const std::string& k) -> std::string {
-    auto ident = [](const std::string& v) {
-      if (v.empty()) return false;
-      auto head = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-      };
-      if (!head(v[0])) return false;
-      for (char c : v) {
-        if (!head(c) && !(c >= '0' && c <= '9')) return false;
-      }
-      return true;
-    };
-    return ident(k) ? k : EscapeUSDAString(k);
-  };
+  const auto& key_text = DictKeyText;
 
   struct Frame {
     DictView  dict{nullptr};
@@ -1403,6 +1390,21 @@ std::string PrintAttributeValue(const std::string& type_name, const std::string&
   s += " = ";
   PrintValueInto(s, value, opts);
   return s;
+}
+
+std::string DictKeyText(const std::string& k) {
+  auto ident = [](const std::string& v) {
+    if (v.empty()) return false;
+    auto head = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    if (!head(v[0])) return false;
+    for (char c : v) {
+      if (!head(c) && !(c >= '0' && c <= '9')) return false;
+    }
+    return true;
+  };
+  return ident(k) ? k : EscapeUSDAString(k);
 }
 
 }  // namespace lightusd

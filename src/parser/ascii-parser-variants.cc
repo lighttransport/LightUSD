@@ -176,35 +176,7 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
       if (lexer_->expect(TokenType::String, v)) out->kind = v;
     } else if (key == "variants" || key == "variantSelection") {
       // Same grammar as prim-level `variants = { string set = "sel" }`.
-      if (Match(TokenType::OpenBrace)) {
-        while (!Check(TokenType::CloseBrace) && !AtEnd()) {
-          std::string set_name;
-          if (Check(TokenType::String)) {
-            lexer_->expect(TokenType::String, set_name);
-          } else if (Check(TokenType::Identifier)) {
-            std::string first;
-            lexer_->expect(TokenType::Identifier, first);
-            if (!Check(TokenType::Equals) &&
-                (Check(TokenType::Identifier) || Check(TokenType::String))) {
-              if (Check(TokenType::String)) {
-                lexer_->expect(TokenType::String, set_name);
-              } else {
-                lexer_->expect(TokenType::Identifier, set_name);
-              }
-            } else {
-              set_name = first;
-            }
-          } else {
-            break;
-          }
-          if (!Match(TokenType::Equals)) break;
-          std::string sel_name;
-          if (!lexer_->expect(TokenType::String, sel_name)) break;
-          pending_selections.emplace_back(set_name, sel_name);
-          if (!Match(TokenType::Comma)) Match(TokenType::Semicolon);
-        }
-        Match(TokenType::CloseBrace);
-      }
+      if (!ParseVariantSelections(&pending_selections)) return false;
     } else if (key == "variantSets") {
       // Same list-op model as prim-level `variantSets`
       // (PrimMetadata::variantSetNameEdits); a raw-text unknownMeta entry
@@ -354,7 +326,7 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
       if (Check(TokenType::OpenParen)) SkipValueLike();
       if (skipped) {
         lexer_->peek();  // the following token's start bounds the value
-        size_t vend = lexer_->token_start();
+        size_t vend = lexer_->previous_token_end();
         const char* base = lexer_->input_data();
         while (vend > vstart &&
                (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||

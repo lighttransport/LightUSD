@@ -68,12 +68,83 @@ bool AsciiParser::Impl::CheckQualifiedEmptyList(const char* what) {
   return true;
 }
 
+bool AsciiParser::Impl::ParseNameList(const char* what,
+                                      std::vector<std::string>* out) {
+  if (Check(TokenType::None)) {
+    lexer_->next();
+    return true;
+  }
+  const bool list = Match(TokenType::OpenBracket);
+  while (!list || !Check(TokenType::CloseBracket)) {
+    const Token& tok = lexer_->peek();
+    if (tok.type != TokenType::String && !IsNameToken(tok)) {
+      AddError(std::string("Expected a name in ") + what);
+      return false;
+    }
+    out->push_back(tok.value);
+    lexer_->next();
+    if (!list) return true;
+    Match(TokenType::Comma);
+  }
+  lexer_->next();
+  return true;
+}
+
+bool AsciiParser::Impl::ParseTargetList(const char* what, const std::string& owner,
+                                        std::vector<Path>* out) {
+  lexer_->next();  // '['
+  while (!Check(TokenType::CloseBracket)) {
+    if (!Check(TokenType::PathRef)) {
+      AddError(std::string("Expected a path in ") + what);
+      return false;
+    }
+    out->emplace_back(ResolveTarget(owner, lexer_->peek().value));
+    lexer_->next();
+    Match(TokenType::Comma);
+  }
+  lexer_->next();
+  return true;
+}
+
+bool AsciiParser::Impl::ParseVariantSelections(
+    std::vector<std::pair<std::string, std::string>>* out) {
+  if (!Match(TokenType::OpenBrace)) {
+    AddError("Expected '{' for variant selections");
+    return false;
+  }
+  while (!Check(TokenType::CloseBrace)) {
+    // `string set = "sel"`; the type name is optional and the set name may be
+    // quoted or a keyword.
+    std::string name;
+    for (int part = 0; part < 2 && !Check(TokenType::Equals); ++part) {
+      const Token& tok = lexer_->peek();
+      if (tok.type != TokenType::String && !IsNameToken(tok)) break;
+      name = tok.value;
+      lexer_->next();
+    }
+    if (name.empty() || !Match(TokenType::Equals) || !Check(TokenType::String)) {
+      AddError("Expected `string <variantSet> = \"<variant>\"` in variant selections");
+      return false;
+    }
+    out->emplace_back(std::move(name), lexer_->peek().value);
+    lexer_->next();
+    if (!Match(TokenType::Comma)) Match(TokenType::Semicolon);
+  }
+  lexer_->next();
+  return true;
+}
+
 bool AsciiParser::Impl::ParseOrderList(std::vector<std::string>* out) {
   if (out && Check(TokenType::Equals)) {
     lexer_->next();
     if (!CheckQualifiedEmptyList("reorder")) return false;
   } else {
     out = nullptr;  // force the error below
+  }
+  if (out && Check(TokenType::String)) {  // `reorder nameChildren = "a"`
+    out->assign(1, lexer_->peek().value);
+    lexer_->next();
+    return true;
   }
   if (!out || !Match(TokenType::OpenBracket)) {
     AddError("Expected '= [...]' after reorder field");
@@ -297,17 +368,33 @@ void AsciiParser::Impl::ParsePropertyMetadata(const std::string& prop_name) {
       }
     } else if (key == "customData") {
       ParseResult r = ParseDict(*lexer_);
-      if (r.success) { m.customData = std::move(r.value); m.authored |= PropMeta::kCustomData; }
+      if (!r.success) {
+        AddError("Invalid customData dictionary: " + r.error);
+        return;
+      }
+      { m.customData = std::move(r.value); m.authored |= PropMeta::kCustomData; }
     } else if (key == "assetInfo") {
       ParseResult r = ParseDict(*lexer_);
-      if (r.success) { m.assetInfo = std::move(r.value); m.authored |= PropMeta::kAssetInfo; }
+      if (!r.success) {
+        AddError("Invalid assetInfo dictionary: " + r.error);
+        return;
+      }
+      { m.assetInfo = std::move(r.value); m.authored |= PropMeta::kAssetInfo; }
     } else if (key == "sdrMetadata") {
       ParseResult r = ParseDict(*lexer_);
-      if (r.success) { m.sdrMetadata = std::move(r.value); m.authored |= PropMeta::kSdrMetadata; }
+      if (!r.success) {
+        AddError("Invalid sdrMetadata dictionary: " + r.error);
+        return;
+      }
+      { m.sdrMetadata = std::move(r.value); m.authored |= PropMeta::kSdrMetadata; }
     } else if (key == "uiHints") {
       // AOUSD Core 1.1 UI-hint extension dictionary (see the prim parser).
       ParseResult r = ParseDict(*lexer_);
-      if (r.success) {
+      if (!r.success) {
+        AddError("Invalid uiHints dictionary: " + r.error);
+        return;
+      }
+      {
         m.unknownFields.erase(
             std::remove_if(m.unknownFields.begin(), m.unknownFields.end(),
                            [](const DecodedExtensionField& f) {
@@ -329,7 +416,7 @@ void AsciiParser::Impl::ParsePropertyMetadata(const std::string& prop_name) {
       const bool skipped = SkipValueLike();
       if (skipped) {
         lexer_->peek();  // the following token's start bounds the value
-        size_t vend = lexer_->token_start();
+        size_t vend = lexer_->previous_token_end();
         const char* base = lexer_->input_data();
         while (vend > vstart &&
                (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -352,7 +439,8 @@ void AsciiParser::Impl::AddError(const std::string& message) {
   ParseError err;
   err.line = lexer_ ? lexer_->line() : 0;
   err.column = lexer_ ? lexer_->column() : 0;
-  err.message = message;
+  // A malformed token is the cause; `message` is only what it led to.
+  err.message = lexer_ && lexer_->has_fatal_error() ? lexer_->error() : message;
   errors_.push_back(err);
 }
 

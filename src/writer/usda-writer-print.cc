@@ -385,6 +385,8 @@ void WriteTimeSamples(StreamWriter& os, const std::string& name, PropNameId name
   if (!samples) samples = &kNoSamples;
 
   WriteIndent(os, depth, opts.indent);
+  if (const PropSlot* sl = spec.property(name_id))
+    if (sl->is_uniform()) os << "uniform ";
 
   // Type name: prefer the declared name, else derive from the first sample.
   if (const std::string* decl = spec.property_type_name(name_id)) {
@@ -453,31 +455,8 @@ void WriteProperty(StreamWriter& os, const PropSlot& slot, const PrimSpec& spec,
   PropNameTable& name_table = GetPropNameTable();
   const std::string name(name_table.get(slot.name_id));
 
-  if (const std::string* raw = spec.raw_default_source(slot.name_id)) {
-    WriteIndent(os, depth, opts.indent);
-    if (opts.emit_custom && slot.is_custom()) os << "custom ";
-    if (slot.is_uniform()) os << "uniform ";
-    const std::string* decl = spec.property_type_name(slot.name_id);
-    os << (decl ? *decl : std::string("opaque")) << " " << name << " = "
-       << *raw;
-    WritePropMeta(os, spec, slot.name_id, depth, opts);
-    os << "\n";
-    return;
-  }
-
-  if (const std::string* spline = spec.spline_source(slot.name_id)) {
-    WriteIndent(os, depth, opts.indent);
-    if (opts.emit_custom && slot.is_custom()) os << "custom ";
-    if (slot.is_uniform()) os << "uniform ";
-    if (const std::string* decl = spec.property_type_name(slot.name_id)) {
-      os << *decl;
-    } else {
-      const char* tn = GetTypeName(static_cast<TypeId>(slot.value_type));
-      os << (tn ? tn : "double");
-    }
-    os << " " << name << ".spline = " << *spline << "\n";
-    return;
-  }
+  const std::string* raw = spec.raw_default_source(slot.name_id);
+  const std::string* spline = spec.spline_source(slot.name_id);
 
   // Type name. Prefer the declared name (round-trips string[] vs token[],
   // role types, and value-less / connection-only attrs whose stored value type
@@ -488,7 +467,7 @@ void WriteProperty(StreamWriter& os, const PropSlot& slot, const PrimSpec& spec,
     type_name = *decl;
   } else {
     const char* tn = GetTypeName(type_id);
-    type_name = tn ? tn : "token";
+    type_name = tn ? tn : raw ? "opaque" : spline ? "double" : "token";
     if (slot.is_array()) type_name += "[]";
   }
 
@@ -568,6 +547,42 @@ void WriteProperty(StreamWriter& os, const PropSlot& slot, const PrimSpec& spec,
       os << "\n";
     }
   };
+
+  // A default kept as text, or a spline. Either can come with time samples
+  // and a connection, each its own statement.
+  if (raw || spline) {
+    const PropMeta* pm = spec.property_meta(slot.name_id);
+    const Value* def_val = raw ? nullptr : spec.property_value(slot.name_id);
+    if (def_val && def_val->is_empty()) def_val = nullptr;
+    if (raw || def_val || (pm && !pm->empty()) ||
+        (opts.emit_custom && slot.is_custom())) {
+      emit_decl();
+      if (raw) {
+        os << " = " << *raw;
+      } else if (def_val) {
+        os << " = ";
+        PrintOptions po;
+        po.float_precision = opts.float_precision;
+        po.double_precision = opts.double_precision;
+        po.indent = opts.indent;
+        if (def_val->is_block()) os << "None";
+        else PrintValue(os, *def_val, po);
+      }
+      WritePropMeta(os, spec, slot.name_id, depth, opts);
+      os << "\n";
+    }
+    if (slot.is_time_sampled() &&
+        (spec.has_time_samples(slot.name_id) || !opts.composed_stage_output)) {
+      WriteTimeSamples(os, name, slot.name_id, spec, depth, opts, segsink);
+      os << "\n";
+    }
+    if (spline) {
+      emit_decl();
+      os << ".spline = " << *spline << "\n";
+    }
+    if (has_conn) emit_connection(/*wrote_meta=*/true);
+    return;
+  }
 
   // Check if this property has time samples
   // An authored-but-empty `timeSamples = {}` survives a layer round trip,
@@ -1224,7 +1239,7 @@ void WriteVariantSets(StreamWriter& os,
           os << "variants = {\n";
           for (const auto& kv : o_sels) {
             WriteIndent(os, depth + 3, opts.indent);
-            os << "string " << kv.first << " = " << EscapeUSDAString(kv.second)
+            os << "string " << DictKeyText(kv.first) << " = " << EscapeUSDAString(kv.second)
                << "\n";
           }
           WriteIndent(os, depth + 2, opts.indent);
@@ -1590,7 +1605,7 @@ void WritePrimSpecOpen(StreamWriter& os, const PrimSpec& spec,
       os << "variants = {\n";
       for (const auto& sel : sels) {
         WriteIndent(os, md + 1, opts.indent);
-        os << "string " << sel.first << " = " << EscapeUSDAString(sel.second) << "\n";
+        os << "string " << DictKeyText(sel.first) << " = " << EscapeUSDAString(sel.second) << "\n";
       }
       WriteIndent(os, md, opts.indent);
       os << "}\n";

@@ -52,7 +52,7 @@ bool ParseArrayEditText(Lexer& lexer, TypeId elem_type,
     const ParseResult r = ParseValue(lexer, elem_type);
     if (!r.success) return false;
     lexer.peek();
-    size_t vend = lexer.token_start();
+    size_t vend = lexer.previous_token_end();
     const char* base = lexer.input_data();
     while (vend > start &&
            (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -480,6 +480,10 @@ bool AsciiParser::Impl::ParsePrimContents() {
       continue;
     }
 
+    if (options_.strict_aousd_conformance) {
+      AddError("Unexpected token in prim body: " + tok.value);
+      return false;
+    }
     AddWarning("Skipping unknown token: " + tok.value);
     lexer_->next();
     need_sep = true;
@@ -617,7 +621,7 @@ bool AsciiParser::Impl::ParseAttribute(
         return false;
       }
       lexer_->peek();
-      size_t vend = lexer_->token_start();
+      size_t vend = lexer_->previous_token_end();
       const char* base = lexer_->input_data();
       while (vend > vstart &&
              (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -756,15 +760,9 @@ bool AsciiParser::Impl::ParseAttribute(
         lexer_->next();
         authored_empty = true;
       } else if (Check(TokenType::OpenBracket)) {
-        lexer_->next();
-        while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-          std::string p;
-          if (lexer_->expect(TokenType::PathRef, p) && cur) {
-            targets.emplace_back(ResolveTarget(cur->path().str(), p));
-          }
-          Match(TokenType::Comma);
-        }
-        Match(TokenType::CloseBracket);
+        if (!ParseTargetList("connection targets",
+                             cur ? cur->path().str() : std::string(), &targets))
+          return false;
       } else {
         std::string path;
         if (!lexer_->expect(TokenType::PathRef, path)) {
@@ -836,7 +834,7 @@ bool AsciiParser::Impl::ParseAttribute(
         return false;
       }
       lexer_->peek();
-      size_t vend = lexer_->token_start();
+      size_t vend = lexer_->previous_token_end();
       const char* base = lexer_->input_data();
       while (vend > vstart &&
              (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -962,23 +960,18 @@ bool AsciiParser::Impl::ParseRelationship(PrimSpec::RelationshipListOp op,
   const bool value_block = Check(TokenType::None);
   const ::lightusd::PrimSpec* owner = builder_->current();
   if (Check(TokenType::OpenBracket)) {
-    lexer_->next();
-    while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-      std::string target;
-      if (lexer_->expect(TokenType::PathRef, target)) {
-        targets.emplace_back(ResolveTarget(owner->path().str(), target));
-      }
-      if (!Check(TokenType::CloseBracket)) {
-        Match(TokenType::Comma);
-      }
-    }
-    Match(TokenType::CloseBracket);
+    if (!ParseTargetList("relationship targets",
+                         owner ? owner->path().str() : std::string(), &targets))
+      return false;
   } else if (Check(TokenType::PathRef)) {
     std::string target;
     lexer_->expect(TokenType::PathRef, target);
     targets.emplace_back(ResolveTarget(owner->path().str(), target));
   } else if (Check(TokenType::None)) {
     lexer_->next();
+  } else {
+    AddError("Expected a path for relationship `" + rel_name + "`");
+    return false;
   }
 
   if (PrimSpec* prim = builder_->current()) {

@@ -183,8 +183,26 @@ uint32_t AppendVariantHolder(Layer* out, const std::string& owner_path,
   uint32_t holder_idx = UINT32_MAX;
   if (vd.content) {
     const Layer& content = *vd.content;
-    for (size_t i = 0; i < content.prim_count(); ++i) {
-      const PrimSpec* cp = content.prim(static_cast<uint32_t>(i));
+    // Authored child order is kept in the child links; a layer read from USDC
+    // stores its prims in path order. Prims no link reaches follow.
+    std::vector<uint32_t> order, stack;
+    std::vector<uint8_t> seen(content.prim_count(), uint8_t{0});
+    const uint32_t self = content.index_at_path("/__self__");
+    if (self != UINT32_MAX) stack.push_back(self);
+    while (!stack.empty()) {
+      const uint32_t at = stack.back();
+      stack.pop_back();
+      if (at >= seen.size() || seen[at]) continue;
+      seen[at] = 1;
+      order.push_back(at);
+      const std::vector<const PrimSpec*> children = content.children(at);
+      for (auto it = children.rbegin(); it != children.rend(); ++it)
+        if (*it) stack.push_back(content.index_at_path((*it)->path().str()));
+    }
+    for (uint32_t i = 0; i < seen.size(); ++i)
+      if (!seen[i]) order.push_back(i);
+    for (const uint32_t i : order) {
+      const PrimSpec* cp = content.prim(i);
       if (!cp) continue;
       const std::string& cpath = cp->path().str();
       if (cpath == "/__self__") {

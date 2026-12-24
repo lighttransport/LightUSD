@@ -1039,6 +1039,10 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_crate_limits.cc
     )
     target_link_libraries(test_crate_limits PRIVATE lightusd_core)
+    add_executable(test_usd_io
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_usd_io.cc
+    )
+    target_link_libraries(test_usd_io PRIVATE lightusd_core)
     add_executable(test_data_loss
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_data_loss.cc
     )
@@ -2195,6 +2199,8 @@ if(LIGHTUSD_BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_crate_limits COMMAND test_crate_limits
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_usd_io COMMAND test_usd_io
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_data_loss COMMAND test_data_loss
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_spill_array COMMAND test_spill_array
@@ -2283,6 +2289,7 @@ if(LIGHTUSD_BUILD_TESTS)
         core_test_crash_regressions
         core_test_usdc_malformed
          core_test_crate_limits
+         core_test_usd_io
          core_test_data_loss
          core_test_spill_array
          core_test_load_rules

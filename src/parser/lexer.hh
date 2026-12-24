@@ -262,6 +262,10 @@ public:
   /// and comments. Used to capture the raw source text of skipped values.
   size_t token_start() const { return token_start_; }
 
+  /// End of the token before the peeked one: a raw slice up to here leaves out
+  /// the whitespace and comments that follow it.
+  size_t previous_token_end() const { return prev_token_end_; }
+
   /// Raw input buffer (for raw-text slices via token_start()/position()).
   const char* input_data() const { return data_; }
 
@@ -329,6 +333,7 @@ private:
   }
   void skip_whitespace();
   void skip_comment();
+  bool skip_block_comment();  // at `/*`; false when it is not closed
 
   Token scan_token();
   Token scan_identifier();

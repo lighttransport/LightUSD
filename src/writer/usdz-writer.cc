@@ -12,6 +12,19 @@ namespace lightusd {
 
 namespace {
 
+// A normalized relative path: no empty, `.` or `..` component, no backslash.
+bool IsArchivePath(const std::string& name) {
+  if (name.empty() || name.find('\\') != std::string::npos) return false;
+  size_t start = 0;
+  while (true) {
+    const size_t end = std::min(name.find('/', start), name.size());
+    const std::string part = name.substr(start, end - start);
+    if (part.empty() || part == "." || part == "..") return false;
+    if (end == name.size()) return true;
+    start = end + 1;
+  }
+}
+
 // ============================================================
 // CRC32 implementation (no external deps)
 // ============================================================
@@ -464,9 +477,8 @@ static USDZWriteResult WriteAssetRangeToSink(
   entries.push_back(std::move(root));
   for (const auto& asset : assets) {
     const std::string& name = asset.first;
-    if (name.empty() || name == "root.usdc" || name == "root.usda" ||
-        name[0] == '/' || name.find("..") != std::string::npos ||
-        name.find('\\') != std::string::npos) {
+    if (name == "root.usdc" || name == "root.usda" ||
+        !IsArchivePath(name)) {
       result.error = "Invalid USDZ asset path: " + name;
       result.bytes_written = position;
       return result;
@@ -594,8 +606,7 @@ static USDZWriteResult WriteUSDZFromRootAndAssetsToMemory(
   std::vector<CentralDirEntry> entries = {entry};
   for (const auto& asset : assets) {
     const std::string& name = asset.first;
-    if (name.empty() || name == root_name || name[0] == '/' ||
-        name.find("..") != std::string::npos || name.find('\\') != std::string::npos) {
+    if (name == root_name || !IsArchivePath(name)) {
       result.error = "Invalid USDZ asset path: " + name;
       buffer.clear();
       return result;

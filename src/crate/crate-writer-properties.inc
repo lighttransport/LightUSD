@@ -740,8 +740,12 @@
     if (pm.authored & PropMeta::kBindMaterialAs)
       tok_field("bindMaterialAs", pm.bindMaterialAs);
     if (pm.authored & PropMeta::kKind) tok_field("kind", pm.kind);
-    if (pm.authored & PropMeta::kPermission)
-      tok_field("permission", pm.permission);
+    if (pm.authored & PropMeta::kPermission) {
+      flds.push_back(CrateField{});
+      flds.back().token_index.value = InternToken("permission");
+      flds.back().value_rep = ValueRep::Make(
+          CrateTypeId::Permission, pm.permission == "private" ? 1 : 0, false, true);
+    }
     if (pm.authored & PropMeta::kDisplayName)
       str_field("displayName", pm.displayName);
     if (pm.authored & PropMeta::kDisplayGroup)

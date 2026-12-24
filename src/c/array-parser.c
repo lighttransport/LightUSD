@@ -14,9 +14,17 @@ static void skip_space(array_cursor *s) {
     const char c = s->input.data[s->pos];
     if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
       ++s->pos;
-    } else if (c == '#') {
+    } else if (c == '#' || (c == '/' && s->pos + 1 < s->input.len &&
+                            s->input.data[s->pos + 1] == '/')) {
       while (s->pos < s->input.len && s->input.data[s->pos] != '\n')
         ++s->pos;
+    } else if (c == '/' && s->pos + 1 < s->input.len &&
+               s->input.data[s->pos + 1] == '*') {
+      s->pos += 2;
+      while (s->pos + 1 < s->input.len &&
+             !(s->input.data[s->pos] == '*' && s->input.data[s->pos + 1] == '/'))
+        ++s->pos;
+      s->pos = s->pos + 1 < s->input.len ? s->pos + 2 : s->input.len;
     } else {
       break;
     }

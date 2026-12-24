@@ -98,7 +98,20 @@
       if (close == std::string_view::npos) return std::string_view::npos;
       i = close + 1;
     }
-    return p.find('.', i);
+    // `/A.r[/B/c.d].e`: only a '.' after the target is the separator.
+    // (Looking at the last element only: this runs for every interned path.)
+    if (p.find(']', i) == std::string_view::npos) return p.find('.', i);
+    return p.find('.', p.rfind(']'));
+  }
+  // Start of the `[...]` element that ends `stem` (`/A.r[/B]`), or npos.
+  static size_t TargetElemPos(std::string_view stem) {
+    if (stem.empty() || stem.back() != ']') return std::string_view::npos;
+    size_t depth = 0;
+    for (size_t i = stem.size(); i-- > 0;) {
+      if (stem[i] == ']') ++depth;
+      else if (stem[i] == '[' && --depth == 0) return i;
+    }
+    return std::string_view::npos;
   }
   static PathRec SplitPath(std::string_view full) {
     const size_t dot = PropDotPos(full);
@@ -262,6 +275,8 @@
   // Intern a path whose text is transient: copied (once) when new.
   uint32_t InternPath(const std::string& path) {
     const PathRec key = SplitPath(path);
+    if (!key.stem().empty() && key.stem().back() == ']')
+      has_target_paths_.store(true, std::memory_order_relaxed);
     const uint64_t h = HashPathKey(HashStem(key.stem()), key.name());
     if (WorkerCtx* w = WorkerTLS()) {
       return WorkerInternPathKey(w, key.stem(), key.name(), h,
@@ -277,6 +292,8 @@
   // Intern a path whose text outlives the write (e.g. a Layer prim path).
   uint32_t InternPathStable(std::string_view path) {
     const PathRec key = SplitPath(path);
+    if (!key.stem().empty() && key.stem().back() == ']')
+      has_target_paths_.store(true, std::memory_order_relaxed);
     const uint64_t h = HashPathKey(HashStem(key.stem()), key.name());
     if (WorkerCtx* w = WorkerTLS()) {
       return WorkerInternPathKey(w, key.stem(), key.name(), h, std::string_view());
@@ -376,7 +393,9 @@
         if (!(have_last && rec.stem() == last_stem)) {
           const std::string_view stem = rec.stem();
           bool add_any = false;
-          if (stem.size() > 1) {
+          if (stem.size() > 1 && stem.back() == ']') {
+            add_any = true;  // a relationship target: left to the ordered walk
+          } else if (stem.size() > 1) {
             const size_t sl = stem.rfind('/');
             if (sl != std::string_view::npos && sl != 0 &&
                 FindPath(stem.substr(0, sl)) == UINT32_MAX)
@@ -406,6 +425,20 @@
       if (!may_add[i]) continue;
       const PathRec rec = paths_[i];
       if (have_walked && rec.stem() == walked_stem) continue;
+      if (!rec.stem().empty() && rec.stem().back() == ']') {
+        // `/P/A.r[/B]`: its ancestors are `/P/A.r`, `/P/A` and `/P`.
+        std::string_view cur = rec.stem();
+        if (!rec.name().empty()) add(cur);
+        while (cur.size() > 1) {
+          size_t cut = TargetElemPos(cur);
+          if (cut == std::string_view::npos) cut = PropDotPos(cur);
+          if (cut == std::string_view::npos) cut = cur.rfind('/');
+          if (cut == std::string_view::npos || cut == 0) break;
+          cur = cur.substr(0, cut);
+          add(cur);
+        }
+        continue;
+      }
       std::string_view cur = rec.stem();
       if (!rec.name().empty()) {
         // property path: start from its prim part
@@ -444,6 +477,17 @@
   //    (pointer, length) is a name already split once.
   // With `dry_run`, only report whether any path element token is missing.
   bool RegisterPathElementTokens(bool dry_run = false) {
+    if (has_target_paths_.load(std::memory_order_relaxed)) {
+      if (dry_run) return true;
+      for (size_t i = 0; i < paths_.size(); ++i) {
+        const std::string_view stem = paths_[i].stem();
+        const size_t at = TargetElemPos(stem);
+        if (at == std::string_view::npos) continue;
+        InternToken(stem.substr(at));
+        if (!paths_[i].name().empty())
+          InternToken("." + std::string(paths_[i].name()));
+      }
+    }
     auto intern_components = [&](std::string_view s, size_t start) {
       while (start < s.size()) {
         size_t end = s.size();
