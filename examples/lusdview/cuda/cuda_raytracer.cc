@@ -902,7 +902,7 @@ bool CudaRayTracer::init(std::string* err) {
     std::string cachePath, ptx, cubin, log;
     CUmodule module = nullptr;
     CUfunction function = nullptr;
-    bool cached = false, ok = false;
+    bool cached = false, rejected = false, ok = false;
   };
   StageResult results[kMaxKernelStages];
   auto runStage = [&](int i) {
@@ -950,6 +950,7 @@ bool CudaRayTracer::init(std::string* err) {
       stageLog("PTX cache read");
       if (load()) { r.cached = r.ok = true; stageLog("loaded"); return; }
       r.ptx.clear();
+      r.rejected = true;
       std::remove(r.cachePath.c_str());
     }
     if (!CompileKernelStage(kKernelSrc, "trace.cu", compileArch,
@@ -997,8 +998,14 @@ bool CudaRayTracer::init(std::string* err) {
            r.cachePath.c_str());
       continue;
     }
+    if (r.cachePath.empty()) continue;
+    if (r.rejected)
+      LOGW("CUDA kernel stage %s: ignored invalid cache entry %s", StageAt(i).name,
+           r.cachePath.c_str());
     std::string warning;
-    if (!r.cachePath.empty() && !WriteCacheFile(r.cachePath, r.ptx, &warning))
+    if (WriteCacheFile(r.cachePath, r.ptx, &warning))
+      LOGI("CUDA kernel stage %s: cached %s", StageAt(i).name, r.cachePath.c_str());
+    else
       LOGW("CUDA kernel cache write skipped: %s", warning.c_str());
   }
   for (int i = 0; i < ActiveKernelStages(); ++i) {
