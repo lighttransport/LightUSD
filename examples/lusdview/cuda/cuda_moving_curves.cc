@@ -55,6 +55,7 @@ struct CudaMovingCurves::Impl {
   size_t bytes{0};
   bool ready{false};
   bool built{false};  // the tree is that of the pose
+  bool still{false}, shared{false};
 
   bool compile(int arch, std::string* err) {
     if (module) return true;
@@ -98,7 +99,34 @@ struct CudaMovingCurves::Impl {
     return true;
   }
 
+  // The points and segment indices, that shading needs; the tree is the rest.
+  bool shading(void** p) const { return p == &build.v.pts || p == &build.segs; }
+  bool allocate(bool tree, std::string* err) {
+    void** to[LRT_CV_BUFFERS];
+    size_t size[LRT_CV_BUFFERS];
+    lrt_cv_plan(&build, build.v.npts, build.nsegs, to, size);
+    for (int i = 0; i < LRT_CV_BUFFERS; ++i)
+      if (shading(to[i]) != tree && !*to[i] && !alloc(to[i], size[i], err)) return false;
+    return true;
+  }
+  void release(void** p, size_t size) {
+    if (!*p) return;
+    cuMemFree(Dev(*p));
+    *p = nullptr;
+    bytes -= size;
+  }
+  // What only builds need.
+  void freeScratch() {
+    void** to[LRT_CV_BUFFERS];
+    size_t size[LRT_CV_BUFFERS];
+    lrt_cv_plan(&build, build.v.npts, build.nsegs, to, size);
+    for (int i = 0; i < LRT_CV_BUFFERS; ++i)
+      if (!shading(to[i]) && to[i] != &build.v.nodes && to[i] != &build.v.leaves) release(to[i], size[i]);
+  }
+
   void free() {
+    if (shared) build.v.pts = build.segs = nullptr;
+    shared = false;
     void** to[LRT_CV_BUFFERS];
     size_t size[LRT_CV_BUFFERS];
     lrt_cv_plan(&build, 0, 0, to, size);
@@ -122,17 +150,15 @@ bool CudaMovingCurves::create(const MovingCurveLayout& layout, int compileArch, 
   m.free();
   if (layout.segmentCount < 2 || !m.compile(compileArch, err)) return false;
   m.stream = reinterpret_cast<CUstream>(stream);
-  void** to[LRT_CV_BUFFERS];
-  size_t size[LRT_CV_BUFFERS];
-  lrt_cv_plan(&m.build, layout.pointCount, layout.segmentCount, to, size);
-  bool ok = true;
-  for (int i = 0; i < LRT_CV_BUFFERS && ok; ++i) ok = m.alloc(to[i], size[i], err);
+  m.still = layout.still;
+  m.build.v.npts = layout.pointCount;
+  m.build.nsegs = layout.segmentCount;
+  bool ok = m.allocate(false, err);
   const size_t startBytes = layout.startBits.size() * 4, rankBytes = layout.ranks.size() * 4;
   ok = ok && m.alloc(&m.build.v.start, startBytes, err) && m.alloc(&m.build.v.rank, rankBytes, err) &&
        Check(cuMemcpyHtoD(Dev(m.build.v.start), layout.startBits.data(), startBytes), "upload", err) &&
        Check(cuMemcpyHtoD(Dev(m.build.v.rank), layout.ranks.data(), rankBytes), "upload", err);
   ok = ok && Check(cuMemAllocHost(&m.staging, size_t(layout.pointCount) * 16), "host allocation", err);
-  m.build.v.npts = layout.pointCount;
   m.build.v.root = 0;
   if (ok) {
     Launcher launch{m.kernels, m.stream};
@@ -148,7 +174,7 @@ float* CudaMovingCurves::staging() const { return static_cast<float*>(impl_->sta
 bool CudaMovingCurves::pose(std::string* err) {
   Impl& m = *impl_;
   m.built = false;
-  if (!m.ready) {
+  if (!m.ready || !m.staging) {
     if (err) *err = "CUDA moving curves: no scene";
     return false;
   }
@@ -164,6 +190,10 @@ bool CudaMovingCurves::tree(std::string* err) {
     if (err) *err = "CUDA moving curves: no scene";
     return false;
   }
+  if (!m.allocate(true, err)) {
+    m.freeScratch();
+    return false;
+  }
   Launcher launch{m.kernels, m.stream};
   const int sorted = lrt_cv_launch_sort(m.build, launch);
   if (sorted < 0) return Check(launch.result, "sort", err);
@@ -174,13 +204,29 @@ bool CudaMovingCurves::tree(std::string* err) {
     if (!Check(cuStreamSynchronize(m.stream), "build", err) ||
         !Check(cuMemcpyDtoH(&got, Dev(m.build.counts), sizeof(got)), "readback", err))
       return false;
-    if (lrt_cv_tree_ok(m.build, got)) return m.built = true;
+    if (!lrt_cv_tree_ok(m.build, got)) continue;
+    if (m.still) m.freeScratch();
+    return m.built = true;
   }
   if (err) *err = "CUDA moving curves: the tree does not fit";
   m.ready = false;
   return false;
 }
 
+void CudaMovingCurves::share(uint64_t points, uint64_t segments) {
+  Impl& m = *impl_;
+  if (!m.shared) {
+    m.release(&m.build.v.pts, size_t(m.build.v.npts) * 16);
+    m.release(&m.build.segs, size_t(m.build.nsegs) * 4);
+  }
+  m.shared = true;
+  m.build.v.pts = reinterpret_cast<void*>(static_cast<uintptr_t>(points));
+  m.build.segs = reinterpret_cast<void*>(static_cast<uintptr_t>(segments));
+}
+void CudaMovingCurves::releaseStaging() {
+  if (impl_->staging) cuMemFreeHost(impl_->staging);
+  impl_->staging = nullptr;
+}
 void CudaMovingCurves::destroy() { impl_->free(); }
 void CudaMovingCurves::releaseProgram() {
   impl_->free();

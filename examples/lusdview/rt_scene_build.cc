@@ -2449,7 +2449,9 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
       const size_t boxOff = out->subdBoxes.size() / 4;
       const uint32_t wordOff = static_cast<uint32_t>(out->subdWords.size());
       out->subdMeshes.push_back(static_cast<uint32_t>(triOff));
-      out->subdMeshes.push_back(static_cast<uint32_t>(triOff + mbTriCount));
+      // Moving curves come last: their hits go on past the triangles.
+      out->subdMeshes.push_back(static_cast<uint32_t>(
+          triOff + std::max<size_t>(mbTriCount, sourceMeshes[mbi]->movingSegments)));
       out->subdMeshes.push_back(wordOff);
       out->subdMeshes.push_back(0u);
       for (size_t b = 0; b + 1 < mb.subdBoxes.size(); b += 2) {

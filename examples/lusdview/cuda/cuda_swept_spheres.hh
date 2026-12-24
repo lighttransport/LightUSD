@@ -22,9 +22,10 @@ class CudaSweptSpheres {
 
   // All calls need the tracer's context to be current.
   // cuDevice: a CUdevice; triOffset, instance: those of the hits.
-  // clipValues: PackCurveScalars, or empty.
-  bool create(const MovingCurveLayout& layout, const std::vector<float>& clipValues, int cuDevice,
-              int triOffset, int instance, std::string* err);
+  // clipValues: PackCurveScalars, or empty. Copies the points, of 4 floats each,
+  // from the CUDA address devicePoints.
+  bool create(const MovingCurveLayout& layout, const std::vector<float>& clipValues, uint64_t devicePoints,
+              int cuDevice, int triOffset, int instance, std::string* err);
   // Shows only the parts of the curves with values in [lo, hi], from the next trace on.
   void setClip(bool on, float lo, float hi);
   // Takes the pose: 4 floats per point, on the device and in host memory. Refits
@@ -37,6 +38,11 @@ class CudaSweptSpheres {
   // caller has waited for the kernel that wrote them.
   bool trace(bool shadows, std::string* err);
 
+  // CUDA addresses of the points (4 floats), the first point of each segment and
+  // the clip values. pose() with these points copies nothing.
+  uint64_t points() const;
+  uint64_t segments() const;
+  uint64_t clipValues() const;
   bool active() const;       // a pose is ready to be traced
   size_t deviceBytes() const;
   void destroy();            // the scene's buffers

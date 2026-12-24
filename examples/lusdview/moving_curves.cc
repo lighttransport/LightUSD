@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <mutex>
 
@@ -76,6 +77,15 @@ void CollectRuns(const DrawScene& scene, uint32_t mask, MovingCurveLayout* out) 
   }
   if (at >= kLimit) at = 0;
   out->pointCount = static_cast<uint32_t>(at);
+}
+
+// Not negative, at most 65504.
+uint16_t Half(float f) {
+  f = f > 0.0f ? std::min(f, 65504.0f) : 0.0f;
+  if (f < 6.103515625e-5f) return static_cast<uint16_t>(std::lround(f * 16777216.0f));
+  uint32_t bits;
+  std::memcpy(&bits, &f, 4);
+  return static_cast<uint16_t>(((bits + 0x1000u) >> 13) - (112u << 10));
 }
 
 // Element of a constant, per-point or per-curve array of `values` items.
@@ -256,46 +266,59 @@ bool BuildMovingCurves(const DrawScene& scene, uint32_t mask, MovingCurveLayout*
   for (const MovingCurveRun& run : layout->runs)
     strands += layout->carriers[run.carrier].balls ? run.count : 1;
   const size_t nseg = n - strands;
-  mesh->vertices.reserve(nseg * 3);
-  mesh->indices.reserve(nseg * 3);
-  mesh->vertexColors.reserve(nseg * 9);
-  mesh->vertexAlpha.reserve(nseg * 3);
+  uint32_t segment = 0, carrierOfRecord = 0;
   for (const MovingCurveRun& run : layout->runs) {
     const MovingCurveLayout::Carrier& carrier = layout->carriers[run.carrier];
     const Source src = SourceOf(scene, carrier);
-    if (mesh->submeshes.empty() || mesh->submeshes.back().materialId != src.materialId) {
+    const auto color = [&](size_t e, float rgba[4]) {
+      const size_t curve = carrier.balls ? e : run.curve;
+      const size_t c = Pick(src.colors->size() / 3, carrier.elements, e, curve) * 3;
+      for (int a = 0; a < 3; ++a)
+        rgba[a] = src.colors->size() >= 3 ? std::max(0.0f, (*src.colors)[c + a]) : 0.5f;
+      rgba[3] = src.opacities->empty()
+                    ? 1.0f
+                    : (*src.opacities)[Pick(src.opacities->size(), carrier.elements, e, curve)];
+    };
+    if (layout->records.empty() || carrierOfRecord != run.carrier) {
+      carrierOfRecord = run.carrier;
+      const bool varies = src.colors->size() > 3 || src.opacities->size() > 1;
+      layout->records.push_back(
+          {segment, varies ? static_cast<int32_t>(int64_t(layout->colors.size() / 4) - int64_t(run.at))
+                           : MovingCurveLayout::kOneColor});
+      float rgba[4];
+      color(run.first, rgba);
       DrawSubmesh sub;
       sub.indexOffset = static_cast<uint32_t>(mesh->indices.size());
+      sub.indexCount = 3;
       sub.materialId = src.materialId;
       mesh->submeshes.push_back(sub);
-    }
-    // Segment i of the run runs from point `from` on. A hit at u reads the
-    // triangle with the weights (1 - u, 0, u).
-    const uint32_t segments = carrier.balls ? run.count : run.count - 1;
-    for (uint32_t i = 0; i < segments; ++i) {
-      const size_t from = size_t(run.at) + (carrier.balls ? size_t(i) * 2 : i);
-      if (carrier.balls || i == 0) layout->startBits[from >> 5] |= 1u << (from & 31u);
+      const float* p = &pts[size_t(run.at) * 4];
       for (int v = 0; v < 3; ++v) {
-        const size_t e = size_t(run.first) + i + (carrier.balls || v < 2 ? 0 : 1);
-        const size_t curve = carrier.balls ? e : run.curve;
-        const float* p = &pts[(from + (v < 2 ? 0 : 1)) * 4];
         DrawVertex dv{};
         dv.px = p[0]; dv.py = p[1]; dv.pz = p[2];
         dv.nz = 1.0f;
         mesh->vertices.push_back(dv);
-        const size_t c = Pick(src.colors->size() / 3, carrier.elements, e, curve) * 3;
-        for (int a = 0; a < 3; ++a)
-          mesh->vertexColors.push_back(
-              src.colors->size() >= 3 ? std::max(0.0f, (*src.colors)[c + a]) : 0.5f);
-        mesh->vertexAlpha.push_back(
-            src.opacities->empty()
-                ? 1.0f
-                : (*src.opacities)[Pick(src.opacities->size(), carrier.elements, e, curve)]);
+        mesh->vertexColors.insert(mesh->vertexColors.end(), rgba, rgba + 3);
+        mesh->vertexAlpha.push_back(rgba[3]);
         mesh->indices.push_back(static_cast<uint32_t>(mesh->indices.size()));
       }
-      mesh->submeshes.back().indexCount += 3;
+    }
+    if (layout->records.back().colorOffset != MovingCurveLayout::kOneColor)
+      for (uint32_t i = 0; i < run.count; ++i) {
+        float rgba[4];
+        color(size_t(run.first) + i, rgba);
+        for (int k = 0; k < (carrier.balls ? 2 : 1); ++k)
+          for (float v : rgba) layout->colors.push_back(Half(v));
+      }
+    // Segment i of the run runs from point `from` on.
+    const uint32_t segments = carrier.balls ? run.count : run.count - 1;
+    segment += segments;
+    for (uint32_t i = 0; i < (carrier.balls ? segments : 1u); ++i) {
+      const size_t from = size_t(run.at) + size_t(i) * 2;
+      layout->startBits[from >> 5] |= 1u << (from & 31u);
     }
   }
+  layout->still = !SceneHasMovingCurves(scene);
   uint32_t strandsSoFar = 0;
   for (size_t w = 0; w < layout->startBits.size(); ++w) {
     if (w % 16 == 0) layout->ranks[w / 16] = strandsSoFar;

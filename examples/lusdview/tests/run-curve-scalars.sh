@@ -180,6 +180,16 @@ render moving.ppm moving.usda $BY --curve-clip 1.3,4.1 --mode shaded || fail "mo
 render again.ppm still.usda $BY --curve-clip 1.3,4.1 --mode shaded || fail "still carriers" again.ppm
 cmp -s "$TMP/moving.ppm" "$TMP/again.ppm" || fail "still and moving carriers differ" moving.ppm
 
+# Hardware trees of 3 segments each, instead of one for all.
+if [ "$WAYS" = "0 1" ]; then
+  for c in "" "--curve-clip 1.3,4.1"; do
+    render one.ppm still-lit.usda $BY $c --mode shaded || fail "one tree" one.ppm
+    LUSDVIEW_CUDA_SWEPT_SPHERES_CHUNK=3 render chunks.ppm still-lit.usda $BY $c --mode shaded || fail "several trees" chunks.ppm
+    grep -q "CUDA traces the rays" "$TMP/chunks.ppm.log" && fail "several trees gave up" chunks.ppm
+    near chunks.ppm one.ppm "trees of 3 segments $c" 4
+  done
+fi
+
 # A trail is a clip that follows the time code, without new trees.
 for a in still moving; do sed 's/shutter:close = 1/shutter:close = 0/' "$TMP/$a.usda" > "$TMP/$a-shut.usda"; done
 render trail.ppm still-shut.usda $BY --time 4 --curve-trail 2.5 --mode shaded || fail "trail" trail.ppm

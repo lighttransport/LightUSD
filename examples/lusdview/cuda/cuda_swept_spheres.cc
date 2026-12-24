@@ -80,6 +80,9 @@ constexpr const char* kExtension = "VK_NV_ray_tracing_linear_swept_spheres";
   X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateComputePipelines)       \
   X(vkDestroyPipeline) X(vkCreateAccelerationStructureKHR)                           \
   X(vkDestroyAccelerationStructureKHR) X(vkGetAccelerationStructureBuildSizesKHR)    \
+  X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults)                \
+  X(vkCmdResetQueryPool) X(vkCmdWriteAccelerationStructuresPropertiesKHR)            \
+  X(vkCmdCopyAccelerationStructureKHR)                                               \
   X(vkCmdBuildAccelerationStructuresKHR) X(vkGetAccelerationStructureDeviceAddressKHR)
 
 struct Buffer {
@@ -92,7 +95,7 @@ struct Buffer {
   CUdeviceptr cuda{0};
 };
 
-struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows, clip; float lo, hi; };
+struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows, clip; float lo, hi; uint32_t chunk; };
 
 }  // namespace
 
@@ -119,10 +122,17 @@ struct CudaSweptSpheres::Impl {
   uint32_t points{0}, segments{0};
   Push push{};
   uint32_t lights{0};
-  Buffer pts, first, clip, instances, rays, hits, blasMemory, tlasMemory, scratch;
-  VkAccelerationStructureKHR blas{VK_NULL_HANDLE}, tlas{VK_NULL_HANDLE};
-  VkDeviceAddress blasAddress{0};
+  Buffer pts, first, clip, instances, rays, hits, tlasMemory, scratch;
+  // Curves that move are one tree; the others one per `chunk` segments, each built
+  // and compacted before the next, for less memory at a time.
+  struct Tree {
+    Buffer memory;
+    VkAccelerationStructureKHR handle{VK_NULL_HANDLE};
+  };
+  std::vector<Tree> trees;
+  VkAccelerationStructureKHR tlas{VK_NULL_HANDLE};
   uint32_t scratchAlign{256};
+  bool still{false};  // one pose only: the tree is compacted and cannot be refitted
   bool built{false}, bound{false}, ready{false};
   // Every step-th pair of points, as of the last build, to measure the drift.
   std::vector<float> sample;
@@ -357,7 +367,7 @@ struct CudaSweptSpheres::Impl {
     VkAccelerationStructureBuildGeometryInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
     VkAccelerationStructureBuildRangeInfoKHR range{};
   };
-  void describe(Build* b, bool top) {
+  void describe(Build* b, bool top, size_t tree = 0) {
     b->info.geometryCount = 1;
     b->info.pGeometries = &b->geometry;
     b->geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
@@ -367,7 +377,7 @@ struct CudaSweptSpheres::Impl {
       b->geometry.geometry.instances.data.deviceAddress = instances.address;
       b->info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
       b->info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
-      b->range.primitiveCount = 1;
+      b->range.primitiveCount = static_cast<uint32_t>(trees.size());
       return;
     }
     b->curves.sType = kGeometryData;
@@ -378,7 +388,7 @@ struct CudaSweptSpheres::Impl {
     b->curves.radiusData.deviceAddress = pts.address + 12;
     b->curves.radiusStride = 16;
     b->curves.indexType = VK_INDEX_TYPE_UINT32;
-    b->curves.indexData.deviceAddress = first.address;
+    b->curves.indexData.deviceAddress = first.address + VkDeviceAddress(tree) * push.chunk * 4;
     b->curves.indexStride = 4;
     b->curves.indexingMode = decltype(b->curves.indexingMode)(kSuccessive);
     b->curves.endCapsMode = decltype(b->curves.endCapsMode)(kChained);
@@ -388,14 +398,17 @@ struct CudaSweptSpheres::Impl {
     // The fast build traced as fast as the fast trace one (benchmark/curves/vk_lss)
     // and takes a fifth less memory.
     b->info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR |
-                    VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-    b->range.primitiveCount = segments;
+                    (still ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
+                           : VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR);
+    b->range.primitiveCount = std::min(push.chunk, segments - static_cast<uint32_t>(tree) * push.chunk);
   }
+  // as null: only the scratch size.
   bool allocate(Build* b, Buffer* to, VkAccelerationStructureKHR* as, VkDeviceSize* scratchSize) {
     VkAccelerationStructureBuildSizesInfoKHR z{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &b->info,
                                             &b->range.primitiveCount, &z);
     *scratchSize = std::max({*scratchSize, z.buildScratchSize, z.updateScratchSize});
+    if (!as) return true;
     if (!make(to, z.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false))
       return false;
     VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
@@ -405,9 +418,42 @@ struct CudaSweptSpheres::Impl {
     return vk(vkCreateAccelerationStructureKHR(device, &ci, nullptr, as), "acceleration structure");
   }
 
-  bool scene(const MovingCurveLayout& l, const std::vector<float>& clipValues) {
+  void placeTrees() {
+    auto* to = static_cast<VkAccelerationStructureInstanceKHR*>(instances.host);
+    for (size_t i = 0; i < trees.size(); ++i) {
+      VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+                                                     nullptr, trees[i].handle};
+      VkAccelerationStructureInstanceKHR one{};
+      one.transform.matrix[0][0] = one.transform.matrix[1][1] = one.transform.matrix[2][2] = 1.0f;
+      one.instanceCustomIndex = static_cast<uint32_t>(i) & 0xFFFFFFu;
+      one.mask = 0xFF;
+      one.accelerationStructureReference = vkGetAccelerationStructureDeviceAddressKHR(device, &ai);
+      std::memcpy(to + i, &one, sizeof(one));
+    }
+  }
+  void freeTrees() {
+    for (Tree& t : trees) {
+      if (t.handle) vkDestroyAccelerationStructureKHR(device, t.handle, nullptr);
+      release(&t.memory);
+    }
+    trees.clear();
+    if (tlas) vkDestroyAccelerationStructureKHR(device, tlas, nullptr);
+    tlas = VK_NULL_HANDLE;
+    release(&tlasMemory);
+    release(&scratch);
+  }
+
+  bool scene(const MovingCurveLayout& l, const std::vector<float>& clipValues, uint64_t devicePoints) {
+    still = l.still;
     points = l.pointCount;
     segments = l.segmentCount;
+    push.chunk = segments;
+    if (still) {
+      const char* e = std::getenv("LUSDVIEW_CUDA_SWEPT_SPHERES_CHUNK");
+      const int wanted = e ? std::atoi(e) : 0;
+      push.chunk = std::min(segments, wanted > 0 ? uint32_t(wanted) : uint32_t{1} << 23);
+    }
+    trees.resize((size_t(segments) + push.chunk - 1) / push.chunk);
     std::vector<uint32_t> index;
     index.reserve(segments);
     for (uint32_t p = 0; p + 1 < points; ++p)
@@ -421,21 +467,16 @@ struct CudaSweptSpheres::Impl {
         !make(&clip, std::max<VkDeviceSize>(VkDeviceSize(clipValues.size()) * 4, 16), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) ||
         (!clipValues.empty() &&
          !cu(cuMemcpyHtoD(clip.cuda, clipValues.data(), clipValues.size() * 4), "clip value upload")) ||
-        !make(&instances, sizeof(VkAccelerationStructureInstanceKHR), input, false, true))
+        !cu(cuMemcpyDtoD(pts.cuda, static_cast<CUdeviceptr>(devicePoints), size_t(points) * 16), "point copy") ||
+        !make(&instances, trees.size() * sizeof(VkAccelerationStructureInstanceKHR), input, false, true))
       return false;
     Build bottom, top;
     describe(&bottom, false);
     describe(&top, true);
     VkDeviceSize need = 0;
-    if (!allocate(&bottom, &blasMemory, &blas, &need) || !allocate(&top, &tlasMemory, &tlas, &need) ||
+    if (!allocate(&bottom, nullptr, nullptr, &need) || !allocate(&top, &tlasMemory, &tlas, &need) ||
         !make(&scratch, need + scratchAlign, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false))
       return false;
-    VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, nullptr, blas};
-    VkAccelerationStructureInstanceKHR one{};
-    one.transform.matrix[0][0] = one.transform.matrix[1][1] = one.transform.matrix[2][2] = 1.0f;
-    one.mask = 0xFF;
-    one.accelerationStructureReference = vkGetAccelerationStructureDeviceAddressKHR(device, &ai);
-    std::memcpy(instances.host, &one, sizeof(one));
     step = std::max(1u, points / 2 / 4096) * 2;  // even: both points of a ball's pair
     return true;
   }
@@ -469,23 +510,70 @@ struct CudaSweptSpheres::Impl {
     scale = sizes[sizes.size() / 2];
   }
 
+  VkDeviceAddress scratchSpace() const { return (scratch.address + scratchAlign - 1) / scratchAlign * scratchAlign; }
   bool update(bool refit) {
-    Build bottom, top;
-    describe(&bottom, false);
-    describe(&top, true);
-    const VkDeviceAddress space = (scratch.address + scratchAlign - 1) / scratchAlign * scratchAlign;
-    bottom.info.mode = refit ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-    bottom.info.srcAccelerationStructure = refit ? blas : VK_NULL_HANDLE;
-    bottom.info.dstAccelerationStructure = blas;
-    top.info.dstAccelerationStructure = tlas;
-    bottom.info.scratchData.deviceAddress = top.info.scratchData.deviceAddress = space;
-    if (!begin()) return false;
-    for (Build* b : {&bottom, &top}) {
-      const VkAccelerationStructureBuildRangeInfoKHR* range = &b->range;
-      vkCmdBuildAccelerationStructuresKHR(cmd, 1, &b->info, &range);
-      barrier();
+    for (size_t i = 0; i < trees.size(); ++i) {
+      Build bottom;
+      VkDeviceSize unused = 0;
+      describe(&bottom, false, i);
+      if (!trees[i].handle && !allocate(&bottom, &trees[i].memory, &trees[i].handle, &unused)) return false;
+      bottom.info.mode = refit ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+      bottom.info.srcAccelerationStructure = refit ? trees[i].handle : VK_NULL_HANDLE;
+      bottom.info.dstAccelerationStructure = trees[i].handle;
+      bottom.info.scratchData.deviceAddress = scratchSpace();
+      if (!begin()) return false;
+      const VkAccelerationStructureBuildRangeInfoKHR* range = &bottom.range;
+      vkCmdBuildAccelerationStructuresKHR(cmd, 1, &bottom.info, &range);
+      if (!submit() || (still && !compact(&trees[i]))) return false;
     }
-    return submit();
+    placeTrees();
+    Build top;
+    describe(&top, true);
+    top.info.dstAccelerationStructure = tlas;
+    top.info.scratchData.deviceAddress = scratchSpace();
+    if (!begin()) return false;
+    const VkAccelerationStructureBuildRangeInfoKHR* range = &top.range;
+    vkCmdBuildAccelerationStructuresKHR(cmd, 1, &top.info, &range);
+    if (!submit()) return false;
+    if (still) release(&scratch);
+    return true;
+  }
+
+  // The built tree without its slack. Without memory for the copy it stays as it is.
+  bool compact(Tree* tree) {
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
+    qi.queryCount = 1;
+    VkQueryPool sizes = VK_NULL_HANDLE;
+    if (!vk(vkCreateQueryPool(device, &qi, nullptr, &sizes), "query pool")) return false;
+    VkDeviceSize size = 0;
+    bool ok = begin();
+    if (ok) {
+      vkCmdResetQueryPool(cmd, sizes, 0, 1);
+      vkCmdWriteAccelerationStructuresPropertiesKHR(cmd, 1, &tree->handle, qi.queryType, sizes, 0);
+      ok = submit() && vk(vkGetQueryPoolResults(device, sizes, 0, 1, sizeof(size), &size, sizeof(size),
+                                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "compacted size");
+    }
+    vkDestroyQueryPool(device, sizes, nullptr);
+    if (!ok || !size) return ok;
+    Tree small;
+    VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+    if (make(&small.memory, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false)) {
+      ci.buffer = small.memory.buffer;
+      ci.size = size;
+      ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+      ok = vk(vkCreateAccelerationStructureKHR(device, &ci, nullptr, &small.handle), "compacted structure") && begin();
+      if (ok) {
+        VkCopyAccelerationStructureInfoKHR copy{VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR, nullptr,
+                                                tree->handle, small.handle, VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR};
+        vkCmdCopyAccelerationStructureKHR(cmd, &copy);
+        ok = submit();
+      }
+      if (ok) std::swap(*tree, small);
+      if (small.handle) vkDestroyAccelerationStructureKHR(device, small.handle, nullptr);
+    }
+    release(&small.memory);
+    return ok;
   }
 
   void bind() {
@@ -511,10 +599,8 @@ struct CudaSweptSpheres::Impl {
     ready = built = bound = false;
     if (!device || !vkDeviceWaitIdle || !vkDestroyAccelerationStructureKHR) return;
     vkDeviceWaitIdle(device);
-    if (blas) vkDestroyAccelerationStructureKHR(device, blas, nullptr);
-    if (tlas) vkDestroyAccelerationStructureKHR(device, tlas, nullptr);
-    blas = tlas = VK_NULL_HANDLE;
-    for (Buffer* b : {&pts, &first, &clip, &instances, &rays, &hits, &blasMemory, &tlasMemory, &scratch}) release(b);
+    freeTrees();
+    for (Buffer* b : {&pts, &first, &clip, &instances, &rays, &hits}) release(b);
   }
 
   void close_() {
@@ -540,12 +626,12 @@ struct CudaSweptSpheres::Impl {
 CudaSweptSpheres::CudaSweptSpheres() : impl_(new Impl()) {}
 CudaSweptSpheres::~CudaSweptSpheres() = default;  // the owner releases while its context lives
 
-bool CudaSweptSpheres::create(const MovingCurveLayout& layout, const std::vector<float>& clipValues, int cuDevice,
-                              int triOffset, int instance, std::string* err) {
+bool CudaSweptSpheres::create(const MovingCurveLayout& layout, const std::vector<float>& clipValues, uint64_t devicePoints,
+                              int cuDevice, int triOffset, int instance, std::string* err) {
   Impl& m = *impl_;
   m.freeScene();
-  m.push = {0, 0, triOffset, instance, 0, 0, 0.0f, 0.0f};
-  if (m.open(cuDevice) && m.scene(layout, clipValues)) return true;
+  m.push = {0, 0, triOffset, instance, 0, 0, 0.0f, 0.0f, 0};
+  if (m.open(cuDevice) && m.scene(layout, clipValues, devicePoints)) return true;
   if (m.unavailable) m.close_(); else m.freeScene();
   if (err) *err = m.error;
   return false;
@@ -560,13 +646,22 @@ void CudaSweptSpheres::setClip(bool on, float lo, float hi) {
 bool CudaSweptSpheres::pose(uint64_t devicePoints, const float* points, std::string* err) {
   Impl& m = *impl_;
   m.ready = false;
-  if (!m.blas) return false;
+  if (m.trees.empty()) return false;
+  if (m.still && m.built) {
+    if (err) *err = "the curves were not to move";
+    return false;
+  }
   const bool refit = m.built && !m.drifted(points);
-  if (!refit) m.remember(points);
+  if (!refit && !m.still) m.remember(points);
   // Vulkan does not wait for CUDA by itself.
-  m.built = m.ready = m.cu(cuMemcpyDtoD(m.pts.cuda, static_cast<CUdeviceptr>(devicePoints), size_t(m.points) * 16), "point copy") &&
+  m.built = m.ready = (devicePoints == m.pts.cuda ||
+                       m.cu(cuMemcpyDtoD(m.pts.cuda, static_cast<CUdeviceptr>(devicePoints), size_t(m.points) * 16), "point copy")) &&
                       m.cu(cuCtxSynchronize(), "cuCtxSynchronize") && m.update(refit);
-  if (!m.ready && err) *err = m.error;
+  if (!m.ready) {
+    if (err) *err = m.error;
+    m.vkDeviceWaitIdle(m.device);
+    m.freeTrees();
+  }
   return m.ready;
 }
 
@@ -609,11 +704,15 @@ bool CudaSweptSpheres::trace(bool shadows, std::string* err) {
   return ok;
 }
 
+uint64_t CudaSweptSpheres::points() const { return impl_->pts.cuda; }
+uint64_t CudaSweptSpheres::segments() const { return impl_->first.cuda; }
+uint64_t CudaSweptSpheres::clipValues() const { return impl_->clip.cuda; }
 bool CudaSweptSpheres::active() const { return impl_->ready; }
 size_t CudaSweptSpheres::deviceBytes() const {
   const Impl& m = *impl_;
-  return size_t(m.pts.size + m.first.size + m.clip.size + m.rays.size + m.hits.size + m.blasMemory.size + m.tlasMemory.size +
-                m.scratch.size);
+  VkDeviceSize sum = m.pts.size + m.first.size + m.clip.size + m.rays.size + m.hits.size + m.tlasMemory.size + m.scratch.size;
+  for (const Impl::Tree& t : m.trees) sum += t.memory.size;
+  return size_t(sum);
 }
 void CudaSweptSpheres::destroy() { impl_->freeScene(); }
 void CudaSweptSpheres::releaseDevice() { impl_->close_(); }
@@ -627,13 +726,16 @@ struct CudaSweptSpheres::Impl {};
 CudaSweptSpheres::CudaSweptSpheres() = default;
 CudaSweptSpheres::~CudaSweptSpheres() = default;
 void CudaSweptSpheres::setClip(bool, float, float) {}
-bool CudaSweptSpheres::create(const MovingCurveLayout&, const std::vector<float>&, int, int, int, std::string* err) {
+bool CudaSweptSpheres::create(const MovingCurveLayout&, const std::vector<float>&, uint64_t, int, int, int, std::string* err) {
   if (err) *err = "not in this build";
   return false;
 }
 bool CudaSweptSpheres::pose(uint64_t, const float*, std::string*) { return false; }
 bool CudaSweptSpheres::frame(int, int, int, uint64_t*, uint64_t*, std::string*) { return false; }
 bool CudaSweptSpheres::trace(bool, std::string*) { return false; }
+uint64_t CudaSweptSpheres::points() const { return 0; }
+uint64_t CudaSweptSpheres::segments() const { return 0; }
+uint64_t CudaSweptSpheres::clipValues() const { return 0; }
 bool CudaSweptSpheres::active() const { return false; }
 size_t CudaSweptSpheres::deviceBytes() const { return 0; }
 void CudaSweptSpheres::destroy() {}

@@ -5,11 +5,12 @@
 //
 // All such carriers of a scene share one tree. A curve is a strand of points,
 // a point is a strand of two equal points (a segment without length: a ball).
-// The scene builder sees one proxy mesh with a placeholder triangle per segment,
+// The scene builder sees one proxy mesh with a placeholder triangle per carrier,
 // which carries colour, opacity and material, and one box around everything.
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,18 @@ struct MovingCurveLayout {
   std::vector<uint32_t> ranks;      // strands begun before every 512th point
   float box[6]{};                   // the poses it can hold without a new scene build
   uint32_t segmentCount{0};
+  bool still{false};  // no other pose will come
+  // One per carrier: colour, opacity and material of its segments from
+  // firstSegment on are those of the proxy's triangle with the record's number.
+  // Colours that vary are in `colors` (4 half floats per point), at colorOffset
+  // + the packed point; kOneColor: they do not.
+  struct Record {
+    uint32_t firstSegment;
+    int32_t colorOffset;
+  };
+  static constexpr int32_t kOneColor = std::numeric_limits<int32_t>::min();
+  std::vector<Record> records;
+  std::vector<uint16_t> colors;
   bool empty() const { return segmentCount == 0; }
 };
 

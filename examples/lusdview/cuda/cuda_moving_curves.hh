@@ -18,16 +18,20 @@ class CudaMovingCurves {
   ~CudaMovingCurves();
 
   // All calls need the tracer's context to be current.
-  // Compiles the build kernels (once) and allocates.
+  // Compiles the build kernels (once) and allocates what shading needs.
   bool create(const MovingCurveLayout& layout, int compileArch, void* stream, std::string* err);
   // Page-locked memory for a pose, layout.pointCount * 4 floats: the device
   // copies straight from it. Null before create().
   float* staging() const;
   // Uploads the pose in staging(). Waits for it.
   bool pose(std::string* err);
-  // Builds the pose's tree unless it is there. Waits for it. Shading needs only
+  // Builds the pose's tree unless it is there; allocates it at first. Waits for it. Shading needs only
   // the points; rays need the tree.
   bool tree(std::string* err);
+  // Uses these device buffers of another owner, with the same points and segments,
+  // in place of its own. They must outlive the scene here.
+  void share(uint64_t points, uint64_t segments);
+  void releaseStaging();  // no other pose will come
   void destroy();         // the scene's buffers
   void releaseProgram();  // before the context goes away
 

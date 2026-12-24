@@ -1375,6 +1375,37 @@ __device__ __noinline__ F3 luRibbonNormal(LU_DEV const unsigned* W, unsigned seg
 #include "lightrt_c_cuda_curves_trace.h"
 __device__ cv_view luCv;
 __device__ const unsigned* luCvSegs;  // segment -> its first point
+// A hit names its segment, as triangle first + segment. The triangle attributes
+// exist once per carrier, at first + record.
+struct LuCurveRecord { unsigned segment; int colors; };  // its first; of its first point (-1<<31: one colour)
+struct LuCurveRecords { const LuCurveRecord* r; const unsigned short* colors; int first,count,records; };
+__device__ LuCurveRecords luCurveRecords;
+__device__ __noinline__ int luCurveRecord(unsigned seg){
+  int lo=0, hi=luCurveRecords.records-1;
+  while (lo<hi){ const int mid=(lo+hi+1)>>1; if (luCurveRecords.r[mid].segment<=seg) lo=mid; else hi=mid-1; }
+  return lo;
+}
+__device__ __forceinline__ int luTri(int tri){
+  const unsigned seg=(unsigned)(tri-luCurveRecords.first);
+  return seg<(unsigned)luCurveRecords.count ? luCurveRecords.first+luCurveRecord(seg) : tri;
+}
+__device__ __forceinline__ int luFaceId(int tri, int face){
+  const unsigned seg=(unsigned)(tri-luCurveRecords.first);
+  return seg<(unsigned)luCurveRecords.count ? (int)seg : face;
+}
+__device__ __forceinline__ float luHalf(unsigned h){  // finite and not negative
+  return h<0x400u ? (float)h*5.9604644775390625e-8f : __uint_as_float((h<<13)+0x38000000u);
+}
+// Colours that vary along the curves: 4 half floats per point.
+__device__ __noinline__ F4 luCurvePointColor(int tri, int ta, float u, F4 c){
+  const unsigned seg=(unsigned)(tri-luCurveRecords.first);
+  if (seg>=(unsigned)luCurveRecords.count) return c;
+  const int base=luCurveRecords.r[ta-luCurveRecords.first].colors;
+  if (base==(int)0x80000000) return c;
+  const unsigned short* a=luCurveRecords.colors+(size_t)((int)luCvSegs[seg]+base)*4u;
+  return mk4(luHalf(a[0])+(luHalf(a[4])-luHalf(a[0]))*u, luHalf(a[1])+(luHalf(a[5])-luHalf(a[1]))*u,
+             luHalf(a[2])+(luHalf(a[6])-luHalf(a[2]))*u, luHalf(a[3])+(luHalf(a[7])-luHalf(a[3]))*u);
+}
 #if defined(LU_CURVE_SCALARS)
 // --curve-color-by: a value per point, looked up in a colormap at the hit.
 struct LuCurveColor { const float* values; const float4* map; float lo,scale; int first,count; };
@@ -2530,6 +2561,24 @@ R"CUDA(  float t0=fmaxf(tmin,0.f);
 // rejected texel must expose the next triangle and must not occlude AO/shadow
 // rays. Blend materials remain intersections and composite after shading.
 
+#if !defined(LU_MOVING_CURVES)
+#define luTri(tri) (tri)
+#define luFaceId(tri,face) (face)
+#endif
+// Vertex colour and opacity of a hit; ta: luTri(tri).
+__device__ __forceinline__ F4 luVertexColor(int tri, int ta, float bu, float bv, LU_DEV const float* cols){
+  LU_DEV const float* c=&cols[ta*12];
+  const float w0=1.f-bu-bv;
+  F4 v=mk4(c[0]*w0+c[4]*bu+c[8]*bv, c[1]*w0+c[5]*bu+c[9]*bv, c[2]*w0+c[6]*bu+c[10]*bv, c[3]*w0+c[7]*bu+c[11]*bv);
+#if defined(LU_MOVING_CURVES)
+  v=luCurvePointColor(tri,ta,bv,v);
+#endif
+#if defined(LU_CURVE_SCALARS)
+  const F3 s=luCurveColor(tri,bv,mk(v.x,v.y,v.z));
+  v.x=s.x; v.y=s.y; v.z=s.z;
+#endif
+  return v;
+}
 __device__ __noinline__ bool cutoutAllowsHit(
     int ht, float bu, float bv, int hitInst LU_SPL(LU_DEV const float* cols)
     LU_SPL(LU_DEV const float* tris), F3 rayDir LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats)
@@ -2537,27 +2586,27 @@ __device__ __noinline__ bool cutoutAllowsHit(
     LU_SPL(int numMats)
     LU_SPL(LU_DEV const int* matTex) LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
-    LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Inst* insts)) { LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Inst* insts,insts) 
-  int mid=mats[ht];
-  if (backMats && backMats[ht]>=0) {
-    LU_DEV const float* tv=&tris[ht*9];
+    LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Inst* insts)) { LU_PTL(LU_DEV const float* cols,cols) const int ha=luTri(ht); LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Inst* insts,insts) 
+  int mid=mats[ha];
+  if (backMats && backMats[ha]>=0) {
+    LU_DEV const float* tv=&tris[ha*9];
     LU_DEV const Inst* I=&insts[hitInst];
     F3 p0=xfPt(I->o2w,mk(tv[0],tv[1],tv[2]));
     F3 p1=xfPt(I->o2w,mk(tv[3],tv[4],tv[5]));
     F3 p2=xfPt(I->o2w,mk(tv[6],tv[7],tv[8]));
-    if (dot3(cross3(sub(p1,p0),sub(p2,p0)),rayDir)>0.f) mid=backMats[ht];
+    if (dot3(cross3(sub(p1,p0),sub(p2,p0)),rayDir)>0.f) mid=backMats[ha];
   }
   if (mid<0 || mid>=numMats || !matLightRt) return true;
   LU_DEV const float* lrt=&matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS];
   float alphaMode=lrt[54];
   if (!(alphaMode>0.5f && alphaMode<1.5f)) return true;
   float w0=1.f-bu-bv;
-  LU_DEV const float* uvh=&uvs[ht*6];
+  LU_DEV const float* uvh=&uvs[ha*6];
   float u=uvh[0]*w0+uvh[2]*bu+uvh[4]*bv;
   float v=uvh[1]*w0+uvh[3]*bu+uvh[5]*bv;
   float u1=u,v1=v;
   if (uvs1){
-    LU_DEV const float* uvh1=&uvs1[ht*6];
+    LU_DEV const float* uvh1=&uvs1[ha*6];
     u1=uvh1[0]*w0+uvh1[2]*bu+uvh1[4]*bv;
     v1=uvh1[1]*w0+uvh1[3]*bu+uvh1[5]*bv;
   }
@@ -2586,8 +2635,7 @@ __device__ __noinline__ bool cutoutAllowsHit(
     opacity=evalMaterialXGraph(matGraph,mid,3,ouu,ovv,(unsigned int)ht,
                                texels,textures,numTextures).x;
   }
-  LU_DEV const float* cv=&cols[ht*12];
-  opacity*=(cv[3]*w0+cv[7]*bu+cv[11]*bv)*insts[hitInst].tint[3];
+  opacity*=luVertexColor(ht,ha,bu,bv,cols).w*insts[hitInst].tint[3];
   return opacity>=lrt[55];
 }
 
@@ -2633,8 +2681,9 @@ __device__ __forceinline__ bool luMaybeCutout(int ti, LU_DEV const int* mats, LU
 #if defined(LU_NO_CUTOUT)
   (void)ti;(void)mats;(void)backMats;(void)matLightRt;(void)numMats;return false;
 #endif
-  if (backMats && backMats[ti]>=0) return true;
-  int mid=mats[ti];
+  const int ta=luTri(ti);
+  if (backMats && backMats[ta]>=0) return true;
+  int mid=mats[ta];
   if (mid<0 || mid>=numMats || !matLightRt) return false;
   float alphaMode=matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+54];
   return alphaMode>0.5f && alphaMode<1.5f;
@@ -3260,8 +3309,8 @@ __device__ LU_PT_PHASE PtMat ptResolveMaterial(
     LU_SPL(LU_DEV const GeomPropDesc* geomProps) LU_SPL(LU_DEV const float* geomPropValues)
     LU_SPL(int geomPropCount)){ LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(float graphSceneTime,graphSceneTime) LU_PTL(float graphSceneFrame,graphSceneFrame) LU_PTL(LU_DEV const GeomPropDesc* geomProps,geomProps) LU_PTL(LU_DEV const float* geomPropValues,geomPropValues) LU_PTL(int geomPropCount,geomPropCount) 
 #define evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_) \
-  evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_,graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,tri)
-  PtMat m; m.base=mk(.6f,.6f,.6f);m.emission=mk(0.f,0.f,0.f);
+  evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_,graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,ta)
+  PtMat m; const int ta=luTri(tri); m.base=mk(.6f,.6f,.6f);m.emission=mk(0.f,0.f,0.f);
   m.transmissionColor=mk(1.f,1.f,1.f);m.subsurfaceColor=mk(.8f,.8f,.8f);
   m.specularColor=mk(1.f,1.f,1.f);m.coatColor=mk(1.f,1.f,1.f);
   m.sheenColor=mk(1.f,1.f,1.f);
@@ -3274,18 +3323,13 @@ __device__ LU_PT_PHASE PtMat ptResolveMaterial(
   m.dispersion=0.f;m.dispersionAbbe=0.f;m.transmissionDepth=0.f;m.thinWalled=0.f;
   m.transmissionScatter=mk(0.f,0.f,0.f);m.transmissionScatterG=0.f;m.volumeAlbedo=mk(1.f,1.f,1.f);m.volumeEmission=mk(0.f,0.f,0.f);m.volumeDensity=0.f;
   m.opacity=1.f;m.authoredOpacity=1.f;m.alphaMode=0.f;m.implicitGlass=0.f;
-  int mid=mats?mats[tri]:-1;
-  if(!front&&backMats&&backMats[tri]>=0)mid=backMats[tri];
+  int mid=mats?mats[ta]:-1;
+  if(!front&&backMats&&backMats[ta]>=0)mid=backMats[ta];
   float w0=1.f-bu-bv;
-  if(cols) m.base=mk(cols[tri*12]*w0+cols[tri*12+4]*bu+cols[tri*12+8]*bv,
-                     cols[tri*12+1]*w0+cols[tri*12+5]*bu+cols[tri*12+9]*bv,
-                     cols[tri*12+2]*w0+cols[tri*12+6]*bu+cols[tri*12+10]*bv);
-#if defined(LU_CURVE_SCALARS)
-  m.base=luCurveColor(tri,bv,m.base);
-#endif
+  if(cols){const F4 c=luVertexColor(tri,ta,bu,bv,cols);m.base=mk(c.x,c.y,c.z);}
   float u=0.f,v=0.f,u1=0.f,v1=0.f;
-  if(uvs){LU_DEV const float* q=&uvs[tri*6];u=q[0]*w0+q[2]*bu+q[4]*bv;v=q[1]*w0+q[3]*bu+q[5]*bv;}
-  u1=u;v1=v;if(uvs1){LU_DEV const float* q=&uvs1[tri*6];u1=q[0]*w0+q[2]*bu+q[4]*bv;v1=q[1]*w0+q[3]*bu+q[5]*bv;}
+  if(uvs){LU_DEV const float* q=&uvs[ta*6];u=q[0]*w0+q[2]*bu+q[4]*bv;v=q[1]*w0+q[3]*bu+q[5]*bv;}
+  u1=u;v1=v;if(uvs1){LU_DEV const float* q=&uvs1[ta*6];u1=q[0]*w0+q[2]*bu+q[4]*bv;v1=q[1]*w0+q[3]*bu+q[5]*bv;}
   if(mid>=0&&mid<numMats){
     if(matPbr){m.metal=fminf(fmaxf(matPbr[mid*6],0.f),1.f);m.rough=fminf(fmaxf(matPbr[mid*6+1],.02f),1.f);m.emission=mk(matPbr[mid*6+2],matPbr[mid*6+3],matPbr[mid*6+4]);}
     if(matLightRt){LU_DEV const float* p=&matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS];if(p[51]>.5f){
@@ -3958,8 +4002,8 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S LU_PT_PARAMS,float g
 
 // Path step phase 2: hit geometry, material resolve, shading normals.
 __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
-    int tri=S->hitTri,ii=S->hitInst;float bu=S->hitU,bv=S->hitV,t=S->hitT;
-    F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[tri*9];
+    int tri=S->hitTri,ii=S->hitInst;const int ta=luTri(tri);float bu=S->hitU,bv=S->hitV,t=S->hitT;
+    F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[ta*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
     F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));
     bool subdHit=false;
@@ -3985,7 +4029,7 @@ __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_
     // Keeping traversal on the geometric normal avoids self-intersection while
     // retaining the intended high-frequency material response.
     float w0=1.f-bu-bv;
-    if(nrms&&!subdHit){LU_DEV const float* nv=&nrms[tri*9];
+    if(nrms&&!subdHit){LU_DEV const float* nv=&nrms[ta*9];
       F3 localN=mk(nv[0]*w0+nv[3]*bu+nv[6]*bv,
                    nv[1]*w0+nv[4]*bu+nv[7]*bv,
                    nv[2]*w0+nv[5]*bu+nv[8]*bv);
@@ -3994,9 +4038,9 @@ __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_
       if(dot3(smooth,gn)*dot3(n,gn)>0.f)n=smooth;
     }
     const F3 smoothNormal=n;
-    F3 coatN=n;int mid=mats?mats[tri]:-1;if(!front&&backMats&&backMats[tri]>=0)mid=backMats[tri];
+    F3 coatN=n;int mid=mats?mats[ta]:-1;if(!front&&backMats&&backMats[ta]>=0)mid=backMats[ta];
     if(mid>=0&&mid<numMats&&uvs){
-      LU_DEV const float* uv0=&uvs[tri*6];LU_DEV const float* uv1v=uvs1?&uvs1[tri*6]:uv0;
+      LU_DEV const float* uv0=&uvs[ta*6];LU_DEV const float* uv1v=uvs1?&uvs1[ta*6]:uv0;
       LU_DEV const float* tp=matTexParam?&matTexParam[mid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS]:0;
       int uvbits=tp?(int)(tp[69]+.5f):0;
       LU_DEV const float* nuv=((uvbits&8)&&uvs1)?uv1v:uv0;
@@ -4397,8 +4441,8 @@ __device__ __noinline__ F3 approxPrimaryLayer(
     LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex)
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
-    LU_SPL(LU_DEV const Inst* insts)) { LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const Inst* insts,insts) 
-  int mid = mats[ht];
+    LU_SPL(LU_DEV const Inst* insts)) { LU_PTL(LU_DEV const float* cols,cols) const int ha=luTri(ht); LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const Inst* insts,insts) 
+  int mid = mats[ha];
   F3 base = mk(0.6f, 0.6f, 0.6f);
   F3 emission = mk(0.f, 0.f, 0.f);
   if (mid >= 0 && mid < numMats) {
@@ -4409,7 +4453,7 @@ __device__ __noinline__ F3 approxPrimaryLayer(
                       matLightRt[mid * LIGHTUSD_GPU_OPENPBR_FLOATS + 2]), matLightRt[mid * LIGHTUSD_GPU_OPENPBR_FLOATS + 3]);
     if (matPbr) emission = mk(matPbr[mid * 6 + 2], matPbr[mid * 6 + 3],
                               matPbr[mid * 6 + 4]);
-    LU_DEV const float* uv = &uvs[ht * 6];
+    LU_DEV const float* uv = &uvs[ha * 6];
     float u = uv[0] * (1.f - bu - bv) + uv[2] * bu + uv[4] * bv;
     float v = uv[1] * (1.f - bu - bv) + uv[3] * bu + uv[5] * bv;
     int tex = matTex ? matTex[mid * LIGHTUSD_GPU_MATERIAL_TEX_SLOTS] : -1;
@@ -4452,7 +4496,8 @@ __device__ __noinline__ F3 approxPrimaryLayer(
 __device__ F3 primaryLayerTransmissionTint(
     int tri, LU_DEV const int* mats, LU_DEV const float* matLightRt, int numMats) {
   if (!mats || !matLightRt || tri < 0) return mk(1.f, 1.f, 1.f);
-  int mid = mats[tri];
+  const int ta = luTri(tri);
+  int mid = mats[ta];
   if (mid < 0 || mid >= numMats) return mk(1.f, 1.f, 1.f);
   LU_DEV const float* p = &matLightRt[mid * LIGHTUSD_GPU_OPENPBR_FLOATS];
   float w = fminf(fmaxf(p[11], 0.f), 1.f);
@@ -4486,24 +4531,25 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
   // Match the Vulkan RT bounded walk: retain transmission through three
   // refractive interfaces before falling back to the approximate underlay.
   for (int bounce = 0; bounce < 3; ++bounce) {
-    int mid = mats[currentTri];
+    const int ta = luTri(currentTri);
+    int mid = mats[ta];
     if (mid < 0 || mid >= numMats) return mk(0.f, 0.f, 0.f);
     F3 p0 = xfPt(insts[currentInst].o2w,
-                 mk(tris[currentTri * 9 + 0], tris[currentTri * 9 + 1],
-                    tris[currentTri * 9 + 2]));
+                 mk(tris[ta * 9 + 0], tris[ta * 9 + 1],
+                    tris[ta * 9 + 2]));
     F3 p1 = xfPt(insts[currentInst].o2w,
-                 mk(tris[currentTri * 9 + 3], tris[currentTri * 9 + 4],
-                    tris[currentTri * 9 + 5]));
+                 mk(tris[ta * 9 + 3], tris[ta * 9 + 4],
+                    tris[ta * 9 + 5]));
     F3 p2 = xfPt(insts[currentInst].o2w,
-                 mk(tris[currentTri * 9 + 6], tris[currentTri * 9 + 7],
-                    tris[currentTri * 9 + 8]));
+                 mk(tris[ta * 9 + 6], tris[ta * 9 + 7],
+                    tris[ta * 9 + 8]));
     F3 geometricN = norm3(cross3(sub(p1, p0), sub(p2, p0)));
     bool subdHit = false;
     F3 subdP = mk(0.f, 0.f, 0.f);
 #if defined(LU_SUBD_DIRECT)
     {
       F3 sn;
-      if (luSubdSurface(currentTri, currentBu, currentBv, &tris[currentTri * 9],
+      if (luSubdSurface(currentTri, currentBu, currentBv, &tris[ta * 9],
                         xfPt(insts[currentInst].w2o, currentOrg),
                         xfDir(insts[currentInst].w2o, currentDir), &sn, &subdP)) {
         geometricN = norm3(xfNrm(insts[currentInst].w2o, sn));
@@ -4514,7 +4560,7 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
 #endif
     F3 n = geometricN;
     if (nrms && !subdHit) {
-      LU_DEV const float* nv = &nrms[currentTri * 9];
+      LU_DEV const float* nv = &nrms[ta * 9];
       float w0 = 1.f - currentBu - currentBv;
       F3 localN = mk(nv[0]*w0 + nv[3]*currentBu + nv[6]*currentBv,
                      nv[1]*w0 + nv[4]*currentBu + nv[7]*currentBv,
@@ -4556,7 +4602,7 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
     currentTri = nextTri; currentInst = nextInst;
     currentBu = nextBu; currentBv = nextBv; currentDir = refr;
     currentOrg = add(hit, scale(refr, 1.0e-3f));
-    int nextMid=mats[currentTri];
+    int nextMid=mats[luTri(currentTri)];
     float nextTransmission=0.f;
     if (nextMid>=0 && nextMid<numMats) {
       LU_DEV const float* nextP=&matLightRt[nextMid*LIGHTUSD_GPU_OPENPBR_FLOATS];
@@ -5037,10 +5083,11 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     outc=mk(c, 1.f-fabsf(c-0.5f)*2.f, 1.f-c);
   } else if (ht>=0){
     LU_DEV const Inst* I=&insts[hitInst];
+    const int ha=luTri(ht);
     float w0=1.f-bu-bv;
     F3 hit=add(o,scale(d,t));  // world hit (world ray + world t)
     // World-space triangle verts (geometric normal / facing / tangent / area AOVs).
-    LU_DEV const float* tv=&tris[ht*9];
+    LU_DEV const float* tv=&tris[ha*9];
     F3 wp0=xfPt(I->o2w,mk(tv[0],tv[1],tv[2]));
     F3 wp1=xfPt(I->o2w,mk(tv[3],tv[4],tv[5]));
     F3 wp2=xfPt(I->o2w,mk(tv[6],tv[7],tv[8]));
@@ -5051,27 +5098,24 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       N=norm3(xfNrm(I->w2o,subdN));  // limit surface (oriented like the cage)
     } else
 #endif
-    if (geo[ht]&1){
+    if (geo[ha]&1){
       N=norm3(cross3(sub(wp1,wp0),sub(wp2,wp0)));
       if (dot3(N,d)>0.f) N=scale(N,-1.f);  // two-sided
     } else {
-      LU_DEV const float* nrmv=&nrms[ht*9];
+      LU_DEV const float* nrmv=&nrms[ha*9];
       F3 nl=mk(nrmv[0]*w0+nrmv[3]*bu+nrmv[6]*bv, nrmv[1]*w0+nrmv[4]*bu+nrmv[7]*bv, nrmv[2]*w0+nrmv[5]*bu+nrmv[8]*bv);
       N=norm3(xfNrm(I->w2o,nl));  // object->world normal (inverse-transpose)
     }
-    LU_DEV const float* cv=&cols[ht*12];
-    F3 base=mk(cv[0]*w0+cv[4]*bu+cv[8]*bv, cv[1]*w0+cv[5]*bu+cv[9]*bv, cv[2]*w0+cv[6]*bu+cv[10]*bv);
-#if defined(LU_CURVE_SCALARS)
-    base=luCurveColor(ht,bv,base);
-#endif
-    float vertexOpacity=cv[3]*w0+cv[7]*bu+cv[11]*bv;
+    const F4 vertexColor=luVertexColor(ht,ha,bu,bv,cols);
+    F3 base=mk(vertexColor.x,vertexColor.y,vertexColor.z);
+    float vertexOpacity=vertexColor.w;
     base=mk(base.x*I->tint[0], base.y*I->tint[1], base.z*I->tint[2]);  // per-instance tint
-    LU_DEV const float* uvh=&uvs[ht*6];
+    LU_DEV const float* uvh=&uvs[ha*6];
     float uu=uvh[0]*w0+uvh[2]*bu+uvh[4]*bv;
     float vv2=uvh[1]*w0+uvh[3]*bu+uvh[5]*bv;
     float uu1=uu,vv21=vv2;
     if (uvs1) {
-      LU_DEV const float* uvh1=&uvs1[ht*6];
+      LU_DEV const float* uvh1=&uvs1[ha*6];
       uu1=uvh1[0]*w0+uvh1[2]*bu+uvh1[4]*bv;
       vv21=uvh1[1]*w0+uvh1[3]*bu+uvh1[5]*bv;
     }
@@ -5084,9 +5128,9 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     float uve2x=uvh[4]-uvh[0], uve2y=uvh[5]-uvh[1];
     float uvArea2=fabsf(uve1x*uve2y-uve1y*uve2x);
     float uvFootprint=sqrtf(uvArea2/fmaxf(screenArea2,1e-8f));
-    const bool backHit = backMats && backMats[ht]>=0 &&
+    const bool backHit = backMats && backMats[ha]>=0 &&
         dot3(cross3(sub(wp1,wp0),sub(wp2,wp0)), d) > 0.f;
-    int mid=(backHit && backMats && backMats[ht]>=0) ? backMats[ht] : mats[ht];
+    int mid=(backHit && backMats && backMats[ha]>=0) ? backMats[ha] : mats[ha];
     int baseTex=-1, metallicTex=-1, roughnessTex=-1, normalTex=-1;
     int emissiveTex=-1, opacityTex=-1;
     LU_DEV const float* tp = 0;
@@ -5120,7 +5164,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     float baseLod=textureLod(textures,numTextures,baseTex,buu,bvv,
                              xformFootprint(tp,0,uvFootprint));
     F4 bt4=samplePtexRGBA(texels,textures,numTextures,baseTex,buu,bvv,
-                          faces[ht],baseLod);
+                          faces[ha],baseLod);
     if (tp) bt4=mk4(bt4.x*tp[36]+tp[40],bt4.y*tp[37]+tp[41],bt4.z*tp[38]+tp[42],bt4.w*tp[39]+tp[43]);
     F3 bt=mk(bt4.x,bt4.y,bt4.z);
     base=mk(base.x*bt.x,base.y*bt.y,base.z*bt.z);
@@ -5244,7 +5288,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       if (specularColorTex>=0) {
         F4 st=sampleMaterialTexture(texels,textures,numTextures,specularColorTex,
             suu,svv,textureLod(textures,numTextures,specularColorTex,suu,svv,
-                               xformFootprint(tp,124,uvFootprint)), faces[ht],
+                               xformFootprint(tp,124,uvFootprint)), faces[ha],
             mk4(1.f,1.f,1.f,1.f));
         materialF0=mk(materialF0.x*(st.x*tp[132]+tp[136]),
                       materialF0.y*(st.y*tp[133]+tp[137]),
@@ -5258,7 +5302,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       F4 at=sampleMaterialTexture(texels,textures,numTextures,occlusionTex,
           occluu,occlvv,
           textureLod(textures,numTextures,occlusionTex,occluu,occlvv,
-                     xformFootprint(tp,72,uvFootprint)), faces[ht],
+                     xformFootprint(tp,72,uvFootprint)), faces[ha],
           mk4(1.f,1.f,1.f,1.f));
       int ch=tp?(int)(tp[96]+0.5f):0;
       occlusion=fminf(fmaxf(channel4(at,ch)*(tp?tp[70]:1.f)+(tp?tp[71]:0.f),
@@ -5268,7 +5312,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       F4 ct=sampleMaterialTexture(texels,textures,numTextures,coatWeightTex,
           cwuu,cwvv,
           textureLod(textures,numTextures,coatWeightTex,cwuu,cwvv,
-                     xformFootprint(tp,78,uvFootprint)), faces[ht],
+                     xformFootprint(tp,78,uvFootprint)), faces[ha],
           mk4(1.f,1.f,1.f,1.f));
       int ch=tp?(int)(tp[97]+0.5f):0;
       float sv=tp?(&tp[100])[ch]:1.f, bv=tp?(&tp[104])[ch]:0.f;
@@ -5279,7 +5323,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       F4 ct=sampleMaterialTexture(texels,textures,numTextures,coatColorTex,
           ccuu,ccvv,
           textureLod(textures,numTextures,coatColorTex,ccuu,ccvv,
-                     xformFootprint(tp,84,uvFootprint)), faces[ht],
+                     xformFootprint(tp,84,uvFootprint)), faces[ha],
           mk4(1.f,1.f,1.f,1.f));
       coatColor=mk(coatColor.x*(ct.x*(tp?tp[108]:1.f)+(tp?tp[112]:0.f)),
                    coatColor.y*(ct.y*(tp?tp[109]:1.f)+(tp?tp[113]:0.f)),
@@ -5289,7 +5333,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       F4 ct=sampleMaterialTexture(texels,textures,numTextures,coatRoughTex,
           cruu,crvv,
           textureLod(textures,numTextures,coatRoughTex,cruu,crvv,
-                     xformFootprint(tp,90,uvFootprint)), faces[ht],
+                     xformFootprint(tp,90,uvFootprint)), faces[ha],
           mk4(1.f,1.f,1.f,1.f));
       int ch=tp?(int)(tp[98]+0.5f):0;
       float sv=tp?(&tp[116])[ch]:1.f, bv=tp?(&tp[120])[ch]:0.f;
@@ -5298,11 +5342,11 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     }
     F4 mt=sampleMaterialTexture(texels,textures,numTextures,metallicTex,muu,mvv,
         textureLod(textures,numTextures,metallicTex,muu,mvv,
-                   xformFootprint(tp,6,uvFootprint)), faces[ht],
+                   xformFootprint(tp,6,uvFootprint)), faces[ha],
         mk4(1.f,1.f,1.f,1.f));
     F4 rt=sampleMaterialTexture(texels,textures,numTextures,roughnessTex,ruu,rvv,
         textureLod(textures,numTextures,roughnessTex,ruu,rvv,
-                   xformFootprint(tp,12,uvFootprint)), faces[ht],
+                   xformFootprint(tp,12,uvFootprint)), faces[ha],
         mk4(1.f,1.f,1.f,1.f));
     int metalCh=tp?(int)(tp[60]+0.5f):2;
     int roughCh=tp?(int)(tp[63]+0.5f):1;
@@ -5314,7 +5358,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     if (opacityTex>=0) {
       F4 ot=sampleMaterialTexture(texels,textures,numTextures,opacityTex,ouu,ovv,
           textureLod(textures,numTextures,opacityTex,ouu,ovv,
-                     xformFootprint(tp,30,uvFootprint)), faces[ht],
+                     xformFootprint(tp,30,uvFootprint)), faces[ha],
           mk4(1.f,1.f,1.f,1.f));
       int opacityCh=tp?(int)(tp[66]+0.5f):0;
       float opacityS=tp?tp[67]:1.f, opacityB=tp?tp[68]:0.f;
@@ -5329,11 +5373,11 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       F4 nt=sampleMaterialTexture(texels,textures,numTextures,normalTex,nuu,nvv,
           textureLod(textures,numTextures,normalTex,nuu,nvv,
                      xformFootprint(tp,18,uvFootprint)),
-          faces[ht], mk4(0.5f,0.5f,1.f,1.f));
+          faces[ha], mk4(0.5f,0.5f,1.f,1.f));
       if (tp) nt=mk4(nt.x*tp[44]+tp[48],nt.y*tp[45]+tp[49],nt.z*tp[46]+tp[50],nt.w*tp[47]+tp[51]);
       else nt=mk4(nt.x*2.f-1.f,nt.y*2.f-1.f,nt.z*2.f-1.f,nt.w);
       int uvbits=tp?(int)(tp[69]+0.5f):0;
-      LU_DEV const float* nUv=((uvbits&8)&&uvs1)?&uvs1[ht*6]:uvh;
+      LU_DEV const float* nUv=((uvbits&8)&&uvs1)?&uvs1[ha*6]:uvh;
       float tu0=nUv[0],tv0=nUv[1],tu1=nUv[2],tv1=nUv[3],tu2=nUv[4],tv2=nUv[5];
       if (tp) {
         xformUv(tp,18,tu0,tv0,&tu0,&tv0);
@@ -5357,17 +5401,17 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     }
     F3 coatN=N;
     if (coatNormalTex>=0 && tp) {
-      LU_DEV const float* cuv=(tp[146]>0.5f && uvs1)?&uvs1[ht*6]:uvh;
+      LU_DEV const float* cuv=(tp[146]>0.5f && uvs1)?&uvs1[ha*6]:uvh;
       float cu=cuv[0]*w0+cuv[2]*bu+cuv[4]*bv;
       float cvv=cuv[1]*w0+cuv[3]*bu+cuv[5]*bv;
       xformUv(tp,140,cu,cvv,&cu,&cvv);
       F4 nt=sampleMaterialTexture(texels,textures,numTextures,coatNormalTex,
           cu,cvv,textureLod(textures,numTextures,coatNormalTex,cu,cvv,
-                            xformFootprint(tp,140,uvFootprint)), faces[ht],
+                            xformFootprint(tp,140,uvFootprint)), faces[ha],
           mk4(0.5f,0.5f,1.f,1.f));
       nt=mk4(nt.x*tp[147]+tp[151],nt.y*tp[148]+tp[152],
              nt.z*tp[149]+tp[153],nt.w);
-      LU_DEV const float* uvv=(tp[146]>0.5f && uvs1)?&uvs1[ht*6]:uvh;
+      LU_DEV const float* uvv=(tp[146]>0.5f && uvs1)?&uvs1[ha*6]:uvh;
       float du1=uvv[2]-uvv[0],dv1=uvv[3]-uvv[1];
       float du2=uvv[4]-uvv[0],dv2=uvv[5]-uvv[1];
       float det=du1*dv2-du2*dv1;
@@ -5385,36 +5429,36 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       const int gb=mid*LU_GRAPH_STRIDE;
       const F3 graphNormal=N,graphPosition=hit,graphView=scale(d,-1.f);
       if (matGraph[gb+1]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,0,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,N,hit,scale(d,-1.f),cam.context[0],cam.context[1],0,0,0,-1);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,0,buu,bvv,uu1,vv21,faces[ha],texels,textures,numTextures,N,hit,scale(d,-1.f),cam.context[0],cam.context[1],0,0,0,-1);
         base=mk(g.x,g.y,g.z);
       }
       if (matGraph[gb+2]>=0.f)
-        metallic=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,1,muu,mvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
+        metallic=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,1,muu,mvv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
       if (matGraph[gb+3]>=0.f)
-        roughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,2,ruu,rvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.03f),1.f);
+        roughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,2,ruu,rvv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.03f),1.f);
       if (matGraph[gb+4]>=0.f) {
-        opacity=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,3,ouu,ovv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
+        opacity=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,3,ouu,ovv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
         materialOpacity=fminf(fmaxf(opacity*vertexOpacity*I->tint[3],0.f),1.f);
       }
       if (matGraph[gb+5]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,4,euu,evv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,4,euu,evv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         emissionConst=mk(g.x,g.y,g.z);
       }
       if (matGraph[gb+7]>=0.f)
-        subsurface=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,6,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
+        subsurface=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,6,buu,bvv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
       if (matGraph[gb+8]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,7,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,7,buu,bvv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         subsurfaceColor=mk(fmaxf(g.x,0.f),fmaxf(g.y,0.f),fmaxf(g.z,0.f));
       }
       if (matGraph[gb+9]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,8,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,8,buu,bvv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         subsurfaceRadius=mk(fmaxf(g.x,0.f),fmaxf(g.y,0.f),fmaxf(g.z,0.f));
       }
       if (matGraph[gb+6]>=0.f) {
         // MaterialX normalmap output: decode the graph's tangent-space
         // [0,1] value and apply it in the same triangle tangent frame as the
         // semantic normal-texture path above.
-        F4 gn=evalMaterialXGraphUv(matGraph,mid,5,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
+        F4 gn=evalMaterialXGraphUv(matGraph,mid,5,buu,bvv,uu1,vv21,faces[ha],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         F3 ge1=sub(wp1,wp0), ge2=sub(wp2,wp0);
         F3 gN=norm3(cross3(ge1,ge2));
         float gd1u=uvh[2]-uvh[0], gd1v=uvh[3]-uvh[1];
@@ -5519,7 +5563,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       em=emissionConst;
       F4 et4=sampleMaterialTexture(texels,textures,numTextures,emissiveTex,euu,evv,
           textureLod(textures,numTextures,emissiveTex,euu,evv,
-                     xformFootprint(tp,24,uvFootprint)), faces[ht],
+                     xformFootprint(tp,24,uvFootprint)), faces[ha],
           mk4(1.f,1.f,1.f,1.f));
       if (tp) et4=mk4(et4.x*tp[52]+tp[56],et4.y*tp[53]+tp[57],et4.z*tp[54]+tp[58],et4.w*tp[55]+tp[59]);
       F3 et=mk(et4.x,et4.y,et4.z);
@@ -5743,7 +5787,8 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                                   LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
                                   LU_SAL(uvs) LU_SAL(uvs1),-1,false);
           if (nht<0 || ninst<0 || nt>=1.0e29f) break;
-          int nmid=mats[nht];
+          const int nha=luTri(nht);
+          int nmid=mats[nha];
           float na=1.f;
           float nam=0.f;
           if (nmid>=0 && nmid<numMats) {
@@ -5753,9 +5798,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
               if (matLightRt[nmid*LIGHTUSD_GPU_OPENPBR_FLOATS+51]>0.5f) na=matLightRt[nmid*LIGHTUSD_GPU_OPENPBR_FLOATS+39];
               if (nam>0.5f && nam<1.5f) na=1.f;
             }
-            LU_DEV const float* nc=&cols[nht*12];
-            float nw=1.f-nbu-nbv;
-            na*=nc[3]*nw+nc[7]*nbu+nc[11]*nbv;
+            na*=luVertexColor(nht,nha,nbu,nbv,cols).w;
             na*=insts[ninst].tint[3];
           }
           na=fminf(fmaxf(na,0.f),1.f);
@@ -5790,7 +5833,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       // project the triangle's world verts to pixels and measure the sample's
       // pixel distance to each REAL polygon edge (emask drops triangulation
       // diagonals), then feather. emask==7 (no polygon data) draws all 3 edges.
-      unsigned em = emask ? emask[ht] : 7u;
+      unsigned em = emask ? emask[ha] : 7u;
       if (em==0u) em=7u;
       float sampX=px+0.5f+cam.sceneMin[3], sampY=py+0.5f+cam.sceneExtent[3];
       F3 P0=projPix(cam.vp,wp0,(float)W,(float)H);
@@ -5857,7 +5900,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       float cx=floorf((uu-floorf(uu))*16.f), cy=floorf((vv2-floorf(vv2))*16.f);
       float kk=fmodf(cx+cy,2.f); float g=0.25f+0.6f*kk; outc=mk(g,g,g);
     } else if (rmode==22){  // tangent (from triangle UV gradient)
-      LU_DEV const float* uv=&uvs[ht*6];
+      LU_DEV const float* uv=&uvs[ha*6];
       F3 e1=sub(wp1,wp0), e2=sub(wp2,wp0);
       float d1x=uv[2]-uv[0], d1y=uv[3]-uv[1], d2x=uv[4]-uv[0], d2y=uv[5]-uv[1];
       float r=d1x*d2y-d2x*d1y;
@@ -5870,18 +5913,18 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
     } else if (rmode==26){  // instance id (TLAS instance) -- matches VK-RT
       outc=idColor(I->instId);
     } else if (rmode==19){  // missing normals
-      outc=(geo[ht]&1)?mk(0.95f,0.1f,0.85f):mk(0.2f,0.2f,0.2f);
+      outc=(geo[ha]&1)?mk(0.95f,0.1f,0.85f):mk(0.2f,0.2f,0.2f);
     } else if (rmode==18){  // purpose (bits1-2 of geo byte)
-      int p=(geo[ht]>>1)&3;
+      int p=(geo[ha]>>1)&3;
       outc=(p==1)?mk(0.2f,0.8f,0.3f):(p==2)?mk(0.2f,0.45f,0.95f):(p==3)?mk(0.95f,0.75f,0.1f):mk(0.5f,0.5f,0.5f);
     } else if (rmode==29){  // kind (bits3-5 of geo byte)
-      int k=(geo[ht]>>3)&7;
+      int k=(geo[ha]>>3)&7;
       outc=(k==1)?mk(0.2f,0.8f,0.8f):(k==2)?mk(0.85f,0.3f,0.85f):(k==3)?mk(0.95f,0.6f,0.15f):(k==4)?mk(0.5f,0.85f,0.4f):mk(0.35f,0.35f,0.35f);
     } else if (rmode==30){  // udim tile from UV set 0
       int tile=(int)(floorf(uu))+10*(int)(floorf(vv2));
       outc=idColor(tile);
     } else if (rmode==33){  // texel density (per-triangle UV/world area ratio)
-      LU_DEV const float* uv=&uvs[ht*6];
+      LU_DEV const float* uv=&uvs[ha*6];
       F3 cr=cross3(sub(wp1,wp0),sub(wp2,wp0));
       float worldArea=sqrtf(dot3(cr,cr));
       float d1x=uv[2]-uv[0], d1y=uv[3]-uv[1], d2x=uv[4]-uv[0], d2y=uv[5]-uv[1];
@@ -5890,28 +5933,28 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       float c=fminf(fmaxf(td*cam.lightDir[3]*0.5f,0.f),1.f);
       outc=mk(c, 1.f-fabsf(c-0.5f)*2.f, 1.f-c);
     } else if (rmode==34){  // source USD face id
-      outc=idColor(faces[ht]);
+      outc=idColor(luFaceId(ht,faces[ha]));
     } else if (rmode==31){  // uv set 1 (multi-UV)
-      LU_DEV const float* uv=&uvs1[ht*6];
+      LU_DEV const float* uv=&uvs1[ha*6];
       float uu=uv[0]*w0+uv[2]*bu+uv[4]*bv, vv2=uv[1]*w0+uv[3]*bu+uv[5]*bv;
       outc=mk(uu-floorf(uu), vv2-floorf(vv2), 0.f);
     } else if (rmode==32){  // blendshape influence
-      LU_DEV const float* f=&infls[ht*3];
+      LU_DEV const float* f=&infls[ha*3];
       float infl=f[0]*w0+f[1]*bu+f[2]*bv;
       float c=fminf(fmaxf(infl/fmaxf(cam.lightDir[3]*0.1f,1e-4f),0.f),1.f);
       outc=mk(c, 1.f-fabsf(c-0.5f)*2.f, 1.f-c);
     } else if (rmode==21){  // skin weights: dominant joint tinted by its weight
-      int dj=domj[ht];                          // provoking-vertex dominant joint (flat)
-      LU_DEV const float* dw=&domw[ht*3];
+      int dj=domj[ha];                          // provoking-vertex dominant joint (flat)
+      LU_DEV const float* dw=&domw[ha*3];
       float wt=dw[0]*w0+dw[1]*bu+dw[2]*bv;        // interpolated dominant weight
       F3 ic=idColor(dj);
       float k2=0.3f+0.7f*fminf(fmaxf(wt,0.f),1.f);
       outc=(dj<0)?mk(0.45f,0.45f,0.45f):mk(ic.x*k2,ic.y*k2,ic.z*k2);
     } else if (rmode==25){  // curvature (geometric: vertex-normal spread across the tri)
-      if (geo[ht]&1){
+      if (geo[ha]&1){
         outc=mk(0.f,1.f,1.f);                     // flat-shaded mesh -> zero curvature
       } else {
-        LU_DEV const float* nv=&nrms[ht*9];
+        LU_DEV const float* nv=&nrms[ha*9];
         F3 n0=norm3(mk(nv[0],nv[1],nv[2])), n1=norm3(mk(nv[3],nv[4],nv[5])), n2=norm3(mk(nv[6],nv[7],nv[8]));
         float spread=(1.f-dot3(n0,n1))+(1.f-dot3(n1,n2))+(1.f-dot3(n2,n0));
         float c=fminf(fmaxf(spread*4.f,0.f),1.f);
@@ -6298,7 +6341,7 @@ __device__ __forceinline__ void luWf2Pixel(unsigned p,int W,LU_TH int* px,LU_TH 
   *px=(int)(tx*8u+(in&7u));*py=(int)(ty*8u+(in>>3));
 }
 __device__ __forceinline__ unsigned luWf2Key(LU_DEV const int* mats,int tri){
-  const int m=tri>=0?mats[tri]:-1;
+  const int m=tri>=0?mats[luTri(tri)]:-1;
   return m>=0&&(unsigned)m<luWf2.nKeys-1u?(unsigned)m:luWf2.nKeys-1u;
 }
 __device__ __forceinline__ unsigned luWf2Slot(int px,int py){

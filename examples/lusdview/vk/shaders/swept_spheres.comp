@@ -13,7 +13,11 @@ layout(set = 0, binding = 3, std430) readonly buffer Points { vec4 pts[]; };
 layout(set = 0, binding = 4, std430) readonly buffer First { uint first[]; };
 // --curve-clip-by: a value per point; NaN hides, infinity always shows.
 layout(set = 0, binding = 5, std430) readonly buffer Clip { float values[]; };
-layout(push_constant) uniform C { uint w, h; int triOffset, inst; uint shadows, clip; float lo, hi; };
+layout(push_constant) uniform C { uint w, h; int triOffset, inst; uint shadows, clip; float lo, hi; uint chunk; };
+
+// Tree k of the scene holds the segments from k * chunk on.
+#define segmentOf(q, committed) (rayQueryGetIntersectionInstanceCustomIndexEXT(q, committed) * int(chunk) + \
+                                 rayQueryGetIntersectionPrimitiveIndexEXT(q, committed))
 
 // The part [u.x, u.y] of a segment that shows, as cv_visible of LightRT.
 bool visible(uint seg, out vec2 u) {
@@ -61,7 +65,7 @@ int traceClipped(vec3 o, float tmin, vec3 d, float tmax, bool any, out float t) 
   rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT | (any ? gl_RayFlagsTerminateOnFirstHitEXT : 0u), 0xFF, o,
                         tmin, d, tmax);
   while (rayQueryProceedEXT(q)) {
-    const uint seg = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
+    const uint seg = uint(segmentOf(q, false));
     vec2 u;
     if (visible(seg, u) && u == vec2(0.0, 1.0)) {
       rayQueryConfirmIntersectionEXT(q);
@@ -84,7 +88,7 @@ int traceClipped(vec3 o, float tmin, vec3 d, float tmax, bool any, out float t) 
   if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
       rayQueryGetIntersectionTEXT(q, true) < t) {
     t = rayQueryGetIntersectionTEXT(q, true);
-    best = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+    best = segmentOf(q, true);
   }
   return best;
 }
@@ -119,7 +123,7 @@ void main() {
     rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, o, rays[at].o.w, d, 1e30);
     while (rayQueryProceedEXT(q)) {}
     if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-      seg = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+      seg = segmentOf(q, true);
       t = rayQueryGetIntersectionTEXT(q, true);
     }
   }

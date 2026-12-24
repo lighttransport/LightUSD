@@ -337,7 +337,10 @@ class CudaRayTracer {
   CurveDisplay curveDisplay_;
   float curveRange_[2][2]{{0.0f, 1.0f}, {0.0f, 1.0f}};  // of the colour and the clip values
   uintptr_t dCurveValues_[2]{0, 0};
+  bool curveValuesOwned_[2]{false, false};  // else another's buffer
+  uintptr_t dCurveRecords_{0}, dCurveColors_{0};
   uintptr_t dCurveMap_{0};
+  size_t curveBytes_{0};  // of the records, colours and values
   int curveMapLoaded_{-1};
   int curveFirstTri_{0};
   bool applyCurveDisplay(float timeCode, std::string* err);
@@ -347,6 +350,7 @@ class CudaRayTracer {
   int subdMeshCount_{0};
   float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone
   bool writeSubdGlobals(std::string* err);
+  bool buildCurveTree(std::string* err);
   bool writeSubdEpsCone(const float invViewProj[16], const float camPos[3], int w,
                         std::string* err);
   float gsSegCenter_{-1.0f}, gsSegWidth_{1.0f};  // app shutter segment
