@@ -1090,7 +1090,10 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       }
       return key;
     };
-    std::set<std::tuple<uint32_t, std::string, std::string, uint32_t, uint8_t>> class_sites;
+    // An option's inline opinions share the site of their host: `variant` tells
+    // the two apart.
+    std::set<std::tuple<uint32_t, std::string, std::string, uint32_t, uint8_t,
+                        const PrimVariantData*>> class_sites;
     main.erase(std::remove_if(main.begin(), main.end(), [&](const Src& source) {
       if (!IsClassBasedArc(source.arc_kind)) return false;
       const bool specializes = source.arc_kind == ArcType::Specialize;
@@ -1101,7 +1104,7 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       const uint32_t anchor = specializes ? source.implied_anchor : 0u;
       const auto key = std::make_tuple(source.stack_idx, source.site,
           mapping_key(Mapping(source.map_idx), source.site, specializes), anchor,
-          static_cast<uint8_t>(source.arc_kind));
+          static_cast<uint8_t>(source.arc_kind), source.variant);
       return !class_sites.insert(key).second;
     }), main.end());
     return main;

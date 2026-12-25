@@ -232,6 +232,59 @@ size_t CountElements(pugi::xml_node node) {
 }
 
 namespace {
+// Names of model elements by kind: "body", "geom", "joint", "site", "camera",
+// "tendon" or "actuator".
+using ElementNames = std::set<std::pair<std::string, std::string>>;
+
+// Kind of element that attribute `key` of `node` names, or "".
+std::string ReferencedKind(const pugi::xml_node& node, const std::string& key) {
+  if (!ElementRefAttrs().count(key)) return {};
+  if (key == "objname" || key == "refname") {
+    const std::string type = Attr(node, key == "objname" ? "objtype" : "reftype");
+    return type == "xbody" ? "body" : type;
+  }
+  if (key == "jointinparent") return "joint";
+  if (key == "subtree1" || key == "subtree2") return "body";
+  if (key == "refsite" || key == "sidesite" || key == "slidersite" || key == "cranksite")
+    return "site";
+  for (const char* kind : {"joint", "site", "tendon", "body", "geom", "actuator", "camera"})
+    if (key.compare(0, std::char_traits<char>::length(kind), kind) == 0) return kind;
+  return {};
+}
+
+// Add the named kinematic elements at and below `root`.
+void CollectElementNames(pugi::xml_node root, ElementNames* names) {
+  std::vector<pugi::xml_node> stack{root};
+  while (!stack.empty()) {
+    const pugi::xml_node n = stack.back();
+    stack.pop_back();
+    const std::string tag = n.name();
+    const std::string name = Attr(n, "name");
+    if (!name.empty()) names->emplace(tag == "freejoint" ? "joint" : tag, name);
+    for (pugi::xml_node c : n.children()) stack.push_back(c);
+  }
+}
+
+// Whether `element` refers to something of the child model (`known`) that was
+// not attached. Names the child does not spell out, such as those a
+// <replicate> generates later, count as attached.
+bool RefersToUnattached(pugi::xml_node element, const ElementNames& known,
+                        const ElementNames& attached) {
+  std::vector<pugi::xml_node> stack{element};
+  while (!stack.empty()) {
+    const pugi::xml_node n = stack.back();
+    stack.pop_back();
+    for (pugi::xml_attribute a : n.attributes()) {
+      const std::string kind = ReferencedKind(n, a.name());
+      if (kind.empty()) continue;
+      const std::pair<std::string, std::string> target(kind, a.value());
+      if (known.count(target) && !attached.count(target)) return true;
+    }
+    for (pugi::xml_node c : n.children()) stack.push_back(c);
+  }
+  return false;
+}
+
 // Expansion budget taken by one <attach>, on top of its model's elements.
 constexpr size_t kAttachCost = 100;
 
@@ -278,6 +331,12 @@ bool ExpandAttachmentsIn(pugi::xml_node root, const fs::path& base_dir, std::set
     }
   };
   collect_classes(root);
+  // What each model attached so far under a prefix has contributed.
+  struct AttachedModel {
+    ElementNames names;
+    std::set<std::pair<std::string, size_t>> elements;  // section, index in it
+  };
+  std::map<std::pair<fs::path, std::string>, AttachedModel> attached_models;
 
   for (pugi::xml_node attach : attaches) {
     const std::string model_name = attach.attribute("model").as_string();
@@ -370,6 +429,13 @@ bool ExpandAttachmentsIn(pugi::xml_node root, const fs::path& base_dir, std::set
       continue;
     }
 
+    ElementNames known;
+    for (pugi::xml_node wb : child_root.children("worldbody")) CollectElementNames(wb, &known);
+    // Parts of one model attached separately under the same prefix may refer
+    // to each other.
+    AttachedModel& merged = attached_models[{it->second, prefix}];
+    for (pugi::xml_node source : sources) CollectElementNames(source, &merged.names);
+
     pugi::xml_node parent = attach.parent();
     for (pugi::xml_node source : sources) {
       pugi::xml_node copy = parent.insert_copy_before(source, attach);
@@ -380,17 +446,27 @@ bool ExpandAttachmentsIn(pugi::xml_node root, const fs::path& base_dir, std::set
     }
     parent.remove_child(attach);
 
-    // Merge the child's model-level sections (prefixed) into the parent.
+    // Merge the child's model-level sections (prefixed) into the parent. As in
+    // MuJoCo, elements that refer to parts that were not attached stay out.
     for (pugi::xml_node d : child_root.children("default")) root.append_copy(d);
     for (const char* sec : {"asset", "tendon", "actuator", "sensor",
                             "equality", "contact", "keyframe"}) {
-      pugi::xml_node child_sec = child_root.child(sec);
-      if (!child_sec) continue;
-      pugi::xml_node main_sec = root.child(sec);
-      if (!main_sec) main_sec = root.append_child(sec);
-      for (pugi::xml_node c : child_sec.children()) {
-        if (std::string(c.name()) == "model") continue;  // expanded above
-        main_sec.append_copy(c);
+      const std::string section = sec;
+      const std::string kind = section == "tendon" || section == "actuator" ? section : "";
+      size_t index = 0;
+      for (pugi::xml_node child_sec : child_root.children(sec)) {
+        for (pugi::xml_node c : child_sec.children()) {
+          if (std::string(c.name()) == "model") continue;  // expanded above
+          const std::string name = Attr(c, "name");
+          if (!kind.empty() && !name.empty()) known.emplace(kind, name);
+          const std::pair<std::string, size_t> id(section, index++);
+          if (merged.elements.count(id) || RefersToUnattached(c, known, merged.names)) continue;
+          merged.elements.insert(id);
+          if (!kind.empty() && !name.empty()) merged.names.emplace(kind, name);
+          pugi::xml_node main_sec = root.child(sec);
+          if (!main_sec) main_sec = root.append_child(sec);
+          main_sec.append_copy(c);
+        }
       }
     }
   }
