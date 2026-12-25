@@ -141,7 +141,9 @@
   // deferred_payload_prims this includes what other warm Impls found.
   bool IsPayloadDeferred(const std::string &path) const {
     return deferred_payload_prims.count(path) != 0 ||
+#if defined(LIGHTUSD_ENABLE_THREAD)
            warm_deferred_payloads_.count(path) != 0 ||
+#endif
            (deferred_payload_seed_ && deferred_payload_seed_->count(path) != 0);
   }
   const std::set<std::string> *deferred_payload_seed_ = nullptr;
