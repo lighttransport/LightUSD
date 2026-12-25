@@ -11,6 +11,7 @@
 #include <pthread.h>
 #endif
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -212,6 +213,46 @@ static void TestMjcfDefaultsAndAttach() {
   CHECK(m.ok);
   CHECK(Color(m.Shape("p", "collisions", "pg"), .5, .5, .5));
   CHECK(Color(m.Shape("x_kb", "visuals", "x_kg"), 0, 1, 0));
+
+  // Elements that refer to parts of the model that were not attached stay out.
+  const std::string parts =
+      "<mujoco><worldbody><body name='a'><joint name='ja'/><geom name='ga' size='.1'/><site name='sa'/></body>"
+      "<body name='b'><joint name='jb'/><geom name='gb' size='.1'/><site name='sb'/></body></worldbody>"
+      "<tendon><fixed name='tb'><joint joint='jb' coef='1'/></fixed></tendon>"
+      "<actuator><motor name='ma' joint='ja'/><motor name='mb' joint='jb'/><motor name='mt' tendon='tb'/></actuator>"
+      "<sensor><jointpos name='pa' joint='ja'/><jointpos name='pb' joint='jb'/>"
+      "<actuatorpos name='qb' actuator='mb'/>"
+      "<framepos name='fab' objtype='site' objname='sa' reftype='site' refname='sb'/></sensor>"
+      "<equality><weld name='wa' body1='world' body2='a'/><weld name='wab' body1='a' body2='b'/></equality></mujoco>";
+  const auto attach_parts = [&](const std::string& attached) {
+    return Load({{"p.xml", "<mujoco><asset><model name='k' file='k.xml'/></asset><worldbody>" + attached +
+                               "</worldbody></mujoco>"},
+                 {"k.xml", parts}}, "p.xml");
+  };
+  const auto names = [](const Imported& i, const char* key) {
+    std::multiset<std::string> out;
+    if (i.payload.contains(key))
+      for (const auto& e : i.payload[key]) out.insert(e["name"].get<std::string>());
+    return out;
+  };
+  const auto actuators = [&](const Imported& i) {
+    auto out = names(i, "mjcActuators");
+    const auto pd = names(i, "actuators");
+    out.insert(pd.begin(), pd.end());
+    return out;
+  };
+  using Names = std::multiset<std::string>;
+  m = attach_parts("<attach model='k' body='a' prefix='x_'/>");
+  CHECK(m.ok);
+  CHECK(actuators(m) == Names{"x_ma"});
+  CHECK(names(m, "sensors") == Names{"x_pa"});
+  CHECK(names(m, "equalities") == Names{"x_wa"});
+  // Both parts under one prefix bring everything, once.
+  m = attach_parts("<attach model='k' body='a' prefix='x_'/><attach model='k' body='b' prefix='x_'/>");
+  CHECK(m.ok);
+  CHECK((actuators(m) == Names{"x_ma", "x_mb", "x_mt"}));
+  CHECK((names(m, "sensors") == Names{"x_fab", "x_pa", "x_pb", "x_qb"}));
+  CHECK((names(m, "equalities") == Names{"x_wa", "x_wab"}));
 
   // A model that attaches itself fails instead of recursing.
   CHECK(!Load({{"p.xml", "<mujoco><asset><model name='p' file='p.xml'/></asset><worldbody>"

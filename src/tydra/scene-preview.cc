@@ -23,7 +23,8 @@ namespace {
 // Bump when the sampled geometry, colors, lights or cameras of an entry change
 // meaning; it also names the entry and its source index. 5: shared prototypes,
 // displayColor and material binding rules, world-space extras, folded filters.
-constexpr int kVersion = 5;
+// 6: point prototypes inside native instances.
+constexpr int kVersion = 6;
 // Cells the renderer budget allows, scaled by the preset.
 size_t CellBudget(const ScenePreviewOptions& o) {
   // Conservative common cost: records + both upload copies + BVH build and

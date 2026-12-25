@@ -185,6 +185,25 @@ void TestPrototypes(const fs::path& scratch) {
   f.options.batch_roots = 0;
   f.options.batch_prims = td::ScenePreviewOptions().batch_prims;
 
+  // A point prototype inside an instanced asset is drawn by its instancer
+  // only, in every instance.
+  Write(f.folder / "scatter.usda",
+        "#usda 1.0\ndef Xform \"Asset\" {\n def PointInstancer \"PI\" {\n"
+        " rel prototypes = [</Asset/PI/P>]\n int[] protoIndices = [0]\n"
+        " point3f[] positions = [(10,0,0)]\n" +
+            Moved("P", 0, Quad("Surface")) + "}\n}\n");
+  std::string scattered;
+  for (int i = 0; i < 3; ++i)
+    scattered += "def Xform \"S" + std::to_string(i) +
+                 "\" (references=@scatter.usda@</Asset>\ninstanceable=true) {\n"
+                 "double3 xformOp:translate=(" + std::to_string(100 * i) +
+                 ",0,0)\nuniform token[] xformOpOrder=[\"xformOp:translate\"]\n}\n";
+  const auto scatter = f.convert("scatter-root.usda", scattered);
+  for (int i = 0; i < 3; ++i)
+    Require(CountNear(scatter.usd_path, 100 * i + 10) > 0 &&
+                CountNear(scatter.usd_path, 100 * i) == 0,
+            "a point prototype in an instance is not drawn in place");
+
   // The first instance also carries the prototype; its own state is its own.
   Write(f.folder / "asset.usda",
         "#usda 1.0\ndef Xform \"Asset\" {\n" + Quad("Surface") +
@@ -666,9 +685,9 @@ int main() {
   const fs::path inactive_manifest = fs::path(inactive_preview.usd_path).parent_path() /
                                       "manifest.json";
   std::string legacy_manifest = Read(inactive_manifest);
-  const auto version = legacy_manifest.find("\"version\": 5");
+  const auto version = legacy_manifest.find("\"version\": 6");
   Require(version != std::string::npos, "current visibility-aware cache version");
-  legacy_manifest.replace(version, 12, "\"version\": 4");
+  legacy_manifest.replace(version, 12, "\"version\": 5");
   Write(inactive_manifest, legacy_manifest);
   const auto rebuilt_inactive = td::ConvertScenePreview(inactive_source.string(), resolver,
                                                         inactive_options);

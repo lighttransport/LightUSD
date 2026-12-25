@@ -8749,6 +8749,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
   // phase; releasing them before mesh material/BLAS work avoids carrying one
   // scene-wide job table alongside the acceleration data.
   std::vector<CurveJobCore>().swap(curve_jobs);
+  const auto mesh_stream_t0 = std::chrono::steady_clock::now();
 
   lrt_tri_build_options build_opts;
   std::memset(&build_opts, 0, sizeof(build_opts));
@@ -8936,6 +8937,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
       }
     }
   }
+  const auto mesh_stream_materials_t = std::chrono::steady_clock::now();
   UpdateTextureStats(ctx.textures, &ctx.stats);
   const bool want_uvs = opt.mtlx_runtime || !ctx.textures.empty();
   // displayColor/Opacity is stored per-corner (48 B/tri) only for BLAS that
@@ -9043,6 +9045,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
   // and otherwise overlap the subsequent prototype material/BLAS phase.
   std::vector<MeshJobCore>().swap(base_jobs);
   std::vector<std::vector<size_t>>().swap(base_group_idx);
+  const auto mesh_stream_base_t = std::chrono::steady_clock::now();
   bool stream_ok = gstream_ok.load();
   // Each mesh prototype (local space) -> blas[blas_id].
   auto stream_proto = [&](size_t i, int threads) {
@@ -9091,6 +9094,9 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
     }
     (triangles > kSmallProtoTris ? large_protos : small_protos).push_back(i);
   }
+  size_t large_single_job = 0;
+  for (size_t i : large_protos)
+    if (proto_jobs[i].size() == 1) ++large_single_job;
   if (stream_ok) {
     std::atomic<size_t> next{0};
     std::atomic<bool> ok{true};
@@ -9108,8 +9114,50 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
     for (std::thread &t : pool) t.join();
     stream_ok = ok.load();
   }
-  for (size_t at = 0; stream_ok && at < large_protos.size(); ++at)
-    stream_ok = stream_proto(large_protos[at], opt.threads);
+  const auto mesh_stream_small_t = std::chrono::steady_clock::now();
+  if (stream_ok && !large_protos.empty()) {
+    const unsigned total_threads = WorkerThreadCount(opt.threads);
+    const unsigned parallel = std::min<unsigned>(
+        {2u, total_threads, unsigned(large_protos.size())});
+    const int per_threads =
+        std::max(1, int(total_threads) / int(parallel));
+    std::atomic<size_t> next{0};
+    std::atomic<bool> ok{true};
+    auto large_worker = [&] {
+      for (;;) {
+        const size_t at = next.fetch_add(1, std::memory_order_relaxed);
+        if (at >= large_protos.size() || !ok.load(std::memory_order_relaxed))
+          break;
+        if (!stream_proto(large_protos[at], per_threads))
+          ok.store(false, std::memory_order_relaxed);
+      }
+    };
+    if (parallel <= 1) {
+      large_worker();
+    } else {
+      std::vector<std::thread> pool;
+      pool.reserve(parallel);
+      for (unsigned t = 1; t < parallel; ++t) pool.emplace_back(large_worker);
+      large_worker();
+      for (std::thread &t : pool) t.join();
+    }
+    stream_ok = ok.load();
+  }
+  const auto mesh_stream_large_t = std::chrono::steady_clock::now();
+  if (opt.stats) {
+    auto secs = [](std::chrono::steady_clock::time_point a,
+                   std::chrono::steady_clock::time_point b) {
+      return std::chrono::duration<double>(b - a).count();
+    };
+    std::cerr << "stream timing: materials "
+              << secs(mesh_stream_t0, mesh_stream_materials_t) << " s, base "
+              << secs(mesh_stream_materials_t, mesh_stream_base_t) << " s, small protos "
+              << secs(mesh_stream_base_t, mesh_stream_small_t) << " s ("
+              << small_protos.size() << "), large protos "
+              << secs(mesh_stream_small_t, mesh_stream_large_t) << " s ("
+              << large_protos.size() << ", single-job " << large_single_job
+              << ")\n";
+  }
   if (!stream_ok) {
     std::cerr << "Aborting: triangle stream exceeded memory cap "
               << MemBudget::GiB(MemBudget::Get().Cap())
@@ -10291,6 +10339,13 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   session_options.load.limits.max_input_bytes = session_options.load.limits.max_resident_bytes;
   session_options.load.limits.max_asset_bytes = session_options.load.limits.max_resident_bytes;
   session_options.load.limits.max_array_elements = size_t(opt.max_array_elements);
+  // The hardened crate/composition defaults cap these separately, so raise
+  // them too: otherwise -maxArrayElements cannot load large trusted scenes
+  // such as the full Moana Island layers.
+  session_options.load.usdc_options.crate_options.max_array_elements =
+      size_t(opt.max_array_elements);
+  session_options.composition.max_array_elements =
+      size_t(opt.max_array_elements);
   session_options.cache_retention = lightusd::CacheRetention::LayersOnly;
   lightusd::StageSession session;
   if (!session.OpenFile(opt.input, session_options)) {

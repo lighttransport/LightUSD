@@ -380,6 +380,50 @@ void TestPackages() {
 
 }  // namespace
 
+// A class arc to a prim that comes from another reference keeps the attributes
+// written directly in the target's selected variant.
+void TestClassArcToVariantProperties() {
+  for (const std::string arc : {"inherits", "specializes", "references"}) {
+    const std::string text = Compose(Write("inline_" + arc + ".usda", R"(
+def "Src" {
+  def "Base" ( variants = { string w = "x" }
+    prepend variantSets = "w" ) {
+    int plain = 1
+    variantSet "w" = {
+      "x" ( doc = "option" ) {
+        int inlineAttr = 5
+        rel inlineRel = </Src/Base/Kid>
+        def "Kid" { int k = 1
+        }
+      }
+      "y" { int inlineAttr = 6
+      }
+    }
+  }
+}
+def "Mid" {
+  def "Holder" ( prepend references = </Src> ) {
+  }
+  def "User" ( prepend )" + arc + R"( = </Mid/Holder/Base> ) {
+  }
+  def "Other" ( prepend )" + arc + R"( = </Mid/Holder/Base>
+    variants = { string w = "y" } ) {
+  }
+}
+def "Outer" ( prepend references = </Mid> ) {
+}
+)"));
+    for (const char *root : {"Mid", "Outer"}) {
+      const std::string user = Prim(Prim(text, root), "User");
+      CHECK(Has(user, "int inlineAttr = 5") && Has(user, "int plain = 1") &&
+                Has(user, std::string("inlineRel = </") + root + "/User/Kid>"),
+            arc + ": " + text);
+      CHECK(Has(Prim(Prim(text, root), "Other"), "int inlineAttr = 6"),
+            arc + ": " + text);
+    }
+  }
+}
+
 int main() {
   g_dir = "pcp_regressions_" + std::to_string(getpid());
   if (::mkdir(g_dir.c_str(), 0700) != 0) {
@@ -387,6 +431,7 @@ int main() {
     return 1;
   }
   TestImpliedClassOffset();
+  TestClassArcToVariantProperties();
   TestVariantContext();
   TestNestedVariantSelection();
   TestVariantActive();
