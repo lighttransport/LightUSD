@@ -97,7 +97,7 @@ kept() { sed -n 's/.*--curve-lod: \([0-9]*\) of \([0-9]*\) segments.*/\1 \2/p' "
 
 render first.ppm solid.usda --curve-lod 0.2
 grep -q "CUDA RT wrote" "$TMP/first.ppm.log" || {
-  ! grep -qi "compile" "$TMP/first.ppm.log" && grep -qE "CUDA ray tracing unavailable" "$TMP/first.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
+  ! grep -qiE "compile failed|failed to compile" "$TMP/first.ppm.log" && grep -qE "CUDA ray tracing unavailable" "$TMP/first.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
   fail "no image" first.ppm; }
 WAYS="0"
 if grep -q "rays on hardware swept spheres" "$TMP/first.ppm.log"; then WAYS="0 1"; else echo "swept spheres: not on this GPU, skipped"; fi

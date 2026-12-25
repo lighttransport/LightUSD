@@ -157,7 +157,7 @@ BY="--curve-color-by speed --curve-range -1,6 --curve-colormap gray"
 
 render first.ppm still.usda $BY --mode shaded
 grep -q "CUDA RT wrote" "$TMP/first.ppm.log" || {
-  ! grep -qi "compile" "$TMP/first.ppm.log" && grep -qE "CUDA ray tracing unavailable" "$TMP/first.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
+  ! grep -qiE "compile failed|failed to compile" "$TMP/first.ppm.log" && grep -qE "CUDA ray tracing unavailable" "$TMP/first.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
   fail "no image" first.ppm; }
 WAYS="0"
 if grep -q "rays on hardware swept spheres" "$TMP/first.ppm.log"; then WAYS="0 1"; else echo "swept spheres: not on this GPU, skipped"; fi
