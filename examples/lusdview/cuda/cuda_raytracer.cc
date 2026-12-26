@@ -1266,8 +1266,6 @@ void CudaRayTracer::bindWf2() {
   if (const unsigned limited = RequestedSmCount(static_cast<unsigned>(sms)))
     sms = static_cast<int>(limited);
   wf2DrainThreads_ = static_cast<unsigned>(std::max(blocksPerSm, 1) * std::max(sms, 1) * 64);
-  LOGI("CUDA WF2 drain at <= %u live paths (%d blocks/SM x %d SMs)", wf2DrainThreads_,
-       blocksPerSm, sms);
   wf2Ready_ = true;
   LOGI("CUDA path tracing: queue-driven wavefront (%u B path state)", wf2StateWords_ * 4u);
 }
@@ -2129,10 +2127,11 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   desc.partShift = partShift;
   desc.nBuckets = nBuckets;
   desc.pad = 0;
-  // No drain with --moving-curves: pt_wf2_drain then adds wrong, run-dependent
-  // radiance (seen on an RTX 3070; the cause inside the kernel is not known).
-  // At 0 the queued kernels run every path to its end.
-  desc.drainAt = movingCurves_ ? 0u : wf2DrainThreads_;
+  // No drain: pt_wf2_drain adds wrong, run-dependent radiance when the context
+  // has the whole GPU (RTX 3070; with --moving-curves and with static hair and
+  // ribbons; the cause inside the kernel is not known). At 0 the queued kernels
+  // run every path to its end.
+  desc.drainAt = 0u;
   for (uint64_t var : wf2Vars_)
     if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &desc, sizeof(Wf2Desc), stream),
             "bind"))

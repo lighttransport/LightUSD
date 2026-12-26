@@ -543,6 +543,15 @@ process, which penalises WF2's many short launches more than one megakernel.
 - WF2 costs ~190 MiB of path-state queues at 512²; lusdview still uses
   roughly half of Cycles' VRAM.
 
+### CUDA WF2 drain turned off (2026-12-26)
+
+The CUDA host now sets the drain threshold to 0, so `pt_wf2_drain` gets no
+paths and the queued kernels finish them. With the drain on, two identical
+renders of moving curves, hair and hair ribbons differed on an RTX 3070 with
+the whole GPU, and the moving-curve images were visibly wrong. The cause inside
+the kernel is not known. Measurements in this file that mention the CUDA drain
+predate this. HIP is unchanged.
+
 ### WF2 without per-iteration host waits (2026-12-15)
 
 The WF2 loop used to read the intersect queue sizes back to the host and wait
