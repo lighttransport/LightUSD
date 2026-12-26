@@ -2129,7 +2129,10 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   desc.partShift = partShift;
   desc.nBuckets = nBuckets;
   desc.pad = 0;
-  desc.drainAt = wf2DrainThreads_;
+  // No drain with --moving-curves: pt_wf2_drain then adds wrong, run-dependent
+  // radiance (seen on an RTX 3070; the cause inside the kernel is not known).
+  // At 0 the queued kernels run every path to its end.
+  desc.drainAt = movingCurves_ ? 0u : wf2DrainThreads_;
   for (uint64_t var : wf2Vars_)
     if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &desc, sizeof(Wf2Desc), stream),
             "bind"))
