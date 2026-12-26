@@ -160,6 +160,46 @@ jobs:
     - name: tests
       run: cd build_mcp && ctest --output-on-failure
 
+  # WebAssembly has no threads and uses libc++, so it can break when every
+  # native job passes. Keep the Emscripten version in sync with
+  # wasmPublish.yml and pages-cache.yml.
+  build-wasm:
+
+    runs-on: ubuntu-latest
+
+    env:
+      EMSDK_VERSION: 7.0.0
+
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: web/js/package-lock.json
+    - name: Setup Emscripten SDK
+      run: |
+        git clone --depth 1 https://github.com/emscripten-core/emsdk.git
+        ./emsdk/emsdk install "$EMSDK_VERSION"
+        ./emsdk/emsdk activate "$EMSDK_VERSION"
+    - name: build
+      run: |
+        source ./emsdk/emsdk_env.sh
+        emcmake cmake -S web -B web/cmake-build-core -G Ninja \
+          -DCMAKE_BUILD_TYPE=MinSizeRel \
+          -DLIGHTUSD_WASM_PRODUCT=core
+        cmake --build web/cmake-build-core --parallel
+    - name: tests
+      working-directory: web/js
+      env:
+        PUPPETEER_SKIP_DOWNLOAD: "true"
+      run: |
+        npm ci
+        node tests/core-composer.test.mjs
+        node tests/core-features.test.mjs
+        node tests/core-tydra-feature.test.mjs
+        node tests/udim-bake.test.mjs
+
   # Core: the root configure builds the core library, tools and tests.
   build-core:
 

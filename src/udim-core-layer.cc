@@ -232,10 +232,11 @@ class Access final : public udim::LayerAccess {
     finish(p, path);
     return true;
   }
-  void finish(const udim::Plan& p, const std::string& source) {
+  // `p` without its {set=variant} selections: the path to author in a target.
+  static std::string withoutVariants(const std::string& p) {
     std::string logical;
     bool variant = false;
-    for (char c : source) {
+    for (char c : p) {
       if (c == '{')
         variant = true;
       else if (c == '}')
@@ -243,6 +244,10 @@ class Access final : public udim::LayerAccess {
       else if (!variant)
         logical += c;
     }
+    return logical;
+  }
+  void finish(const udim::Plan& p, const std::string& source) {
+    const std::string logical = withoutVariants(source);
     prim(p.site.path)
         ->set_connection_targets(
             "inputs:st", {tn::Path::Parse(logical + ".outputs:result")});
@@ -422,17 +427,21 @@ class Access final : public udim::LayerAccess {
     if (!original || original->child_count()) return "";
     tn::PrimSpec copy = original->Clone();
     const auto path = child(mesh, "_udimBlendShape");
-    if (!prim(path)) return "";
-    const auto name = prim(path)->name();
-    *prim(path) = std::move(copy);
-    prim(path)->set_path(tn::Path::Parse(path));
-    prim(path)->set_name(name);
+    auto* target = prim(path);
+    if (!target) return "";
+    // The layer finds prims by their own path, so the copy must carry the
+    // target's name and path before it replaces the target. In a variant that
+    // path differs from the lookup key `path`.
+    copy.set_name(target->name());
+    copy.set_path(target->path());
+    *target = std::move(copy);
     return path;
   }
   void setTargets(const std::string& p, const std::string& n,
                   const std::vector<std::string>& targets) override {
     std::vector<tn::Path> t;
-    for (const auto& v : targets) t.push_back(tn::Path::Parse(v));
+    for (const auto& v : targets)
+      t.push_back(tn::Path::Parse(withoutVariants(v)));
     prim(p)->set_relationship_targets(n, std::move(t));
   }
 

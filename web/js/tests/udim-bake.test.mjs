@@ -167,11 +167,25 @@ assert.match(deformed.text, /points.timeSamples/);
 assert.match(deformed.text, /elementSize = 3/);
 assert.match(deformed.text, /_udimBlendShape/);
 assert.match(deformed.text, /inbetweens:half:offsets/);
+assert.match(deformed.text, /def BlendShape "_udimBlendShape"/);
+assert.match(deformed.text, /def BlendShape "Shape"/); // The source is kept.
 const weightMatch=deformed.text.match(/primvars:skel:jointWeights = \[([^\]]+)\]/);
 assert.ok(weightMatch);
 const weights=weightMatch[1].split(',').map(Number);
 assert.equal(weights.length, 27);
 for(let i=0;i<weights.length;i+=3)assert.ok(Math.abs(weights[i]+weights[i+1]+weights[i+2]-1)<1e-5);
+// The same mesh inside a variant: the clone lives at the variant's own path.
+const skinnedMesh = skinned.slice(skinned.indexOf('  def Mesh'), skinned.indexOf('  def BlendShape'));
+const deformedVariant = await convertedText(skinned.replace(skinnedMesh, `  variantSet "look" = {
+   "a" {${skinnedMesh}}
+  }
+`).replace('def Xform "World" {', `def Xform "World" (
+   prepend variantSets = "look"
+   variants = { string look = "a" }
+  ) {`), {udimCrossTile: 'split'});
+assert.match(deformedVariant.text, /variantSet "look"/);
+assert.match(deformedVariant.text, /def BlendShape "_udimBlendShape"/);
+assert.match(deformedVariant.text, /rel skel:blendShapeTargets = <\/World\/Mesh\/_udimBlendShape>/);
 const subdivision = skinned.replace('subdivisionScheme = "none"', 'subdivisionScheme = "catmullClark"');
 const refined = await convertedText(subdivision, {udimCrossTile: 'split', udimSubdivisionLevel: 1});
 assert.match(refined.text, /subdivisionScheme = "none"/);
