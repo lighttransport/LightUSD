@@ -125,6 +125,7 @@ class Cache {
     InvalidVariantSelection,  ///< a variant selection names no known variant
     InvalidReferenceOffset,   ///< offset non-finite or scale not positive-finite
     ExpressionVariableError,  ///< asset-path expression failed evaluation
+    LayerLoadFailed,          ///< an existing layer could not be loaded
   };
 
   /// One typed composition diagnostic. `site` is the layer:prim (or prim path)

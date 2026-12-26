@@ -191,6 +191,10 @@ struct CompositionOptions {
                                         // (BuildStage); errors instead of
                                         // exhausting the C++ stack.
   bool error_when_asset_not_found = false;
+  /// Fail BuildStage when a sublayer, reference or payload that composition
+  /// needs exists but cannot be loaded (corrupt, or over a resource limit).
+  /// Missing files stay subject to error_when_asset_not_found.
+  bool error_when_layer_load_fails = false;
   /// Record a missing reference or payload without rejecting the partial stage.
   bool report_missing_arc_assets = false;
   bool detect_instances = true;    // group instanceable prims into prototypes.

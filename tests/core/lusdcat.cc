@@ -67,6 +67,13 @@ static void emit_crate_limit_hint(const std::string &err,
   }
 }
 
+static void emit_unloadable_layer_hint(const std::string &err) {
+  if (err.find("exists but could not be loaded") == std::string::npos) return;
+  std::fprintf(stderr,
+               "ERR : hint: --allow-unloadable-layers composes without the "
+               "layers that failed\n");
+}
+
 // One-shot flattening can spend seconds destroying the composed Stage after
 // its output is already closed. Keep this opt-in: _Exit skips all remaining
 // destructors and atexit handlers, so it is suitable only after a successful
@@ -333,6 +340,7 @@ int main(int argc, char **argv) {
   enum class OutputFormat { Auto, USDA, USDC };
   OutputFormat output_format = OutputFormat::Auto;
   int parse_threads = -1;  // explicit CLI hint overrides the environment
+  bool allow_unloadable_layers = false;
   size_t max_crate_elements = 0;  // explicit trusted-dataset override only
   size_t max_memory_bytes = 0;    // zero leaves each mode's existing defaults
   // USDA parse fast paths (default on; byte-identical, serial fallback).
@@ -397,6 +405,8 @@ int main(int argc, char **argv) {
       flatten = true;
     } else if (std::strcmp(argv[i], "--rewrite-layer") == 0) {
       rewrite_layer = true;
+    } else if (std::strcmp(argv[i], "--allow-unloadable-layers") == 0) {
+      allow_unloadable_layers = true;
     } else if (std::strcmp(argv[i], "--compose-only") == 0) {
       compose_only = true;
       flatten = true;
@@ -597,6 +607,7 @@ int main(int argc, char **argv) {
                          "[--overlap-plan-write] "
                          "[--prepared-log-mib N] "
                          "[--fast-exit] "
+                         "[--allow-unloadable-layers] "
                          "[--aousd-strict] "
                          "[--max-crate-elements N] "
                          "[--max-memory-mib N] "
@@ -808,6 +819,9 @@ int main(int argc, char **argv) {
     set_crate_limits(opts.usdc_limits, opts.max_array_elements);
     if (max_memory_bytes) opts.max_layer_memory = max_memory_bytes;
     opts.strict_aousd_conformance = aousd_strict;
+    // Output without a layer that is there but unreadable loses data, so it is
+    // an error. The provenance dump reports what did compose.
+    opts.error_when_layer_load_fails = !allow_unloadable_layers && !dump_pcp;
     if (!variant_fallbacks.empty()) opts.variant_fallbacks = variant_fallbacks;
     opts.usda_parse_options.strict_aousd_conformance = aousd_strict;
     opts.usda_parse_options.async_arrays = async_arrays;
@@ -865,6 +879,7 @@ int main(int argc, char **argv) {
         emit_lines(err.empty() ? std::string("low-memory flatten failed") : err,
                    "ERR : ");
         emit_crate_limit_hint(res.error + "\n" + err, max_crate_elements);
+        emit_unloadable_layer_hint(warn + "\n" + err);
         return 1;
       }
       if (!err.empty()) emit_lines(err, "WARN : ");
@@ -947,6 +962,7 @@ int main(int argc, char **argv) {
   if (!ok) {
     emit_lines(err.empty() ? std::string("load failed") : err, "ERR : ");
     emit_crate_limit_hint(err, max_crate_elements);
+    emit_unloadable_layer_hint(warn + "\n" + err);
     return 1;
   }
   for (const std::string& path : required_prims) {
