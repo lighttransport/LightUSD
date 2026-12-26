@@ -50,13 +50,20 @@ static void emit_lines(const std::string &msgs, const char *prefix) {
 
 static void emit_crate_limit_hint(const std::string &err,
                                   size_t max_crate_elements) {
-  if (max_crate_elements == 0 &&
-      (err.find("crate table limit") != std::string::npos ||
-       err.find("Too many ") != std::string::npos ||
-       err.find("exceeds max_array_elements") != std::string::npos)) {
+  if (err.find("crate table limit") == std::string::npos &&
+      err.find("Too many ") == std::string::npos &&
+      err.find("exceeds max_array_elements") == std::string::npos) {
+    return;
+  }
+  if (max_crate_elements == 0) {
     std::fprintf(stderr,
                  "ERR : hint: raise --max-crate-elements for large trusted "
                  "USDC files\n");
+  } else {
+    std::fprintf(stderr,
+                 "ERR : hint: raise --max-crate-elements (now %zu) for large "
+                 "trusted USDC files\n",
+                 max_crate_elements);
   }
 }
 
@@ -691,6 +698,7 @@ int main(int argc, char **argv) {
       return 1;
     }
     if (!err.empty()) emit_lines(err, "WARN : ");
+    emit_crate_limit_hint(err, max_crate_elements);
 
     if (output_usdc) {
       USDCWriteOptions options;
@@ -856,9 +864,11 @@ int main(int argc, char **argv) {
         if (!res.error.empty()) emit_lines(res.error, "ERR : ");
         emit_lines(err.empty() ? std::string("low-memory flatten failed") : err,
                    "ERR : ");
+        emit_crate_limit_hint(res.error + "\n" + err, max_crate_elements);
         return 1;
       }
       if (!err.empty()) emit_lines(err, "WARN : ");
+      emit_crate_limit_hint(err, max_crate_elements);
       if (timing) {
         std::fprintf(stderr,
                      "[lusdcat] flatten(low-memory)=%.1fms wrote %zu bytes "
@@ -949,6 +959,7 @@ int main(int argc, char **argv) {
   // Composition errors are accumulated non-fatally; surface them as warnings
   // in flatten mode (the file still loaded).
   if (!err.empty()) emit_lines(err, "WARN : ");
+  emit_crate_limit_hint(err, max_crate_elements);
 
   if (dump_pcp) {
     std::string dump_warn, dump_err;

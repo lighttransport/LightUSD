@@ -10294,6 +10294,17 @@ bool PayloadIntersectsMask(const std::string &payload_path,
   return false;
 }
 
+// The library names its own limit field; name the option that raises it.
+static void AppendArrayLimitHint(const Options &opt, std::string *msg) {
+  if (!msg || msg->find("exceeds max_array_elements") == std::string::npos) {
+    return;
+  }
+  if (msg->back() != '\n') *msg += '\n';
+  *msg += "hint: raise -maxArrayElements (now " +
+          std::to_string(opt.max_array_elements) +
+          ") for large trusted USDC files";
+}
+
 bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
                            std::string *warn, std::string *err,
                            lightusd::ValueClipStageLoader *clip_loader) {
@@ -10346,6 +10357,7 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   if (!session.OpenFile(opt.input, session_options)) {
     if (warn) *warn = session.GetWarning();
     if (err) *err = session.GetError();
+    AppendArrayLimitHint(opt, err);
     return false;
   }
   if (!opt.mask.empty()) {
@@ -10418,6 +10430,7 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   }
   *stage = std::move(*taken);
   if (warn) *warn = session.GetWarning();
+  AppendArrayLimitHint(opt, warn);
   if (err) err->clear();
   return true;
 }

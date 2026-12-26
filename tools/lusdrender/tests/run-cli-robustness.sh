@@ -96,6 +96,21 @@ cat > "$TMP/missing.usda" <<'USDA'
 def Xform "World" (references = @absent.usda@</Asset>) {}
 USDA
 expect_clean_failure "missing referenced geometry" "$TMP/missing.usda" "$TMP/x.png" -rtPreview -w 16 -height 16
+# A refused array must name the option that raises the limit. The binary layer
+# holds one compressed 200-element array.
+CRATE="$SCRIPT_DIR/data/array-limit-200.usdc"
+cat > "$TMP/array-ref.usda" <<USDA
+#usda 1.0
+def Xform "World" (references = @$CRATE@</World>) {}
+USDA
+for input in "$CRATE" "$TMP/array-ref.usda"; do
+  expect_clean_failure "over-limit array in $input" "$input" "$TMP/x.png" -w 16 -height 16 -maxArrayElements 100
+  grep -q "exceeds max_array_elements" "$TMP/log" || fail "unexpected array limit error: $(cat "$TMP/log")"
+  grep -q "hint: raise -maxArrayElements (now 100)" "$TMP/log" \
+    || fail "the array limit error does not name the option: $(cat "$TMP/log")"
+  run_timeout 60 "$LUSDRENDER" "$input" "$TMP/x.png" -w 16 -height 16 -maxArrayElements 200 > "$TMP/log" 2>&1 \
+    || fail "raising -maxArrayElements did not load $input: $(cat "$TMP/log")"
+done
 expect_clean_failure "-w 2000000000" "$TMP/tri.usda" "$TMP/x.png" -w 2000000000
 expect_clean_failure "-height 2000000000" "$TMP/tri.usda" "$TMP/x.png" -height 2000000000
 expect_clean_failure "-samples 2000000000" "$TMP/tri.usda" "$TMP/x.png" -samples 2000000000

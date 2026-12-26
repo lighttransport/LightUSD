@@ -50,6 +50,23 @@ def main():
         run("--parse-threads", "nonsense", source, ok=False)
         run("-l", "--max-crate-elements", 1, crate, ok=False)
         run("-l", "--max-crate-elements", 1024, crate)
+        # A refused array must name the option that raises the limit.
+        big = root / "big.usda"
+        big.write_text('#usda 1.0\ndef Scope "Big" { int[] a = [%s] }\n'
+                       % ", ".join(str(i % 7) for i in range(200)))
+        packed = root / "big.usdc"
+        run("--rewrite-layer", "--output-format", "usdc", "-o", packed, big)
+        refs = root / "refs.usda"
+        refs.write_text('#usda 1.0\n'
+                        'def "Big" (references = @big.usdc@</Big>) {}\n')
+        hint = b"hint: raise --max-crate-elements (now 100)"
+        result = run("-l", "--max-crate-elements", 100, packed, ok=False)
+        assert b"exceeds max_array_elements" in result.stderr
+        assert hint in result.stderr, result.stderr.decode()
+        result = run("-f", "--max-crate-elements", 100, refs)
+        assert hint in result.stderr, result.stderr.decode()
+        result = run("-l", "--max-crate-elements", 200, packed)
+        assert b"hint:" not in result.stderr
         run("--max-crate-elements", "-1", source, ok=False)
         run("--max-crate-elements", "4294967296", source, ok=False)
         run("--max-memory-mib", "0", source, ok=False)
