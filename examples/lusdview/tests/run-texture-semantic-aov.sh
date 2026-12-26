@@ -898,6 +898,14 @@ sweep_prerender() {
   done
 }
 
+# Show the end of the viewer's output for a failed case. The logs are deleted
+# with $OUT, so an intermittent failure is otherwise impossible to diagnose.
+show_log() {
+  echo "--- last lines of $(basename "$1"):"
+  if [ -s "$1" ]; then tail -n 40 "$1"; else echo "(no output)"; fi
+  echo "---"
+}
+
 case_run() {
   local tag="$1" marker="$2" source="$3" mode="$4" kind="$5" case_id="$6"; shift 6
   local backend_key="$tag"
@@ -935,11 +943,12 @@ case_run() {
     return
   fi
   if grep -q '\[lusdview\]\[error\] load failed:' "$log"; then
-    echo "FAIL: $tag $case_id asset load"; fail=1; return
+    echo "FAIL: $tag $case_id asset load"; show_log "$log"; fail=1; return
   fi
   if ! grep -q "$marker" "$log"; then
     if [ "${backend_available[$backend_key]:-0}" = 1 ]; then
       echo "FAIL: $tag $kind stopped producing its backend marker (exit $run_rc)"
+      show_log "$log"
       fail=1
     else
       backend_unavailable[$backend_key]=1
@@ -954,10 +963,10 @@ case_run() {
   fi
   backend_available[$backend_key]=1
   if [ ! -s "$img" ]; then
-    echo "FAIL: $tag $kind produced no screenshot"; fail=1; return
+    echo "FAIL: $tag $kind produced no screenshot (exit $run_rc)"; show_log "$log"; fail=1; return
   fi
   [[ "$tag" = vk-raster* ]] && grep -Eqi 'llvmpipe|lavapipe|\(cpu, driver|software rasterizer' "$log" && vk_software=1
-  ran=$((ran+1)); probe "$img" "$kind" || { echo "FAIL: $tag $kind"; fail=1; }
+  ran=$((ran+1)); probe "$img" "$kind" || { echo "FAIL: $tag $kind"; show_log "$log"; fail=1; }
   if [ "${LUSDVIEW_SEMANTIC_PACKAGE_PARITY:-1}" != 0 ] &&
      [ "$case_id" = preview-vector ]; then
     local packed="$OUT/$tag-vector-usdz.ppm"
@@ -966,7 +975,7 @@ case_run() {
     else
       run "$@" --config "$OUT/config.json" --size 256x256 --mode normals --frames 4 --view-dir 0,0,-1 --screenshot "$packed" "$OUT/normal.usdz" >"$OUT/$tag-vector-usdz.log" 2>&1
     fi
-    [ -s "$packed" ] && compare "$img" "$packed" || { echo "FAIL: $tag external/USDZ"; fail=1; }
+    [ -s "$packed" ] && compare "$img" "$packed" || { echo "FAIL: $tag external/USDZ"; show_log "$OUT/$tag-vector-usdz.log"; fail=1; }
   fi
   local package=
   case "$case_id" in
@@ -1001,7 +1010,7 @@ case_run() {
     else
       run "$@" --config "$OUT/config.json" --size 256x256 --mode "$mode" --frames 4 --view-dir 0,0,-1 --screenshot "$packed" "$package" >"$OUT/$tag-$case_id-usdz.log" 2>&1
     fi
-    [ -s "$packed" ] && compare "$img" "$packed" || { echo "FAIL: $tag $case_id external/USDZ"; fail=1; }
+    [ -s "$packed" ] && compare "$img" "$packed" || { echo "FAIL: $tag $case_id external/USDZ"; show_log "$OUT/$tag-$case_id-usdz.log"; fail=1; }
   fi
 }
 for loader in ${LUSDVIEW_SEMANTIC_LOADERS:-default}; do
