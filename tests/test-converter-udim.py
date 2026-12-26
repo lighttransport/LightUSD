@@ -240,4 +240,23 @@ with tempfile.TemporaryDirectory(prefix='lightusd-udim-') as directory:
     assert not failed.exists()
     run(converter, str(crossing), str(failed), '--bake-udim', 'dense', '--udim-cross-tile', 'split')
     run(cat, str(failed))
+
+    # Skinned mesh with a sparse blendshape target cloned onto the mesh must
+    # place the clone under the mesh (not at the layer root), rewrite its
+    # pointIndices to all refined vertices, and rebind the mesh to it.
+    skinned_src = directory / 'skinned.usda'
+    skinned_src.write_text(crossing.read_text().replace('  rel material:binding', '''  rel skel:blendShapeTargets = </World/Shape>
+  token[] skel:blendShapes = ["Smile"]
+  rel material:binding''').replace(' def Material "Mat"', ''' def BlendShape "Shape" {
+   int[] pointIndices = [0, 2]
+   vector3f[] offsets = [(0, 0, 0.2), (0, 0, 0.5)]
+  }
+  def Material "Mat"'''))
+    skinned_out = directory / 'skinned.usda.baked.usda'
+    skinned_usdz = directory / 'skinned.usdz'
+    run(converter, str(skinned_src), str(skinned_usdz), '--bake-udim', 'dense', '--udim-cross-tile', 'split')
+    run(cat, '--rewrite-layer', str(skinned_usdz), '-o', str(skinned_out))
+    baked_text = skinned_out.read_text()
+    assert re.search(r'rel skel:blendShapeTargets\s*=\s*</World/Mesh/_udimBlendShape>', baked_text), baked_text
+    assert re.search(r'int\[\] pointIndices\s*=\s*\[0, 1, 2, 3, 4, 5, 6, 7, 8\]', baked_text), baked_text
 print('PASS: native grid/dense UDIM pixels, edits, output formats and failure controls')
