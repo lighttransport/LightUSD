@@ -471,6 +471,13 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
             AddIssue(ErrorCode::InvalidAssetPath, arc.asset_path,
                      "Failed to load arc asset: " + arc.asset_path, err);
           }
+          if (options.error_when_layer_load_fails &&
+              resolver->Resolve(evaluated_asset_path, anchor,
+                                !options.strict_aousd_conformance).exists) {
+            AddIssue(ErrorCode::LayerLoadFailed, arc.asset_path,
+                     "Referenced layer exists but could not be loaded: " +
+                         arc.asset_path, err);
+          }
           return;
         }
         arc_id = resolver->ResolvePath(

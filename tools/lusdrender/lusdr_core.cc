@@ -10295,13 +10295,13 @@ bool PayloadIntersectsMask(const std::string &payload_path,
 }
 
 // The library names its own limit field; name the option that raises it.
-static void AppendArrayLimitHint(const Options &opt, std::string *msg) {
+static void AppendArrayLimitHint(uint64_t limit, std::string *msg) {
   if (!msg || msg->find("exceeds max_array_elements") == std::string::npos) {
     return;
   }
   if (msg->back() != '\n') *msg += '\n';
   *msg += "hint: raise -maxArrayElements (now " +
-          std::to_string(opt.max_array_elements) +
+          std::to_string(limit) +
           ") for large trusted USDC files";
 }
 
@@ -10357,7 +10357,7 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   if (!session.OpenFile(opt.input, session_options)) {
     if (warn) *warn = session.GetWarning();
     if (err) *err = session.GetError();
-    AppendArrayLimitHint(opt, err);
+    AppendArrayLimitHint(opt.max_array_elements, err);
     return false;
   }
   if (!opt.mask.empty()) {
@@ -10373,7 +10373,13 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
     const lightusd::ResolverConfig resolver_config = session_options.resolver;
     const std::string input = opt.input;
     const auto clip_limits = session_options.load.limits;
-    *clip_loader = [resolver_config, dependencies, input, clip_limits](
+    // Curves drop a clip error, so warn here, once per file.
+    struct ClipWarnings {
+      std::mutex mu;
+      std::set<std::string> files;
+    };
+    auto reported = std::make_shared<ClipWarnings>();
+    *clip_loader = [resolver_config, dependencies, input, clip_limits, reported](
         const std::string &asset, lightusd::Stage *clip_stage,
         std::string *clip_warn, std::string *clip_err) {
       if (!clip_stage) return false;
@@ -10405,13 +10411,26 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
       lightusd::StageSessionOptions clip_options;
       clip_options.load.input_policy = lightusd::InputPolicy::Trusted;
       clip_options.load.limits = clip_limits;
+      // As for the stage: the crate and composition caps are separate.
+      clip_options.load.usdc_options.crate_options.max_array_elements =
+          clip_limits.max_array_elements;
+      clip_options.composition.max_array_elements =
+          clip_limits.max_array_elements;
       clip_options.resolver = resolver_config;
       clip_options.composition.load_payloads = true;
       clip_options.composition.error_when_asset_not_found = true;
       lightusd::StageSession clip_session;
       if (!clip_session.OpenFile(resolved, clip_options)) {
         if (clip_warn) *clip_warn = clip_session.GetWarning();
-        if (clip_err) *clip_err = clip_session.GetError();
+        std::string message = clip_session.GetError();
+        AppendArrayLimitHint(clip_limits.max_array_elements, &message);
+        {
+          std::lock_guard<std::mutex> lock(reported->mu);
+          if (reported->files.insert(resolved).second)
+            std::cerr << "WARN: value clip not loaded: " << resolved << ": "
+                      << message << "\n";
+        }
+        if (clip_err) *clip_err = message;
         return false;
       }
       auto taken = clip_session.CloseAndTakeStage();
@@ -10430,7 +10449,7 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   }
   *stage = std::move(*taken);
   if (warn) *warn = session.GetWarning();
-  AppendArrayLimitHint(opt, warn);
+  AppendArrayLimitHint(opt.max_array_elements, warn);
   if (err) err->clear();
   return true;
 }

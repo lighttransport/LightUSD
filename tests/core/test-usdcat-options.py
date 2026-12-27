@@ -63,8 +63,53 @@ def main():
         result = run("-l", "--max-crate-elements", 100, packed, ok=False)
         assert b"exceeds max_array_elements" in result.stderr
         assert hint in result.stderr, result.stderr.decode()
-        result = run("-f", "--max-crate-elements", 100, refs)
-        assert hint in result.stderr, result.stderr.decode()
+        # Flattening must not drop a layer that exists but cannot be loaded.
+        subs = root / "subs.usda"
+        subs.write_text('#usda 1.0\n( subLayers = [@big.usdc@] )\n')
+        payload = root / "payload.usda"
+        payload.write_text('#usda 1.0\n'
+                           'def "Big" (payload = @big.usdc@</Big>) {}\n')
+        out = root / "out.usdc"
+        low = ("--memory-profile", "low")
+        usdc = ("--output-format", "usdc", "-o", out)
+        modes = [("-f",), ("-f", *usdc), ("-f", *low, *usdc),
+                 ("-f", *low, "--batch-prims", 1, *usdc), ("--compose-only",)]
+        for scene in (refs, subs, payload):
+            for mode in modes:
+                args = (*mode, "--max-crate-elements", 100, scene)
+                result = run(*args, ok=False)
+                assert hint in result.stderr, result.stderr.decode()
+                assert b"exists but could not be loaded" in result.stderr
+                assert b"--allow-unloadable-layers" in result.stderr
+                assert not out.exists(), mode
+                result = run("--allow-unloadable-layers", *args)
+                assert hint in result.stderr, result.stderr.decode()
+                out.unlink(missing_ok=True)
+                run(*mode, scene)
+                out.unlink(missing_ok=True)
+        # Text that does not parse counts too; a missing file does not, nor
+        # does a broken layer that the composed scene never reaches.
+        (root / "broken.usda").write_text("#usda 1.0\ndef {{{\n")
+        for asset, ok in (("broken.usda", False), ("absent.usda", True)):
+            scene = root / "asset.usda"
+            scene.write_text('#usda 1.0\ndef "Big" (references = @%s@</Big>) {}\n'
+                             % asset)
+            run("-f", scene, ok=ok)
+        unused = root / "unused.usda"
+        unused.write_text("""#usda 1.0
+def "Big" (
+    variants = { string v = "a" }
+    prepend variantSets = "v"
+)
+{
+    variantSet "v" = {
+        "a" { int kept = 1 }
+        "b" (references = @broken.usda@</Big>) { }
+    }
+}
+""")
+        run("-f", unused)
+        run("-f", "--defer-payloads", "--max-crate-elements", 100, payload)
         result = run("-l", "--max-crate-elements", 200, packed)
         assert b"hint:" not in result.stderr
         run("--max-crate-elements", "-1", source, ok=False)

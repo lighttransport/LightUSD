@@ -395,6 +395,12 @@ bool Cache::Impl::AppendLayerAndSublayers(LayerStack &st, std::shared_ptr<Layer>
       } else {
         AddIssue(ErrorCode::InvalidAssetPath, sub_id,
                  "Failed to load sublayer: " + sub_id, warn);
+        if (options.error_when_layer_load_fails &&
+            resolver->Resolve(sub, anchor,
+                              !options.strict_aousd_conformance).exists) {
+          AddIssue(ErrorCode::LayerLoadFailed, sub_id,
+                   "Sublayer exists but could not be loaded: " + sub_id, err);
+        }
         if (options.error_when_asset_not_found) return false;
       }
     }

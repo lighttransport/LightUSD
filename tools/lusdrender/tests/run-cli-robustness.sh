@@ -111,6 +111,52 @@ for input in "$CRATE" "$TMP/array-ref.usda"; do
   run_timeout 60 "$LUSDRENDER" "$input" "$TMP/x.png" -w 16 -height 16 -maxArrayElements 200 > "$TMP/log" 2>&1 \
     || fail "raising -maxArrayElements did not load $input: $(cat "$TMP/log")"
 done
+# Value clips obey the same option. The curve's points exist only in the clip,
+# which also holds one array just over the default limit.
+CLIP="$SCRIPT_DIR/data/array-limit-clip.usdc"
+cat > "$TMP/clip.usda" <<USDA
+#usda 1.0
+(defaultPrim = "World"; upAxis = "Y")
+def Xform "World" (
+    clips = {
+        dictionary default = {
+            asset[] assetPaths = [@$CLIP@]
+            asset manifestAssetPath = @./manifest.usda@
+            string primPath = "/World"
+            double2[] active = [(0, 0)]
+            double2[] times = [(0, 0), (1, 1)]
+        }
+    }
+) {
+    def BasisCurves "Hair" {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2]
+        float[] widths = [0.4] (interpolation = "constant")
+    }
+    def Mesh "Back" {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(-1, -1, -1), (1, -1, -1), (0, 1, -1)]
+    }
+}
+USDA
+cat > "$TMP/manifest.usda" <<'USDA'
+#usda 1.0
+def Xform "World" {
+    def BasisCurves "Hair" {
+        point3f[] points.timeSamples = { 0: [(0, 0, 0)] }
+    }
+}
+USDA
+run_timeout 60 "$LUSDRENDER" "$TMP/clip.usda" "$TMP/clip-refused.png" -rtPreview -w 32 -height 32 -timecode 0 > "$TMP/log" 2>&1 \
+  || fail "a refused value clip stopped the render: $(cat "$TMP/log")"
+grep -q "value clip not loaded" "$TMP/log" && grep -q "hint: raise -maxArrayElements" "$TMP/log" \
+  || fail "a refused value clip was not reported: $(cat "$TMP/log")"
+run_timeout 60 "$LUSDRENDER" "$TMP/clip.usda" "$TMP/clip-loaded.png" -rtPreview -w 32 -height 32 -timecode 0 -maxArrayElements 300000000 > "$TMP/log" 2>&1 \
+  || fail "a raised limit did not render the value clip: $(cat "$TMP/log")"
+if grep -q "value clip not loaded" "$TMP/log" || cmp -s "$TMP/clip-refused.png" "$TMP/clip-loaded.png"; then
+  fail "-maxArrayElements did not reach the value clip: $(cat "$TMP/log")"
+fi
 expect_clean_failure "-w 2000000000" "$TMP/tri.usda" "$TMP/x.png" -w 2000000000
 expect_clean_failure "-height 2000000000" "$TMP/tri.usda" "$TMP/x.png" -height 2000000000
 expect_clean_failure "-samples 2000000000" "$TMP/tri.usda" "$TMP/x.png" -samples 2000000000

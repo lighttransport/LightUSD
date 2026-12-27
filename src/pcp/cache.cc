@@ -85,9 +85,12 @@ bool Cache::BuildStage(Stage *stage, std::string *warn, std::string *err,
   bool ok = impl_->BuildStage(stage, warn, err, preview_callback);
   // A failed reference must not turn a strict load into a successful partial
   // stage. Diagnostics are recorded even when the caller omits `err`.
-  if (ok && impl_->options.error_when_asset_not_found) {
+  const bool strict_missing = impl_->options.error_when_asset_not_found;
+  const bool strict_load = impl_->options.error_when_layer_load_fails;
+  if (ok && (strict_missing || strict_load)) {
     for (const auto &issue : GetCompositionIssues()) {
-      if (issue.code == ErrorCode::InvalidAssetPath) {
+      if ((strict_missing && issue.code == ErrorCode::InvalidAssetPath) ||
+          (strict_load && issue.code == ErrorCode::LayerLoadFailed)) {
         ok = false;
         break;
       }
