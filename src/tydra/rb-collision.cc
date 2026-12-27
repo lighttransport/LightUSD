@@ -771,7 +771,6 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
 
   float min_overlap = FLT_MAX;
   TydraPhysVec3 best_axis = tp_v3(0,0,0);
-  int best_idx = -1;
 
   /* Test 6 face axes (3 from A, 3 from B) */
   int ai;
@@ -787,7 +786,6 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
     if (overlap < min_overlap) {
       min_overlap = overlap;
       best_axis = axis;
-      best_idx = ai;
       if (tp_v3_dot(d, axis) < 0) best_axis = tp_v3_negate(best_axis);
     }
   }
@@ -803,8 +801,27 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
     if (overlap < min_overlap) {
       min_overlap = overlap;
       best_axis = axis;
-      best_idx = 3 + ai;
       if (tp_v3_dot(d, axis) < 0) best_axis = tp_v3_negate(best_axis);
+    }
+  }
+
+  /* The 9 edge-edge axes: without them, boxes that only an edge pair separates
+   * are reported as touching, and edge contacts get too large a depth. */
+  for (ai = 0; ai < 9; ai++) {
+    TydraPhysVec3 axis = tp_v3_cross(axA[ai / 3], axB[ai % 3]);
+    float len = tp_v3_length(axis);
+    if (len < 1e-4f) continue; /* Parallel edges: a face axis covers this. */
+    axis = tp_v3_scale(axis, 1.0f / len);
+    float overlap = -tp_absf(tp_v3_dot(d, axis));
+    for (int k = 0; k < 3; k++) {
+      overlap += tp_absf(tp_v3_dot(axA[k], axis)) * heAf[k]
+               + tp_absf(tp_v3_dot(axB[k], axis)) * heBf[k];
+    }
+    if (overlap < 0) return 0;
+    /* Prefer a face axis on a near tie, so resting contacts do not flicker. */
+    if (overlap < min_overlap - 1e-4f) {
+      min_overlap = overlap;
+      best_axis = tp_v3_dot(d, axis) < 0 ? tp_v3_negate(axis) : axis;
     }
   }
 
@@ -813,7 +830,6 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
   contacts[0].point = contact_pt;
   contacts[0].normal = tp_v3_negate(best_axis); /* best_axis is A to B */
   contacts[0].depth = min_overlap;
-  (void)best_idx;
   return 1;
 }
 

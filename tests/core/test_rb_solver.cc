@@ -663,6 +663,30 @@ static void cylinder_contact_test() {
   }
 }
 
+static TydraPhysQuat turn(float x, float y, float z, float angle) {
+  TydraPhysQuat q = tp_q_identity();
+  const float s = sinf(angle / 2);
+  q.x = x * s; q.y = y * s; q.z = z * s; q.w = cosf(angle / 2);
+  return q;
+}
+
+
+// Crossed edges: only an edge-edge axis separates these boxes or gives their
+// depth. Each reaches sqrt(0.5) toward the other along Y.
+static void box_edge_contact_test() {
+  const TydraPhysCollider box = make_box_collider(0.5f, 0.5f, 0.5f, 0);
+  const float quarter = 0.785398163f, reach = 1.41421356f;
+  TydraPhysTransform a = xform_id(), b = xform_id();
+  a.rotation = turn(0, 0, 1, quarter);
+  b.rotation = turn(1, 0, 0, quarter);
+  TydraPhysContact c[8];
+  b.position = tp_v3(0, reach + 0.05f, 0);
+  TEST_CHECK(tydra_phys_narrow_phase(&box, &a, &box, &b, c, 8) == 0);
+  b.position = tp_v3(0, reach - 0.1f, 0);
+  const int n = tydra_phys_narrow_phase(&box, &a, &box, &b, c, 8);
+  TEST_CHECK(n >= 1 && fabsf(c[0].depth - 0.1f) < 1e-3f && c[0].normal.y < -0.99f);
+}
+
 // Body 0 is static, body 1 dynamic, no gravity.
 static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
   init_test_world(world, buf);
@@ -679,13 +703,6 @@ static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
     b.flags = 0;
     tydra_phys_add_body(world, &b);
   }
-}
-
-static TydraPhysQuat turn(float x, float y, float z, float angle) {
-  TydraPhysQuat q = tp_q_identity();
-  const float s = sinf(angle / 2);
-  q.x = x * s; q.y = y * s; q.z = z * s; q.w = cosf(angle / 2);
-  return q;
 }
 
 // A joint that starts out of alignment or beyond its limit comes back (the
@@ -771,6 +788,7 @@ static void separation_and_bounce_test() {
 int main() {
   normal_direction_test();
   cylinder_contact_test();
+  box_edge_contact_test();
   joint_correction_test();
   slider_limit_test();
   separation_and_bounce_test();
