@@ -1,13 +1,12 @@
 name: iOS
 
 on:
-  # Allows manual build verification on any branch/tag (e.g. physics-2026)
+  # Not run on pull requests: hosted macOS runners are often unavailable. Use a
+  # manual run to check a branch before merging.
   workflow_dispatch:
   push:
     branches: [ main ]
     tags: [ 'v*.*.*' ]
-  pull_request:
-    branches: [ main, dev ]
 
 jobs:
 
