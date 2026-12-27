@@ -691,6 +691,53 @@ static int32_t cylinder_vs_plane(const TydraPhysCollider *cc,
   return count;
 }
 
+/* Sphere vs cylinder. The normal points from the cylinder to the sphere. */
+static int32_t sphere_vs_cylinder(const TydraPhysCollider *cs,
+                                  const TydraPhysTransform *ws,
+                                  const TydraPhysCollider *cc,
+                                  const TydraPhysTransform *wc,
+                                  TydraPhysContact *contacts,
+                                  int32_t max_contacts) {
+  if (max_contacts < 1) return 0;
+
+  float sr = cs->shape.data.sphere.radius;
+  float r  = cc->shape.data.cylinder.radius;
+  float hh = cc->shape.data.cylinder.half_height;
+
+  TydraPhysVec3 p = tp_xform_point(tp_xform_inverse(*wc), ws->position);
+  float radial = sqrtf(p.x * p.x + p.z * p.z);
+
+  /* Closest point of the solid cylinder to the sphere centre (local). */
+  float k = radial > r ? r / radial : 1.0f;
+  TydraPhysVec3 q = tp_v3(p.x * k, tp_clampf(p.y, -hh, hh), p.z * k);
+
+  TydraPhysVec3 d = tp_v3_sub(p, q);
+  float dist = tp_v3_length(d);
+  TydraPhysVec3 n;
+  float depth;
+  if (dist > TP_EPSILON) {
+    n = tp_v3_scale(d, 1.0f / dist);
+    depth = sr - dist;
+  } else if (r - radial < hh - tp_absf(p.y)) {
+    /* Centre inside, nearest the side wall. */
+    n = radial > TP_EPSILON ? tp_v3(p.x / radial, 0.0f, p.z / radial)
+                            : tp_v3(1.0f, 0.0f, 0.0f);
+    q = tp_v3(n.x * r, p.y, n.z * r);
+    depth = sr + r - radial;
+  } else {
+    /* Centre inside, nearest a cap. */
+    n = tp_v3(0.0f, p.y >= 0.0f ? 1.0f : -1.0f, 0.0f);
+    q.y = n.y * hh;
+    depth = sr + hh - tp_absf(p.y);
+  }
+  if (depth <= 0.0f) return 0;
+
+  contacts[0].normal = tp_xform_vector(*wc, n);
+  contacts[0].depth  = depth;
+  contacts[0].point  = tp_xform_point(*wc, q);
+  return 1;
+}
+
 /* Box vs box (SAT on oriented boxes) */
 static int32_t box_vs_box(const TydraPhysCollider *ca,
                           const TydraPhysTransform *wa,
@@ -1077,8 +1124,55 @@ typedef struct {
   float dist;
 } EpaFace;
 
-/* Compute the outward normal and distance to origin for an EPA face. */
-static void epa_face_init(EpaFace *f, const GjkVertex *verts) {
+/* Grow a GJK simplex that stopped early (the origin on a point, edge or face,
+ * which aligned shapes produce) into a tetrahedron with volume for EPA. */
+static int gjk_complete_simplex(const TydraPhysShape *sa, const TydraPhysTransform *xa,
+                                const TydraPhysShape *sb, const TydraPhysTransform *xb,
+                                GjkSimplex *s) {
+  const TydraPhysVec3 axes[3] = {tp_v3(1, 0, 0), tp_v3(0, 1, 0), tp_v3(0, 0, 1)};
+  while (s->count < 4) {
+    TydraPhysVec3 dirs[6];
+    int num_dirs = 0;
+    TydraPhysVec3 edge = tp_v3(0, 0, 0), face = tp_v3(0, 0, 0);
+    if (s->count == 2) edge = tp_v3_normalize(tp_v3_sub(s->pts[1].v, s->pts[0].v));
+    if (s->count == 3)
+      face = tp_v3_normalize(tp_v3_cross(tp_v3_sub(s->pts[1].v, s->pts[0].v),
+                                         tp_v3_sub(s->pts[2].v, s->pts[0].v)));
+    if (s->count == 3) {
+      dirs[num_dirs++] = face;
+      dirs[num_dirs++] = tp_v3_negate(face);
+    } else {
+      for (int i = 0; i < 3; i++) {
+        TydraPhysVec3 d = s->count == 2 ? tp_v3_cross(edge, axes[i]) : axes[i];
+        dirs[num_dirs++] = d;
+        dirs[num_dirs++] = tp_v3_negate(d);
+      }
+    }
+
+    int added = 0;
+    for (int i = 0; i < num_dirs && !added; i++) {
+      if (tp_v3_length_sq(dirs[i]) < 1e-8f) continue;
+      GjkVertex p;
+      p.v = gjk_support_diff(sa, xa, sb, xb, dirs[i], &p.sup_a, &p.sup_b);
+      TydraPhysVec3 off = tp_v3_sub(p.v, s->pts[0].v);
+      float away;
+      if (s->count == 1) away = tp_v3_length(off);
+      else if (s->count == 2) away = tp_v3_length(tp_v3_cross(off, edge));
+      else away = tp_absf(tp_v3_dot(off, face));
+      if (away > 1e-4f) {
+        s->pts[s->count++] = p;
+        added = 1;
+      }
+    }
+    if (!added) return 0;
+  }
+  return 1;
+}
+
+/* Compute the normal and the signed distance to the origin of an EPA face,
+ * oriented away from a point inside the polytope. The origin cannot be used
+ * for that: it lies on a face when the shapes are aligned. */
+static void epa_face_init(EpaFace *f, const GjkVertex *verts, TydraPhysVec3 inside) {
   TydraPhysVec3 ab = tp_v3_sub(verts[f->b].v, verts[f->a].v);
   TydraPhysVec3 ac = tp_v3_sub(verts[f->c].v, verts[f->a].v);
   f->normal = tp_v3_cross(ab, ac);
@@ -1089,7 +1183,7 @@ static void epa_face_init(EpaFace *f, const GjkVertex *verts) {
     f->normal = tp_v3(0, 1, 0);
   }
   f->dist = tp_v3_dot(f->normal, verts[f->a].v);
-  if (f->dist < 0) {
+  if (tp_v3_dot(f->normal, tp_v3_sub(verts[f->a].v, inside)) < 0) {
     /* Flip winding so normal faces away from origin. */
     int tmp = f->b;
     f->b = f->c;
@@ -1113,9 +1207,9 @@ static int epa_penetration(const TydraPhysShape *sa, const TydraPhysTransform *x
   int num_faces = 0;
 
   /* Initialize with the GJK tetrahedron (must have 4 points). */
-  if (simplex->count < 4) {
-    /* Shouldn't happen if GJK reported intersection with a full simplex.
-     * Fall back to a default. */
+  GjkSimplex full = *simplex;
+  if (!gjk_complete_simplex(sa, xa, sb, xb, &full)) {
+    /* The shapes have no volume between them. */
     *out_normal = tp_v3(0, 1, 0);
     *out_depth = 0.0f;
     *out_point_a = xa->position;
@@ -1125,8 +1219,11 @@ static int epa_penetration(const TydraPhysShape *sa, const TydraPhysTransform *x
 
   int i;
   for (i = 0; i < 4; i++) {
-    verts[num_verts++] = simplex->pts[i];
+    verts[num_verts++] = full.pts[i];
   }
+  const TydraPhysVec3 inside = tp_v3_scale(
+      tp_v3_add(tp_v3_add(verts[0].v, verts[1].v), tp_v3_add(verts[2].v, verts[3].v)),
+      0.25f);
 
   /* Build 4 faces of the tetrahedron. */
   int face_indices[4][3] = {
@@ -1140,7 +1237,7 @@ static int epa_penetration(const TydraPhysShape *sa, const TydraPhysTransform *x
     faces[num_faces].a = face_indices[i][0];
     faces[num_faces].b = face_indices[i][1];
     faces[num_faces].c = face_indices[i][2];
-    epa_face_init(&faces[num_faces], verts);
+    epa_face_init(&faces[num_faces], verts, inside);
     num_faces++;
   }
 
@@ -1166,7 +1263,9 @@ static int epa_penetration(const TydraPhysShape *sa, const TydraPhysTransform *x
     float new_dist = tp_v3_dot(new_pt, search_dir);
 
     if (new_dist - min_dist < EPA_TOLERANCE) {
-      /* Converged. Compute contact from the closest face. */
+      /* Converged. A negative distance means the origin is outside: the
+       * shapes are apart (GJK stopped on a short search direction). */
+      if (min_dist < -EPA_TOLERANCE) return 0;
       *out_normal = faces[closest].normal;
       *out_depth  = min_dist;
 
@@ -1304,7 +1403,7 @@ static int epa_penetration(const TydraPhysShape *sa, const TydraPhysTransform *x
       faces[num_faces].a = edges[i].a;
       faces[num_faces].b = edges[i].b;
       faces[num_faces].c = new_idx;
-      epa_face_init(&faces[num_faces], verts);
+      epa_face_init(&faces[num_faces], verts, inside);
       num_faces++;
     }
   }
@@ -1463,6 +1562,10 @@ int32_t tydra_phys_narrow_phase(const TydraPhysCollider *col_a,
 
     case SHAPE_PAIR(TYDRA_PHYS_SHAPE_CAPSULE, TYDRA_PHYS_SHAPE_PLANE):
       num = capsule_vs_plane(ca, pwa, cb, pwb, contacts, max_contacts);
+      break;
+
+    case SHAPE_PAIR(TYDRA_PHYS_SHAPE_SPHERE, TYDRA_PHYS_SHAPE_CYLINDER):
+      num = sphere_vs_cylinder(ca, pwa, cb, pwb, contacts, max_contacts);
       break;
 
     case SHAPE_PAIR(TYDRA_PHYS_SHAPE_PLANE, TYDRA_PHYS_SHAPE_CYLINDER):

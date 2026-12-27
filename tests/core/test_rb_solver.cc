@@ -595,8 +595,6 @@ static void normal_direction_test() {
   const TydraPhysTransform a = xform_at(0, 0, 0), b = xform_at(0.8f, 0, 0);
   for (const TydraPhysCollider& ca : shapes)
     for (const TydraPhysCollider& cb : shapes) {
-      // The general (GJK/EPA) path is not reliable yet for aligned cylinders.
-      if (ca.shape.type == TYDRA_PHYS_SHAPE_CYLINDER && cb.shape.type == TYDRA_PHYS_SHAPE_CYLINDER) continue;
       TydraPhysContact c[8];
       const int n = tydra_phys_narrow_phase(&ca, &a, &cb, &b, c, 8);
       if (n < 1 || c[0].normal.x > -0.7f)
@@ -613,6 +611,55 @@ static void normal_direction_test() {
     TEST_CHECK(n >= 1 && c[0].normal.z > 0.99f && fabsf(c[0].depth - 0.1f) < 1e-3f);
     n = tydra_phys_narrow_phase(&plane, &origin, &s, &at, c, 8);
     TEST_CHECK(n >= 1 && c[0].normal.z < -0.99f && fabsf(c[0].depth - 0.1f) < 1e-3f);
+  }
+}
+
+// Cylinder contacts that used to be missed or too deep: shapes sharing an axis
+// (the general path stops on a flat simplex) and a sphere at an angle.
+static void cylinder_contact_test() {
+  TydraPhysCollider cyl = make_sphere_collider(0.5f, 0);
+  cyl.shape.type = TYDRA_PHYS_SHAPE_CYLINDER;
+  cyl.shape.data.cylinder.radius = 0.5f;
+  cyl.shape.data.cylinder.half_height = 0.5f;
+  TydraPhysCollider capsule = make_sphere_collider(0.25f, 1);
+  capsule.shape.type = TYDRA_PHYS_SHAPE_CAPSULE;
+  capsule.shape.data.capsule.radius = 0.25f;
+  capsule.shape.data.capsule.half_height = 0.25f;
+  struct Case { TydraPhysCollider other; float x, y, z, depth; };
+  const Case cases[] = {
+      // Stacked on the cylinder axis (local Y).
+      {make_sphere_collider(0.25f, 1), 0, 0.65f, 0, 0.1f},
+      {make_box_collider(0.5f, 0.5f, 0.5f, 1), 0, 0.9f, 0, 0.1f},
+      {capsule, 0, 0.9f, 0, 0.1f},
+      {cyl, 0, 0.9f, 0, 0.1f},
+      // Side by side.
+      {make_sphere_collider(0.25f, 1), 0.65f, 0, 0, 0.1f},
+      {capsule, 0.65f, 0, 0, 0.1f},
+      {cyl, 0.9f, 0, 0, 0.1f},
+      // Over the rim: the closest point is (0.5, 0.5, 0).
+      {make_sphere_collider(0.25f, 1), 0.6f, 0.6f, 0, 0.25f - 0.141421f},
+      // Centre on the axis, inside.
+      {make_sphere_collider(0.25f, 1), 0, 0, 0, 0.75f},
+  };
+  const TydraPhysTransform origin = xform_id();
+  for (const Case& k : cases) {
+    const TydraPhysTransform at = xform_at(k.x, k.y, k.z);
+    for (int swap = 0; swap < 2; ++swap) {
+      TydraPhysContact c[8];
+      const int n = swap ? tydra_phys_narrow_phase(&k.other, &at, &cyl, &origin, c, 8)
+                         : tydra_phys_narrow_phase(&cyl, &origin, &k.other, &at, c, 8);
+      TEST_CHECK(n >= 1 && fabsf(c[0].depth - k.depth) < 5e-3f);
+      // The normal points from the second shape to the first.
+      const float toward = (swap ? 1.0f : -1.0f) *
+                           (c[0].normal.x * k.x + c[0].normal.y * k.y + c[0].normal.z * k.z);
+      if (n >= 1 && (k.x != 0 || k.y != 0 || k.z != 0)) TEST_CHECK(toward > 0);
+    }
+    // Just apart: no contact.
+    if (k.x != 0 || k.y != 0 || k.z != 0) {
+      const TydraPhysTransform away = xform_at(k.x * 1.6f, k.y * 1.6f, k.z * 1.6f);
+      TydraPhysContact c[8];
+      TEST_CHECK(tydra_phys_narrow_phase(&cyl, &origin, &k.other, &away, c, 8) == 0);
+    }
   }
 }
 
@@ -723,6 +770,7 @@ static void separation_and_bounce_test() {
 
 int main() {
   normal_direction_test();
+  cylinder_contact_test();
   joint_correction_test();
   slider_limit_test();
   separation_and_bounce_test();
