@@ -464,6 +464,19 @@ static int32_t sphere_vs_box(const TydraPhysCollider *cs,
   return 1;
 }
 
+/* Contact normal for capsule centre lines that touch, where the offset between
+ * them gives no direction: the shortest way out is perpendicular to both axes,
+ * never along one. `toward` picks the sign. Pass axis_b = axis_a for a sphere. */
+static TydraPhysVec3 capsule_side_normal(TydraPhysVec3 axis_a, TydraPhysVec3 axis_b,
+                                         TydraPhysVec3 toward) {
+  TydraPhysVec3 n = tp_v3_cross(axis_a, axis_b);
+  if (tp_v3_length_sq(n) < 1e-8f) {
+    n = tp_v3_cross(axis_a, tp_absf(axis_a.x) < 0.9f ? tp_v3(1, 0, 0) : tp_v3(0, 1, 0));
+  }
+  n = tp_v3_normalize(n);
+  return tp_v3_dot(n, toward) < 0.0f ? tp_v3_negate(n) : n;
+}
+
 /* Capsule vs Sphere. */
 static int32_t capsule_vs_sphere(const TydraPhysCollider *cc,
                                  const TydraPhysTransform *wc,
@@ -501,12 +514,13 @@ static int32_t capsule_vs_sphere(const TydraPhysCollider *cc,
   float dist = sqrtf(dist_sq);
   TydraPhysContact *c = &contacts[0];
 
-  if (dist > TP_EPSILON) {
+  if (dist > 1e-5f) {
     /* Normal from capsule toward sphere. But convention: normal from B to A.
      * Here capsule=A, sphere=B, so normal from sphere to capsule. */
     c->normal = tp_v3_scale(diff, -1.0f / dist);
   } else {
-    c->normal = tp_v3(0, 1, 0);
+    const TydraPhysVec3 axis = tp_xform_vector(*wc, tp_v3(0, 1, 0));
+    c->normal = capsule_side_normal(axis, axis, tp_v3_sub(wc->position, ws->position));
   }
 
   c->depth = sum_r - dist;
@@ -548,10 +562,12 @@ static int32_t capsule_vs_capsule(const TydraPhysCollider *ca,
   float dist = sqrtf(dist_sq);
   TydraPhysContact *c = &contacts[0];
 
-  if (dist > TP_EPSILON) {
+  if (dist > 1e-5f) {
     c->normal = tp_v3_scale(diff, 1.0f / dist);
   } else {
-    c->normal = tp_v3(0, 1, 0);
+    c->normal = capsule_side_normal(tp_xform_vector(*wa, tp_v3(0, 1, 0)),
+                                    tp_xform_vector(*wb, tp_v3(0, 1, 0)),
+                                    tp_v3_sub(wa->position, wb->position));
   }
 
   c->depth = sum_r - dist;

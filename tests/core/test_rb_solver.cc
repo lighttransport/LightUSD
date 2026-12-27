@@ -687,6 +687,33 @@ static void box_edge_contact_test() {
   TEST_CHECK(n >= 1 && fabsf(c[0].depth - 0.1f) < 1e-3f && c[0].normal.y < -0.99f);
 }
 
+// Centre lines that touch give no offset direction: push sideways, not along
+// the capsule (local Y).
+static void capsule_axis_contact_test() {
+  TydraPhysCollider capsule = make_sphere_collider(0.5f, 0);
+  capsule.shape.type = TYDRA_PHYS_SHAPE_CAPSULE;
+  capsule.shape.data.capsule.radius = 0.5f;
+  capsule.shape.data.capsule.half_height = 0.5f;
+  const TydraPhysCollider sphere = make_sphere_collider(0.25f, 1);
+  const TydraPhysTransform origin = xform_id(), on_axis = xform_at(0, 0.3f, 0);
+  TydraPhysTransform crossed = xform_id();
+  crossed.rotation = turn(1, 0, 0, 1.570796327f);  // along Z
+  struct Case { const TydraPhysCollider* other; TydraPhysTransform at; float depth; };
+  const Case cases[] = {{&sphere, on_axis, 0.75f}, {&capsule, on_axis, 1.0f}, {&capsule, crossed, 1.0f}};
+  for (const Case& k : cases) {
+    for (int swap = 0; swap < 2; ++swap) {
+      TydraPhysContact c[8];
+      const int n = swap ? tydra_phys_narrow_phase(k.other, &k.at, &capsule, &origin, c, 8)
+                         : tydra_phys_narrow_phase(&capsule, &origin, k.other, &k.at, c, 8);
+      TEST_CHECK(n >= 1 && fabsf(c[0].depth - k.depth) < 1e-3f && fabsf(c[0].normal.y) < 1e-3f);
+    }
+  }
+  // Crossed capsules part along the axis perpendicular to both (X).
+  TydraPhysContact c[8];
+  const int n = tydra_phys_narrow_phase(&capsule, &origin, &capsule, &crossed, c, 8);
+  TEST_CHECK(n >= 1 && fabsf(c[0].normal.x) > 0.99f);
+}
+
 // Body 0 is static, body 1 dynamic, no gravity.
 static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
   init_test_world(world, buf);
@@ -789,6 +816,7 @@ int main() {
   normal_direction_test();
   cylinder_contact_test();
   box_edge_contact_test();
+  capsule_axis_contact_test();
   joint_correction_test();
   slider_limit_test();
   separation_and_bounce_test();
