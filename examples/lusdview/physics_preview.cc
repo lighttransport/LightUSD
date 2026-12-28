@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 
 #include "lightusd-physics-c.h"
 #include "lightusd-render-c.h"
@@ -205,6 +206,29 @@ TydraPhysVec3 Axis(lightusd_prim p, const char* fallback) {
          : axis == "Y" ? tp_v3(0, 1, 0)
                        : tp_v3(0, 0, 1);
 }
+bool IsColliderGeometry(const std::string& type) {
+  return type == "Mesh" || type == "Cube" || type == "Sphere" ||
+         type == "Capsule" || type == "Cylinder" || type == "Plane";
+}
+// Exporters such as Blender apply PhysicsCollisionAPI to an Xform above the
+// geometry. Returns the geometry below `root`, in scene order, leaving out
+// subtrees that carry their own collider or rigid body.
+std::vector<lightusd_prim> GeometryBelow(
+    lightusd_prim root, const std::set<std::string>& owners) {
+  std::vector<lightusd_prim> found, pending{root};
+  while (!pending.empty()) {
+    const lightusd_prim p = pending.back();
+    pending.pop_back();
+    for (size_t i = lightusd_prim_child_count(p); i > 0; --i) {
+      const lightusd_prim child = lightusd_prim_child(p, i - 1);
+      if (!owners.count(PublicString(lightusd_prim_path(child))))
+        pending.push_back(child);
+    }
+    if (IsColliderGeometry(PublicString(lightusd_prim_type_name(p))))
+      found.push_back(p);
+  }
+  return found;
+}
 std::string Target(lightusd_prim p, const char* name) {
   if (lightusd_rel_target_count(p, name) != 1) return {};
   return PublicString(lightusd_rel_target(p, name, 0));
@@ -334,15 +358,31 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
     next->paths.push_back(path);
     next->poses.push_back(pose);
   }
+  // Prims that keep their own collision shapes.
+  std::set<std::string> owners;
+  for (const auto& record : records)
+    if (record.groups & ((uint64_t(1) << LIGHTUSD_PHYSICS_COLLIDERS) |
+                         (uint64_t(1) << LIGHTUSD_PHYSICS_RIGID_BODIES)))
+      owners.insert(PublicString(record.prim_path));
   for (const auto& record : records) {
     if (!(record.groups & (uint64_t(1) << LIGHTUSD_PHYSICS_COLLIDERS)))
       continue;
     const auto p = prim(record);
     if (Number(input, p, "physics:collisionEnabled", time, 1) <= 0.0f) continue;
-    const std::string path = PublicString(record.prim_path),
-                      type = PublicString(record.type_name);
+    // Collision settings and materials come from `p`, shapes from `g`.
+    std::vector<lightusd_prim> shapes{p};
+    const std::string recordType = PublicString(record.type_name);
+    if (recordType == "Xform" || recordType == "Scope" || recordType.empty()) {
+      shapes = GeometryBelow(p, owners);
+      if (shapes.empty())
+        return Fail(error, "Collider has no geometry: " +
+                               PublicString(record.prim_path));
+    }
+    for (const lightusd_prim g : shapes) {
+    const std::string path = PublicString(lightusd_prim_path(g)),
+                      type = PublicString(lightusd_prim_type_name(g));
     Pose pose;
-    if (!ReadPose(input, p, time, &pose))
+    if (!ReadPose(input, g, time, &pose))
       return Fail(error, "Unsupported collider transform: " + path);
     TydraPhysCollider col{};
     col.body_index = -1;
@@ -386,20 +426,20 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
     col.dynamic_friction =
         Number(input, p, "physics:dynamicFriction", time, 0.5f);
     col.restitution = Number(input, p, "physics:restitution", time, 0.3f);
-    const float radius = std::max(1e-6f, Number(input, p, "radius", time, 1));
+    const float radius = std::max(1e-6f, Number(input, g, "radius", time, 1));
     if (type == "Sphere") {
       col.shape.type = TYDRA_PHYS_SHAPE_SPHERE;
       col.shape.data.sphere.radius =
           radius * std::max({pose.scale[0], pose.scale[1], pose.scale[2]});
     } else if (type == "Cube") {
       const float half =
-          std::max(1e-6f, Number(input, p, "size", time, 2)) * 0.5f;
+          std::max(1e-6f, Number(input, g, "size", time, 2)) * 0.5f;
       col.shape.type = TYDRA_PHYS_SHAPE_BOX;
       col.shape.data.box.half_extents = tp_v3(
           half * pose.scale[0], half * pose.scale[1], half * pose.scale[2]);
     } else if (type == "Mesh") {
       float minimum[3], maximum[3];
-      if (!MeshBounds(input, p, time, minimum, maximum))
+      if (!MeshBounds(input, g, time, minimum, maximum))
         return Fail(error,
                     "Mesh collider needs finite bounds within the diagnostic "
                     "point limit: " +
@@ -421,17 +461,17 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
                                 tp_v3(center[0], center[1], center[2])));
     } else if (type == "Plane") {
       col.shape.type = TYDRA_PHYS_SHAPE_PLANE;
-      col.shape.data.plane.normal = Axis(p, "Z");
+      col.shape.data.plane.normal = Axis(g, "Z");
       col.shape.data.plane.offset = 0;
     } else if (type == "Capsule" || type == "Cylinder") {
-      const auto axis = Axis(p, "Z");
+      const auto axis = Axis(g, "Z");
       const int longitudinal =
           axis.x != 0.0f ? 0 : (axis.y != 0.0f ? 1 : 2);
       const float axial = pose.scale[longitudinal],
                   radial = std::max(pose.scale[(longitudinal + 1) % 3],
                                     pose.scale[(longitudinal + 2) % 3]);
       const float height =
-          std::max(0.0f, Number(input, p, "height", time, 2)) * 0.5f * axial;
+          std::max(0.0f, Number(input, g, "height", time, 2)) * 0.5f * axial;
       if (type == "Capsule") {
         col.shape.type = TYDRA_PHYS_SHAPE_CAPSULE;
         col.shape.data.capsule = {radius * radial, height};
@@ -455,8 +495,8 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
     const float maxScale =
         std::max({pose.scale[0], pose.scale[1], pose.scale[2]});
     if (!std::isfinite(radius * maxScale) ||
-        !std::isfinite(Number(input, p, "height", time, 2) * maxScale) ||
-        !std::isfinite(Number(input, p, "size", time, 2) * maxScale))
+        !std::isfinite(Number(input, g, "height", time, 2) * maxScale) ||
+        !std::isfinite(Number(input, g, "size", time, 2) * maxScale))
       return Fail(error, "Collider dimensions overflow at " + path);
     const int id = tydra_phys_add_collider(&next->world, &col);
     if (id < 0)
@@ -465,6 +505,7 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
       auto& body = next->bodies[static_cast<size_t>(col.body_index)];
       if (!body.collider_count) body.collider_start = id;
       ++body.collider_count;
+    }
     }
   }
   // Solver collider ranges are contiguous per body; preserve deterministic

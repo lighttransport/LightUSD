@@ -148,6 +148,55 @@ def Mesh "Mesh" (prepend apiSchemas=["PhysicsRigidBodyAPI","PhysicsCollisionAPI"
   CHECK(preview.world().colliders[0].local_pose.position.x == 4);
   CHECK(preview.world().colliders[0].local_pose.position.y == 6);
   CHECK(preview.world().colliders[0].local_pose.position.z == 8);
+  // Blender puts the collision API on the Xform above each mesh.
+  const char* grouped = R"USD(#usda 1.0
+def Xform "Body" (prepend apiSchemas=["PhysicsRigidBodyAPI","PhysicsCollisionAPI","PhysicsMaterialAPI"]) {
+ float physics:staticFriction=0.9
+ double3 xformOp:translate=(0,0,5)
+ uniform token[] xformOpOrder=["xformOp:translate"]
+ def Mesh "Box" {
+  point3f[] points=[(-1,-1,-1),(1,1,1)]
+ }
+ def Xform "Group" {
+  def Sphere "Ball" {
+   double radius=2
+   double3 xformOp:translate=(3,0,0)
+   uniform token[] xformOpOrder=["xformOp:translate"]
+  }
+ }
+ def Cube "Own" (prepend apiSchemas=["PhysicsCollisionAPI"]) {}
+}
+def Xform "Floor" (prepend apiSchemas=["PhysicsCollisionAPI"]) {
+ def Plane "Plane" {
+  uniform token axis="Z"
+ }
+}
+)USD";
+  lightusd::api::Stage groupedStage;
+  CHECK(groupedStage.load_from_memory(reinterpret_cast<const uint8_t*>(grouped),
+                                      std::strlen(grouped)) == LIGHTUSD_OK);
+  CHECK(preview.initialize(groupedStage.get(), 0, &error));
+  CHECK(preview.world().num_bodies == 2);
+  // Mesh, nested Sphere, the Cube once, and the static Plane.
+  CHECK(preview.world().num_colliders == 4);
+  CHECK(preview.world().bodies[0].collider_count == 3);
+  int spheres = 0;
+  for (int i = 0; i < preview.world().num_colliders; ++i) {
+    const auto& col = preview.world().colliders[i];
+    if (col.shape.type != TYDRA_PHYS_SHAPE_SPHERE) continue;
+    ++spheres;
+    CHECK(col.body_index == 0 && col.local_pose.position.x == 3);
+    CHECK(col.shape.data.sphere.radius == 2);
+    CHECK(std::fabs(col.static_friction - 0.9f) < 1e-6f);
+  }
+  CHECK(spheres == 1);
+  const char* empty = R"USD(#usda 1.0
+def Xform "Nothing" (prepend apiSchemas=["PhysicsCollisionAPI"]) {}
+)USD";
+  lightusd::api::Stage emptyStage;
+  CHECK(emptyStage.load_from_memory(reinterpret_cast<const uint8_t*>(empty),
+                                    std::strlen(empty)) == LIGHTUSD_OK);
+  CHECK(!preview.initialize(emptyStage.get(), 0, &error));
   preview.clear();
   CHECK(preview.stage() == nullptr);
   CHECK(preview.world().num_bodies == 0);
