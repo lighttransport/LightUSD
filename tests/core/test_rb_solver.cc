@@ -764,6 +764,61 @@ static void joint_correction_test() {
   }
 }
 
+/* Bodies that start at different angles, with joint rotations to match, must
+ * stay as they are; errors are measured between the joint frames. */
+static void joint_frame_test() {
+  const TydraPhysJointType types[] = {TYDRA_PHYS_JOINT_FIXED,
+                                      TYDRA_PHYS_JOINT_SLIDER,
+                                      TYDRA_PHYS_JOINT_HINGE};
+  const TydraPhysQuat qa = turn(0, 1, 0, 0.7f), qb = turn(1, 0, 0, -1.1f);
+  const TydraPhysQuat frame = turn(0, 0, 1, 0.4f);
+  auto apart = [](TydraPhysQuat a, TydraPhysQuat b) {
+    const TydraPhysQuat d = tp_q_mul(tp_q_conjugate(a), b);
+    return 2 * atan2f(sqrtf(d.x * d.x + d.y * d.y + d.z * d.z), fabsf(d.w));
+  };
+  for (TydraPhysJointType type : types) {
+    for (int axis = 0; axis < 3; ++axis) {
+      const TydraPhysVec3 local =
+          tp_v3(axis == 0 ? 1.0f : 0.0f, axis == 1 ? 1.0f : 0.0f,
+                axis == 2 ? 1.0f : 0.0f);
+      /* twist: start past the hinge limit, around the hinge axis */
+      for (int twist = 0; twist < (type == TYDRA_PHYS_JOINT_HINGE ? 2 : 1);
+           ++twist) {
+        TydraPhysWorld world;
+        TestWorldBuffers buf;
+        init_pair(&world, &buf, 0);
+        const TydraPhysVec3 wa = tp_q_rotate(frame, local);
+        world.bodies[0].xform.rotation = qa;
+        world.bodies[1].xform.rotation =
+            twist ? tp_q_mul(turn(wa.x, wa.y, wa.z, 0.9f), qb) : qb;
+        TydraPhysJoint j;
+        memset(&j, 0, sizeof(j));
+        j.type = type;
+        j.body_a = 0;
+        j.body_b = 1;
+        j.axis = local;
+        j.local_anchor_a = j.local_anchor_b = xform_id();
+        j.local_anchor_a.rotation = tp_q_mul(tp_q_conjugate(qa), frame);
+        j.local_anchor_b.rotation = tp_q_mul(tp_q_conjugate(qb), frame);
+        j.limit_enabled = twist;
+        j.lower_limit = -0.5f;
+        j.upper_limit = 0.5f;
+        tydra_phys_add_joint(&world, &j);
+        for (int i = 0; i < 60; ++i) tydra_phys_step(&world);
+        const float moved =
+            apart(world.bodies[0].xform.rotation, qa) +
+            apart(world.bodies[1].xform.rotation, qb);
+        /* 0.9 rad of twist has to come back to the 0.5 rad limit, not to 0 */
+        const bool ok = twist ? moved > 0.47f && moved < 0.52f : moved < 0.01f;
+        if (!ok)
+          std::cerr << "joint type " << type << " axis " << axis << " twist "
+                    << twist << " moved " << moved << "\n";
+        TEST_CHECK(ok);
+      }
+    }
+  }
+}
+
 static void slider_limit_test() {
   TydraPhysWorld world;
   TestWorldBuffers buf;
@@ -898,6 +953,7 @@ int main() {
   box_stack_test();
   joint_chain_test();
   joint_correction_test();
+  joint_frame_test();
   slider_limit_test();
   separation_and_bounce_test();
   rb_capacity_scratch_test();
