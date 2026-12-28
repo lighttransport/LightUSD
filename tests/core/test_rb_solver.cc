@@ -732,8 +732,8 @@ static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
   }
 }
 
-// A joint that starts out of alignment or beyond its limit comes back (the
-// solver corrects a tenth of the error per second).
+// A joint that starts out of alignment or beyond its limit comes back within a
+// second.
 static void joint_correction_test() {
   struct Case { TydraPhysJointType type; TydraPhysVec3 tilt; bool limit; };
   const Case cases[] = {{TYDRA_PHYS_JOINT_FIXED, tp_v3(0, 0, 1), false}, {TYDRA_PHYS_JOINT_SLIDER, tp_v3(0, 1, 0), false},
@@ -756,7 +756,7 @@ static void joint_correction_test() {
     j.lower_limit = -0.5f;
     j.upper_limit = 0.5f;
     tydra_phys_add_joint(&world, &j);
-    for (int i = 0; i < 3000; ++i) tydra_phys_step(&world);
+    for (int i = 0; i < 60; ++i) tydra_phys_step(&world);
     const TydraPhysQuat q = world.bodies[1].xform.rotation;
     const float angle = 2 * atan2f(sqrtf(q.x * q.x + q.y * q.y + q.z * q.z), fabsf(q.w));
     if (angle > (k.limit ? 0.52f : 0.02f)) std::cerr << "joint type " << k.type << " angle " << angle << "\n";
@@ -817,6 +817,50 @@ static void box_stack_test() {
   }
 }
 
+// Links of a hanging chain stay together.
+static void joint_chain_test() {
+  TydraPhysWorld world;
+  TestWorldBuffers buf;
+  init_test_world(&world, &buf);
+  world.gravity = tp_v3(0, 0, -9.81f);
+  world.timestep = 1.0f / 60.0f;
+  const int links = MAX_BODIES - 1 < MAX_JOINTS ? MAX_BODIES - 1 : MAX_JOINTS;
+  for (int i = 0; i <= links; ++i) {
+    TydraPhysBody b;
+    tydra_phys_body_default(&b);
+    b.body_type = i ? TYDRA_PHYS_BODY_DYNAMIC : TYDRA_PHYS_BODY_STATIC;
+    b.inverse_mass = i ? 1.0f : 0.0f;
+    b.local_inv_inertia = i ? tp_v3(6, 6, 6) : tp_v3(0, 0, 0);
+    b.xform.position = tp_v3(0.5f * i, 0, 0);
+    b.xform.rotation = tp_q_identity();
+    if (i) b.flags |= TYDRA_PHYS_BODY_FLAG_GRAVITY;
+    tydra_phys_add_body(&world, &b);
+  }
+  for (int i = 0; i < links; ++i) {
+    TydraPhysJoint j;
+    memset(&j, 0, sizeof(j));
+    j.type = TYDRA_PHYS_JOINT_BALL;
+    j.body_a = i;
+    j.body_b = i + 1;
+    j.local_anchor_a = j.local_anchor_b = xform_id();
+    j.local_anchor_a.position = tp_v3(0.25f, 0, 0);
+    j.local_anchor_b.position = tp_v3(-0.25f, 0, 0);
+    TEST_ASSERT(tydra_phys_add_joint(&world, &j) >= 0);
+  }
+  float worst = 0;
+  for (int step = 0; step < 600; ++step) {
+    tydra_phys_step(&world);
+    for (int i = 0; i < links; ++i) {
+      const TydraPhysVec3 gap = tp_v3_sub(
+          tp_xform_point(world.bodies[i].xform, tp_v3(0.25f, 0, 0)),
+          tp_xform_point(world.bodies[i + 1].xform, tp_v3(-0.25f, 0, 0)));
+      worst = fmaxf(worst, tp_v3_length(gap));
+    }
+  }
+  if (!(worst < 0.2f)) std::cerr << "chain of " << links << " gap " << worst << "\n";
+  TEST_CHECK(worst < 0.2f);
+}
+
 static void separation_and_bounce_test() {
   {  // overlapping boxes move apart
     TydraPhysWorld world;
@@ -852,6 +896,7 @@ int main() {
   box_edge_contact_test();
   capsule_axis_contact_test();
   box_stack_test();
+  joint_chain_test();
   joint_correction_test();
   slider_limit_test();
   separation_and_bounce_test();
