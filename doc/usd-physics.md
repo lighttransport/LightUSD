@@ -1067,6 +1067,7 @@ Registered in the `APISchemas::APIName` enum (`src/core/composition-types.hh`):
 - ~30 unit tests in `tests/unit/unit-physics.cc` covering the concrete prim types, UsdPhysics/mjcPhysics/Newton API schemas, pprint roundtrip, and Tydra JSON export
 - `tests/usda/physics-*.usda` synthetic test files for USDA/USDC roundtrip
 - Blender export roundtrip test asset: `models/blender-physics.usda`
+  (joint frames corrected by hand, not re-exported)
 - Native importers: `python/tests/` (import, profiles, soft bodies, tendons,
   textures, components), `tests/core/` CTest, the `fuzz_core_import`
   libFuzzer harness

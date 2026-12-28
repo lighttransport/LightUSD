@@ -614,6 +614,7 @@ def "Joints"
         rel physics:body1 = </root/Bob>
         bool physics:jointEnabled = 1
         point3f physics:localPos0 = (0, 0, 0)
+        quatf physics:localRot0 = (0.939692621, 0, -0.342020143, 0)
         point3f physics:localPos1 = (-0.9641814, 0, 1.1490669)
     }
 
@@ -627,7 +628,8 @@ def "Joints"
         rel physics:body1 = </root/Arm>
         bool physics:jointEnabled = 1
         point3f physics:localPos0 = (0, 0, 0)
-        point3f physics:localPos1 = (-0.9641814, 0, 1.1490664)
+        point3f physics:localPos1 = (-1.4772114, 0, 0.2604721)
+        quatf physics:localRot1 = (0.939692621, 0, -0.342020143, 0)
         float physics:lowerLimit = -90
         float physics:upperLimit = 90
     }
