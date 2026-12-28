@@ -783,6 +783,40 @@ static void slider_limit_test() {
   TEST_CHECK(world.bodies[1].xform.position.x < 1.05f && world.bodies[1].xform.position.x > 0);
 }
 
+// A box needs contacts under its own footprint: with one point midway between
+// the centres it fell through a wide ground box when off its centre.
+static void box_stack_test() {
+  TydraPhysWorld world;
+  TestWorldBuffers buf;
+  init_test_world(&world, &buf);
+  world.gravity = tp_v3(0, 0, -9.81f);
+  world.timestep = 1.0f / 60.0f;
+  // Ground, then an off-centre stack of three with shifted upper boxes.
+  const TydraPhysVec3 at[4] = {tp_v3(0, 0, -0.5f), tp_v3(2, 1, 0.5f),
+                               tp_v3(2.3f, 1, 1.5f), tp_v3(2.1f, 1.2f, 2.5f)};
+  for (int i = 0; i < 4; ++i) {
+    TydraPhysBody b;
+    tydra_phys_body_default(&b);
+    b.body_type = i ? TYDRA_PHYS_BODY_DYNAMIC : TYDRA_PHYS_BODY_STATIC;
+    b.inverse_mass = i ? 1.0f : 0.0f;
+    b.local_inv_inertia = i ? tp_v3(6, 6, 6) : tp_v3(0, 0, 0);
+    b.xform.position = at[i];
+    b.xform.rotation = tp_q_identity();
+    if (i) b.flags |= TYDRA_PHYS_BODY_FLAG_GRAVITY;
+    tydra_phys_add_body(&world, &b);
+    TydraPhysCollider c = i ? make_box_collider(0.5f, 0.5f, 0.5f, i)
+                            : make_box_collider(5, 5, 0.5f, i);
+    c.restitution = 0;
+    tydra_phys_add_collider(&world, &c);
+  }
+  for (int i = 0; i < 600; ++i) tydra_phys_step(&world);
+  for (int i = 1; i < 4; ++i) {
+    const TydraPhysVec3 p = world.bodies[i].xform.position;
+    TEST_CHECK(fabsf(p.x - at[i].x) < 0.05f && fabsf(p.y - at[i].y) < 0.05f &&
+               fabsf(p.z - at[i].z) < 0.05f);
+  }
+}
+
 static void separation_and_bounce_test() {
   {  // overlapping boxes move apart
     TydraPhysWorld world;
@@ -817,6 +851,7 @@ int main() {
   cylinder_contact_test();
   box_edge_contact_test();
   capsule_axis_contact_test();
+  box_stack_test();
   joint_correction_test();
   slider_limit_test();
   separation_and_bounce_test();
