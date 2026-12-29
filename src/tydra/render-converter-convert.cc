@@ -6,6 +6,7 @@
 #include "schema/usd-vol.hh"
 #include "schema/usd-geom-camera.hh"
 #include "render-converter-internal.hh"
+#include "render-extract.hh"
 #include "render-converter-prop-ids.hh"
 #include "render-converter-assembly.hh"
 #include "render-converter-material-finalize.hh"
@@ -20,12 +21,7 @@
 #include "schema/usd-shade.hh"
 #include "schema/usd-skel.hh"
 #include "types/type-info.hh"
-#include "fast-mikktspace.hh"
-#include "mikktspace-tangent.hh"
 #include "shape-to-mesh.hh"
-#include "tangent-quantize.hh"
-#include "tsd/tinysubdiv.hh"
-#include "external/mapbox/earcut/earcut.hpp"
 #include <cmath>
 #include <algorithm>
 #include <cstring>

@@ -2,27 +2,10 @@
 // Private conversion algorithms and operation state. Never include from clients.
 #pragma once
 #include "render-converter.hh"
-#include "render-extract.hh"
+#include "render-converter-mesh.hh"
 #include "scene-access.hh"
-#if defined(LIGHTUSD_ENABLE_THREAD)
-#include "tsa-mutex.hh"
-#endif
-
-namespace lightusd {
-namespace tydra {
-
-#if defined(LIGHTUSD_ENABLE_THREAD)
-using ConverterStateMutex = ::lightusd::Mutex;
-using ConverterStateLock = ::lightusd::MutexLockGuard;
-#else
-// The converter is fully serial when threading is disabled. Keep its state
-// lock ABI-free in that configuration so no mutex/thread implementation is
-// pulled into single-threaded or WASM builds.
-struct ConverterStateMutex {};
-struct ConverterStateLock {
-  explicit ConverterStateLock(ConverterStateMutex&) {}
-};
-#endif
+namespace lightusd { namespace tydra {
+struct RenderExtractResult;
 
 // Volumes convert before materials; map their material paths to ids.
 void ResolveVolumeMaterials(RenderScene* scene);
@@ -31,7 +14,7 @@ bool ConvertParticleField(const ::lightusd::Stage& stage,
                           const ::lightusd::UsdPrim& prim, double time,
                           RenderParticleField* out);
 
-class RenderSceneConverter::Impl {
+class RenderSceneConverter::Impl : public MeshConversion {
   friend class RenderSceneConverter;
  public:
   explicit Impl(const ConverterConfig& config = {});
@@ -68,7 +51,6 @@ class RenderSceneConverter::Impl {
   // Individual conversion methods (for custom pipelines)
   bool ConvertRenderableMesh(const Stage& stage, const UsdPrim& prim,
                              RenderMesh* out);
-  bool ConvertMesh(const Stage& stage, const UsdPrim& prim, RenderMesh* out);
   bool ConvertPoints(const Stage& stage, const UsdPrim& prim,
                      RenderPoints* out);
   bool ConvertCurves(const UsdPrim& prim, RenderCurves* out);
@@ -84,11 +66,6 @@ class RenderSceneConverter::Impl {
   bool ConvertSkeleton(const UsdPrim& prim, Skeleton* out);
   bool ConvertAnimation(const ::lightusd::Stage& stage,
                         const UsdPrim& prim, AnimationClip* out);
-
-  // Robustly triangulate an already-populated RenderMesh. Custom/lazy
-  // pipelines can share the converter's earcut, quad-diagonal, winding and
-  // hole handling without constructing a complete RenderScene.
-  bool TriangulateMesh(RenderMesh* mesh, bool corner_remap_only = false);
 
   // Texture loading
   bool LoadTexture(const std::string& asset_path, TextureImage* out);
@@ -118,42 +95,6 @@ class RenderSceneConverter::Impl {
   void ResolvePointInstancers(RenderScene* scene);
   void AssignPointInstanceDrawMaterials(RenderScene* scene);
   void DuplicatePointInstanceMeshes(RenderScene* scene);
-
-  // Extract mesh data directly into chunked arrays
-  bool ConvertGeomPrimitive(const UsdPrim& prim, RenderMesh* out);
-  bool TessellateNurbsPatch(const UsdPrim& prim, std::vector<std::array<float, 3>>* points,
-                            std::vector<int>* face_counts, std::vector<int>* face_indices,
-                            std::vector<std::array<float, 2>>* uvs);
-  bool ExtractMeshGeometry(const UsdPrim& prim, RenderMesh* mesh);
-  bool ExtractMeshTopology(const UsdPrim& prim, RenderMesh* mesh);
-  /// Drop faces with out-of-range (or negative) indices and truncate counts
-  /// that overrun the index buffer; appends a warning when anything changed.
-  /// `repair` (optional) then says how authored per-face / per-corner data maps
-  /// onto the repaired topology.
-  struct TopologyRepair {
-    bool active = false;           // the topology was changed
-    size_t authored_faces = 0;
-    size_t authored_corners = 0;   // authored faceVertexIndices count
-    size_t authored_count_sum = 0; // authored faceVertexCounts total
-    std::vector<uint32_t> kept_faces;    // authored index of each kept face
-    std::vector<uint32_t> kept_corners;  // authored index of each kept corner
-  };
-  void SanitizeMeshTopology(RenderMesh* mesh, TopologyRepair* repair = nullptr);
-  bool ExtractMeshPrimvars(const UsdPrim& prim, RenderMesh* mesh,
-                           bool custom_only = false,
-                           const TopologyRepair* repair = nullptr);
-
-  // Triangulation
-  bool TriangulateFan(const uint32_t* face_vertex_counts, size_t face_count,
-                      const uint32_t* indices, size_t index_count,
-                      UInt32Chunked* out_indices);
-
-  // Normal computation
-  bool ComputeVertexNormals(RenderMesh* mesh);
-  /// Tangent frame (xyzw, w=handedness) from triangulated topology, normals,
-  /// and UVs. Emits vertex tangents for vertex-varying inputs and faceVarying
-  /// tangents when seams/mirrors require per-corner data.
-  bool ComputeVertexTangents(RenderMesh* mesh);
 
   /// Resolve an authored asset path against the directory of the LAYER THAT
   /// AUTHORED IT (`asset_anchor_id`, carried through composition -- see
@@ -192,18 +133,6 @@ class RenderSceneConverter::Impl {
   /// material.
   const RenderScene* color_config_scene_ = nullptr;
 
-  /// Cumulative per-operation memory guard for expensive phases. Chunked
-  /// geometry has an additional exact per-conversion allocation budget.
-  bool BudgetWouldExceed(size_t estimate, const char* phase);
-  /// True when `bytes` of memory that is freed again before returning does not
-  /// fit next to the accounted bytes. Neither charges nor latches the budget.
-  bool ScratchWouldExceed(size_t bytes);
-  /// max_resident_bytes, tightened by max_in_flight_bytes when that is set.
-  size_t OperationByteLimit() const;
-  void ResetOperationState();
-  size_t budget_accounted_bytes_ = 0;
-  bool budget_exceeded_ = false;
-
   // Material extraction
   bool ExtractPreviewSurface(const ::lightusd::Stage& stage,
                              const UsdPrim& shader_prim,
@@ -227,21 +156,6 @@ class RenderSceneConverter::Impl {
                           ShaderParam* out,
                           RenderScene* scene);
 
-  ConverterConfig config_;
-  std::string last_error_;
-  std::vector<std::string> warnings_;
-  std::vector<ConversionDiagnostic> conversion_diagnostics_;
-  // Guards last_error_, warnings_ and the BudgetWouldExceed bookkeeping
-  // (budget_*_ below) for the parallel per-record conversion phases (meshes
-  // today; see the mesh-conversion loop in Convert()). No-op cost on the
-  // serial phases that still call SetLastError()/AddWarning()/
-  // BudgetWouldExceed() from the main thread only.
-  mutable ConverterStateMutex state_mu_;
-  void AddWarning(std::string msg);
-  void AddConversionWarning(const std::string& path, std::string msg,
-                            ConversionDisposition disposition =
-                                ConversionDisposition::Approximated);
-  void SetLastError(std::string msg);
   const RenderScene* image_cache_scene_ = nullptr;
   // Keep only a compact path hash in the transient dedup index.  The
   // resolved path is already retained by RenderScene::images; duplicating it
@@ -277,9 +191,6 @@ class RenderSceneConverter::Impl {
   };
 };
 
-size_t SaturatingAdd(size_t a, size_t b);
-size_t SaturatingMul(size_t a, size_t b);
-bool WouldOverflowSizeMul(size_t a, size_t b);
 GeometryInfo BuildGeometryInfo(const UsdPrim& prim, GeometryKind kind,
                                int32_t id = -1);
 

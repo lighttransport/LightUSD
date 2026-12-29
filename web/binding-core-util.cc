@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
-#include "binding-core-common.hh"
+#include "binding-render-util.hh"
 #include "layer/asset-anchor.hh"
 #include <cstring>
 #include <limits>

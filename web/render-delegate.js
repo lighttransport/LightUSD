@@ -2,7 +2,8 @@
 // Core no longer implements the render API itself. Resolve it once, at module
 // creation, from the independently linked Tydra feature. The classes and every
 // object they own live in the feature's heap; only JS handles cross here.
-{
+// Lean callers keep the native core classes and load optional features explicitly.
+if (!Module['leanCore']) {
   const tydra = await Module.loadFeature('tydra');
   Module.RenderStream = tydra.RenderStream;
   Module.FlattenSession = tydra.FlattenSession;

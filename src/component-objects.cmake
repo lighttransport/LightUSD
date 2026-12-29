@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keep a single installed archive and a single PCH per library. The private
+# object targets can also be built separately for incremental development.
+function(lightusd_component archive component pattern)
+  get_target_property(sources ${archive} SOURCES)
+  set(part)
+  foreach(source IN LISTS sources)
+    if(source MATCHES "${pattern}" AND source MATCHES "[.]cc$")
+      list(APPEND part "${source}")
+      list(REMOVE_ITEM sources "${source}")
+    endif()
+  endforeach()
+  set_property(TARGET ${archive} PROPERTY SOURCES "${sources}")
+  add_library(${component} OBJECT ${part})
+  # Read the final flags, including options set by the embedding project.
+  foreach(prop COMPILE_DEFINITIONS COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_FEATURES)
+    set_property(TARGET ${component} PROPERTY ${prop} "$<TARGET_PROPERTY:${archive},${prop}>")
+  endforeach()
+  if(NOT EMSCRIPTEN)
+    set_target_properties(${component} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  endif()
+  target_sources(${archive} PRIVATE $<TARGET_OBJECTS:${component}>)
+endfunction()
+
+function(lightusd_component_pch owner header)
+  target_precompile_headers(${owner} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${header}>")
+  foreach(component IN LISTS ARGN)
+    target_precompile_headers(${component} REUSE_FROM ${owner})
+  endforeach()
+endfunction()

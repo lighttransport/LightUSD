@@ -1,6 +1,5 @@
-#include "render-converter-internal.hh"
-#include "render-extract.hh"
-#include "scene-access.hh"
+#include "render-converter-state.hh"
+#include <limits>
 
 namespace lightusd {
 namespace tydra {

@@ -3,7 +3,9 @@
 //
 // Tydra - Mesh primvar extraction
 
-#include "render-converter-internal.hh"
+#include "render-converter-mesh.hh"
+#include "render-extract.hh"
+#include "scene-access.hh"
 #include "layer/prim-spec.hh"
 
 #include <algorithm>
@@ -66,7 +68,7 @@ std::vector<T> KeepTuples(::lightusd::ValueArrayView<const T> values,
 
 }  // namespace
 
-bool RenderSceneConverter::Impl::ExtractMeshPrimvars(
+bool MeshConversion::ExtractMeshPrimvars(
     const UsdPrim& prim, RenderMesh* mesh, bool custom_only,
     const TopologyRepair* repair) {
   std::vector<Primvar> primvars = GetPrimvars(prim, config_.time_code);

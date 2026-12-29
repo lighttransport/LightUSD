@@ -3,7 +3,9 @@
 //
 // Tydra - Mesh topology and geometry extraction
 
-#include "render-converter-internal.hh"
+#include "render-extract.hh"
+#include "render-converter-mesh.hh"
+#include "scene-access.hh"
 #include "render-converter-prop-read.hh"
 #include "render-converter-clip.hh"
 
@@ -19,7 +21,7 @@ namespace {
 
 }  // namespace
 
-bool RenderSceneConverter::Impl::ExtractMeshTopology(const UsdPrim& prim, RenderMesh* mesh) {
+bool MeshConversion::ExtractMeshTopology(const UsdPrim& prim, RenderMesh* mesh) {
   // Get face vertex counts
   ValueArrayRead<int32_t> face_counts;
   ReadIntArray(prim, "faceVertexCounts", config_.time_code, &face_counts);
@@ -67,7 +69,7 @@ bool RenderSceneConverter::Impl::ExtractMeshTopology(const UsdPrim& prim, Render
   return true;
 }
 
-bool RenderSceneConverter::Impl::ExtractMeshGeometry(const UsdPrim& prim, RenderMesh* mesh) {
+bool MeshConversion::ExtractMeshGeometry(const UsdPrim& prim, RenderMesh* mesh) {
   ValueArrayRead<float> points;
   ::lightusd::EvalOptions evaluation;
   evaluation.time = ::lightusd::TimeQuery::Numeric(config_.time_code);

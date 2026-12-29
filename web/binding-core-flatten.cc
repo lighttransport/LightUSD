@@ -9,6 +9,8 @@
 // RenderStream contract consumed by web/js/src/lightusd/LightUSDLoader.js for
 // first-stage `backend=core` browser coverage.
 
+#include "binding-core-factory.hh"
+#include <new>
 #include <new>
 #include "binding-core-api.h"
 #include "usdz/material-optimize.hh"
@@ -210,3 +212,8 @@ void FlattenReleaseStep(void* object) {
 }
 }  // namespace web_core
 }  // namespace lightusd
+
+namespace lightusd::web_core {
+void* CreateFlattenSession() { return new (std::nothrow) FlattenSession; }
+void DestroyFlattenSession(void* object) { delete static_cast<FlattenSession*>(object); }
+}  // namespace lightusd::web_core

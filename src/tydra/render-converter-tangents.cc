@@ -3,7 +3,7 @@
 //
 // Tydra - Mesh tangent conversion
 
-#include "render-converter-internal.hh"
+#include "render-converter-mesh.hh"
 #include "core/safe-arithmetic.hh"
 #include <cstring>
 #include "mem-budget.hh"
@@ -19,7 +19,7 @@
 
 namespace lightusd { namespace tydra {
 
-bool RenderSceneConverter::Impl::ComputeVertexTangents(RenderMesh* mesh) {
+bool MeshConversion::ComputeVertexTangents(RenderMesh* mesh) {
   if (!mesh->is_triangulated) {
     if (!TriangulateMesh(mesh)) return false;
   }

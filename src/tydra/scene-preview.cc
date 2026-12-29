@@ -9,7 +9,7 @@
 #include <sstream>
 #include <unordered_map>
 
-#include "external/jsonhpp/nlohmann/json.hpp"
+#include "scene-preview-json.hh"
 #include "../pcp/cache.hh"
 #include "resolver/asset-resolver.hh"
 #include "scene-preview-internal.hh"
@@ -18,7 +18,20 @@ namespace lightusd {
 namespace tydra {
 namespace preview_impl = preview_detail;
 namespace fs = std::filesystem;
-using json = nlohmann::json;
+using json = minijson::Value;
+json preview_detail::ReadPreviewJson(const fs::path& path, size_t limit) {
+  std::error_code ec;
+  const auto size = fs::file_size(path, ec);
+  if (ec || size > limit) return {};
+  std::ifstream file(path, std::ios::binary);
+  std::string text(static_cast<size_t>(size), '\0');
+  if (!file.read(text.data(), static_cast<std::streamsize>(size)) ||
+      file.peek() != std::char_traits<char>::eof()) return {};
+  json value;
+  if (!minijson::Parse(text, &value)) return {};
+  return value;
+}
+
 namespace {
 // Bump when the sampled geometry, colors, lights or cameras of an entry change
 // meaning; it also names the entry and its source index. 5: shared prototypes,
@@ -40,8 +53,8 @@ size_t CellBudget(const ScenePreviewOptions& o) {
 }
 void SortOutputs(json& outputs) {
   std::sort(outputs.begin(), outputs.end(), [](const json& a, const json& b) {
-    return a.at("path").get_ref<const std::string&>() <
-           b.at("path").get_ref<const std::string&>();
+    return *a.at("path").string_ptr() <
+           *b.at("path").string_ptr();
   });
 }
 json FileStamp(const std::string& path) {
@@ -59,7 +72,20 @@ json FileStamp(const std::string& path) {
   if (ec) return json();
   return json{{"path", file},
               {"size", size},
-              {"mtime", time.time_since_epoch().count()}};
+              {"mtime", static_cast<int64_t>(time.time_since_epoch().count())}};
+}
+// A dependency stamp is a closed record. Compare integer timestamps exactly,
+// including positive timestamps decoded as unsigned on some platforms.
+bool SameStamp(const json& a, const json& b) {
+  if (!a.is_object() || !b.is_object() || a.size() != b.size() ||
+      !a["path"].is_string() || !b["path"].is_string() ||
+      *a["path"].string_ptr() != *b["path"].string_ptr()) return false;
+  if (a.contains("missing"))
+    return b["missing"].is_boolean() && b["missing"].get_bool();
+  int64_t at, bt;
+  uint64_t as, bs;
+  return a["size"].as_uint64(&as) && b["size"].as_uint64(&bs) && as == bs &&
+         a["mtime"].as_int64(&at) && b["mtime"].as_int64(&bt) && at == bt;
 }
 // Keep manifest order stable, including package members which share one
 // archive stamp. Match the original stamp when a path is encountered again.
@@ -68,19 +94,19 @@ bool CollectDependencyStamps(const std::set<std::string>& files, json& stamps) {
   index.reserve(stamps.size() + files.size());
   for (size_t i = 0; i < stamps.size(); ++i) {
     const auto path = stamps[i].find("path");
-    if (path == stamps[i].end() || !path->is_string()) return false;
-    index.emplace(path->get_ref<const std::string&>(), i);
+    if (!path || !path->is_string()) return false;
+    index.emplace(*path->string_ptr(), i);
   }
   for (const auto& file : files) {
     auto stamp = FileStamp(file);
     if (stamp.is_null()) continue;
-    auto entry = index.emplace(stamp["path"].get_ref<const std::string&>(),
+    auto entry = index.emplace(*stamp["path"].string_ptr(),
                                stamps.size());
     if (entry.second) stamps.push_back(std::move(stamp));
-    else if (stamps[entry.first->second] != stamp) return false;
+    else if (!SameStamp(stamp, stamps[entry.first->second])) return false;
   }
   for (const auto& stamp : stamps)
-    if (FileStamp(stamp["path"].get_ref<const std::string&>()) != stamp)
+    if (!SameStamp(FileStamp(*stamp["path"].string_ptr()), stamp))
       return false;
   return true;
 }
@@ -119,17 +145,9 @@ std::string Fingerprint(const std::string& source,
   hex << std::hex << preview_impl::Hash(s.str());
   return hex.str();
 }
-json ReadJson(const fs::path& path) {
-  std::error_code ec;
-  if (fs::file_size(path, ec) > (uint64_t(64) << 20) || ec) return json();
-  std::ifstream input(path);
-  if (!input) return json();
-  auto value = json::parse(input, nullptr, false);
-  return value.is_discarded() ? json() : value;
-}
 bool ValidManifest(const json& value) {
   if (!value.is_object() || !value.contains("version") ||
-      !value["version"].is_number_integer() || value["version"] != kVersion ||
+      !value["version"].is_number_integer() || value["version"].get_int64() != kVersion ||
       !value.contains("dependencies") || !value["dependencies"].is_array() ||
       value["dependencies"].empty() || !value.contains("statistics") ||
       !value["statistics"].is_object())
@@ -158,7 +176,7 @@ bool ValidSourceIndex(const fs::path& path, const json& j) {
     return false;
   for (const auto& dep : j["dependencies"])
     if (!dep.is_object() || !dep.contains("path") || !dep["path"].is_string() ||
-        FileStamp(dep["path"].get<std::string>()) != dep)
+        !SameStamp(FileStamp(dep["path"].get<std::string>()), dep))
       return false;
   for (const auto& f : j["outputs"]) {
     if (!f.is_object() || !f.contains("path") || !f["path"].is_string() ||
@@ -329,7 +347,7 @@ ScenePreviewResult ConvertScenePreview(
   const fs::path directory = cache / Fingerprint(source, options);
   json legacy_lighting;
   if (!options.refresh) {
-    const auto manifest = ReadJson(directory / "manifest.json");
+    const auto manifest = preview_detail::ReadPreviewJson(directory / "manifest.json");
     bool valid = ValidManifest(manifest);
     if (options.kind != ScenePreviewKind::Gaussian) {
       valid = valid && manifest.contains("sample_cache") &&
@@ -337,7 +355,7 @@ ScenePreviewResult ConvertScenePreview(
       if (valid) {
         const auto& sampled = manifest["sample_cache"];
         valid = sampled.contains("path") && sampled["path"].is_string() &&
-                FileStamp(sampled["path"].get<std::string>()) == sampled;
+                SameStamp(FileStamp(sampled["path"].get<std::string>()), sampled);
       }
     }
     std::error_code ec;
@@ -346,7 +364,7 @@ ScenePreviewResult ConvertScenePreview(
       for (const auto& dep : manifest["dependencies"]) {
         if (!dep.is_object() || !dep.contains("path") ||
             !dep["path"].is_string() ||
-            FileStamp(dep["path"].get<std::string>()) != dep) {
+            !SameStamp(FileStamp(dep["path"].get<std::string>()), dep)) {
           valid = false;
           break;
         }
@@ -381,8 +399,8 @@ ScenePreviewResult ConvertScenePreview(
     const bool lighting_current =
         manifest.contains("lighting_version") &&
         manifest["lighting_version"].is_number_integer() &&
-        (manifest["lighting_version"] == 2 ||
-         (manifest["lighting_version"] == 1 && !has_emission_sidecar));
+        (manifest["lighting_version"].get_int64() == 2 ||
+         (manifest["lighting_version"].get_int64() == 1 && !has_emission_sidecar));
     if (valid && !lighting_current) {
       if (options.kind == ScenePreviewKind::Gaussian && !options.region_enabled)
         legacy_lighting = manifest;
@@ -440,7 +458,7 @@ ScenePreviewResult ConvertScenePreview(
       return finish();
     }
     const auto manifest =
-        ReadJson(fs::path(sampled.usd_path).parent_path() / "manifest.json");
+        preview_detail::ReadPreviewJson(fs::path(sampled.usd_path).parent_path() / "manifest.json");
     if (!ValidManifest(manifest)) {
       result.error = "sample cache changed during conversion";
       return finish();
@@ -550,12 +568,12 @@ ScenePreviewResult ConvertScenePreview(
     indexed_options.gpu_budget_bytes = uint64_t(2) << 30;
     const fs::path source_index =
         cache / ("source-index-v1-" + Fingerprint(source, indexed_options));
-    const auto index_manifest = ReadJson(source_index / "manifest.json");
+    const auto index_manifest = preview_detail::ReadPreviewJson(source_index / "manifest.json");
     const bool use_index = options.region_enabled && !options.refresh &&
                            ValidSourceIndex(source_index, index_manifest);
     if (use_index) {
       dependencies = index_manifest["dependencies"];
-      const auto base_manifest = ReadJson(
+      const auto base_manifest = preview_detail::ReadPreviewJson(
           fs::path(options.base_preview_path).parent_path() / "manifest.json");
       if (ValidManifest(base_manifest)) {
         const auto& stats = base_manifest["statistics"];
@@ -658,7 +676,7 @@ ScenePreviewResult ConvertScenePreview(
       }
       // A valid index is immutable. Concurrent converters can keep the winner.
       if (!ValidSourceIndex(source_index,
-                            ReadJson(source_index / "manifest.json"))) {
+                            preview_detail::ReadPreviewJson(source_index / "manifest.json"))) {
         fs::remove_all(source_index, ec);
         ec.clear();
         fs::rename(build.source_directory, source_index, ec);
@@ -955,7 +973,7 @@ Build::Build(const ScenePreviewOptions& o, ScenePreviewResult& r, fs::path d)
   if (o.region_enabled && o.kind == ScenePreviewKind::Gaussian &&
       !o.base_preview_path.empty()) {
     const auto manifest =
-        ReadJson(fs::path(o.base_preview_path).parent_path() / "manifest.json");
+        preview_detail::ReadPreviewJson(fs::path(o.base_preview_path).parent_path() / "manifest.json");
     if (ValidManifest(manifest)) {
       const auto retained = manifest["statistics"]["samples"].get<uint64_t>();
       max_cells = std::max(max_cells / 4,

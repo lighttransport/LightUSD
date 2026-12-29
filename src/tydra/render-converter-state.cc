@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Converter operation state and diagnostics (budget tracking, warnings,
 // last-error). Split from render-converter.cc for translation-unit size.
-#include "render-converter-internal.hh"
+#include "render-converter-state.hh"
 
 namespace lightusd {
 namespace tydra {
 
-bool RenderSceneConverter::Impl::BudgetWouldExceed(size_t estimate,
+bool ConversionState::BudgetWouldExceed(size_t estimate,
                                              const char* phase) {
   // Callable from the parallel per-record conversion phases (e.g. mesh
   // conversion, see ConvertMeshesParallel), so budget_*_ bookkeeping and the
@@ -29,7 +29,7 @@ bool RenderSceneConverter::Impl::BudgetWouldExceed(size_t estimate,
   return false;
 }
 
-size_t RenderSceneConverter::Impl::OperationByteLimit() const {
+size_t ConversionState::OperationByteLimit() const {
   size_t limit = config_.limits.max_resident_bytes;
   if (config_.execution.max_in_flight_bytes) {
     limit = std::min(limit, config_.execution.max_in_flight_bytes);
@@ -37,25 +37,25 @@ size_t RenderSceneConverter::Impl::OperationByteLimit() const {
   return limit;
 }
 
-bool RenderSceneConverter::Impl::ScratchWouldExceed(size_t bytes) {
+bool ConversionState::ScratchWouldExceed(size_t bytes) {
   const size_t limit = OperationByteLimit();
   ConverterStateLock lk(state_mu_);
   return bytes > limit || budget_accounted_bytes_ > limit - bytes;
 }
 
-void RenderSceneConverter::Impl::ResetOperationState() {
+void ConversionState::ResetOperationState() {
   warnings_.clear();
   conversion_diagnostics_.clear();
   budget_accounted_bytes_ = 0;
   budget_exceeded_ = false;
 }
 
-void RenderSceneConverter::Impl::AddWarning(std::string msg) {
+void ConversionState::AddWarning(std::string msg) {
   ConverterStateLock lk(state_mu_);
   warnings_.push_back(std::move(msg));
 }
 
-void RenderSceneConverter::Impl::AddConversionWarning(
+void ConversionState::AddConversionWarning(
     const std::string& path, std::string msg,
     ConversionDisposition disposition) {
   ConverterStateLock lk(state_mu_);
@@ -63,7 +63,7 @@ void RenderSceneConverter::Impl::AddConversionWarning(
   warnings_.push_back(std::move(msg));
 }
 
-void RenderSceneConverter::Impl::SetLastError(std::string msg) {
+void ConversionState::SetLastError(std::string msg) {
   ConverterStateLock lk(state_mu_);
   last_error_ = std::move(msg);
 }

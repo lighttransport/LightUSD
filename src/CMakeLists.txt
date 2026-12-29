@@ -168,6 +168,8 @@ set(LIGHTUSD_CORE_SOURCES
     core/mtlx-file.cc
     pcp/load-rules.cc
     pcp/cache.cc
+    pcp/cache-stage.cc
+    pcp/cache-invalidation.cc
 
     pcp/cache-arcs.cc
     pcp/cache-arcs-process.cc
@@ -416,8 +418,6 @@ if(LIGHTUSD_WITH_USDOBJ)
     endif()
 endif()
 if(LIGHTUSD_USE_PCH)
-  target_precompile_headers(lightusd_core PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_LIST_DIR}/pch.hh>")
   # Without this, clang embeds the header mtimes in the PCH and ccache cannot
   # cache any TU that uses it (CI sets the matching CCACHE_SLOPPINESS).
   target_compile_options(lightusd_core PRIVATE
@@ -492,8 +492,21 @@ option(LIGHTUSD_ENABLE_THREAD
     ${LIGHTUSD_THREAD_DEFAULT})
 if(LIGHTUSD_ENABLE_THREAD)
     find_package(Threads REQUIRED)
+    target_sources(lightusd_core PRIVATE pcp/cache-walk.cc pcp/cache-warm.cc
+        parser/value-parser-workers.cc)
     target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_ENABLE_THREAD)
     target_link_libraries(lightusd_core PUBLIC Threads::Threads)
+endif()
+
+include(component-objects.cmake)
+lightusd_component(lightusd_core lightusd_values "(^|/)types/")
+lightusd_component(lightusd_core lightusd_pcp "(^|/)(pcp|composition)/")
+lightusd_component(lightusd_core lightusd_crate "(^|/)crate/")
+lightusd_component(lightusd_core lightusd_usda "(^|/)parser/")
+lightusd_component(lightusd_core lightusd_core_impl ".*")
+if(LIGHTUSD_USE_PCH)
+  lightusd_component_pch(lightusd_values "${CMAKE_CURRENT_LIST_DIR}/pch.hh"
+    lightusd_core_impl lightusd_pcp lightusd_crate lightusd_usda)
 endif()
 
 # Experimental USD-style deferred opinion fill: the pcp composition builds a

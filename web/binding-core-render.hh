@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 #include "asset-uuid.hh"
-#include "binding-core-common.hh"
+#include "binding-render-util.hh"
 #include "core/security-policy.hh"
 #include "resolver/asset-resolver.hh"
 #include "../src/pcp/cache.hh"

@@ -3,7 +3,7 @@
 //
 // Tydra - Mesh triangulation and normals
 
-#include "render-converter-internal.hh"
+#include "render-converter-mesh.hh"
 #include "core/safe-arithmetic.hh"
 #include <cstring>
 #include "external/mapbox/earcut/earcut.hpp"
@@ -23,7 +23,7 @@ constexpr size_t kMaxTriangulationCornerCount = 150'000'000u;
 constexpr uint32_t kEarcutMaxVertices = 16384;
 }  // namespace
 
-bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh,
+bool MeshConversion::TriangulateMesh(RenderMesh* mesh,
                                                  bool corner_remap_only) {
   if (mesh->face_vertex_counts.empty()) return false;
 
@@ -340,7 +340,7 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh,
   return true;
 }
 
-bool RenderSceneConverter::Impl::TriangulateFan(
+bool MeshConversion::TriangulateFan(
     const uint32_t* face_vertex_counts, size_t face_count,
     const uint32_t* indices, size_t index_count,
     UInt32Chunked* out_indices) {
@@ -401,7 +401,7 @@ bool RenderSceneConverter::Impl::TriangulateFan(
 // Normal computation
 //
 
-bool RenderSceneConverter::Impl::ComputeVertexNormals(RenderMesh* mesh) {
+bool MeshConversion::ComputeVertexNormals(RenderMesh* mesh) {
   if (!mesh->is_triangulated && !config_.mesh.triangulate) {
     // Normal generation needs triangles, but the caller explicitly requested
     // polygon output. Chunk-backed copies share the source payload; only the

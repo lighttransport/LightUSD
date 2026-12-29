@@ -2,8 +2,7 @@
 // Copyright 2024-Present Light Transport Entertainment Inc.
 //
 // LightUSD - private CrateWriter implementation body.
-// Included by crate-writer.cc; kept separate to make the public wrapper
-// translation unit navigable while the writer internals are being split.
+// Included only by crate-writer-internal.hh.
 
 // ============================================================
 // CrateWriter Implementation
@@ -660,7 +659,7 @@ private:
           }
         }
         if (!hit) {
-          const XXH128_hash_t digest = StreamDigest(op.block.bytes(), n, &op.block);
+          const Digest digest = StreamDigest(op.block.bytes(), n, &op.block);
           op.digest = digest.low64;
           op.digest2 = digest.high64;
           if (cacheable) {
@@ -866,13 +865,14 @@ private:
     };
     std::vector<Entry> slots;
     size_t used = 0;
-    static size_t Hash(uint64_t id, uint64_t off, uint64_t len) {
+    // Preserve the high shard bits even when size_t is 32 bits (WASM32).
+    static uint64_t Hash(uint64_t id, uint64_t off, uint64_t len) {
       uint64_t h = id * 0x9E3779B97F4A7C15ull;
       h ^= (off + 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2));
       h *= 0xFF51AFD7ED558CCDull;
       h ^= (len + (h << 6) + (h >> 2));
       h ^= h >> 31;
-      return static_cast<size_t>(h);
+      return h;
     }
     void clear() {
       std::vector<Entry>().swap(slots);
@@ -925,7 +925,7 @@ private:
   struct ShardedSourceRanges {
     StreamSourceRangeTable shards[kStreamShards];
     static size_t ShardOf(uint64_t id, uint64_t off, uint64_t len) {
-      return StreamSourceRangeTable::Hash(id, off, len) >> 60;
+      return static_cast<size_t>(StreamSourceRangeTable::Hash(id, off, len) >> 60);
     }
     void clear() { for (StreamSourceRangeTable& t : shards) t.clear(); }
     const uint64_t* find(uint64_t id, uint64_t off, uint64_t len) const {
@@ -988,7 +988,7 @@ private:
     const size_t n = block.size();
     uint64_t h = 0, h2 = 0;
     if (n) {
-      const XXH128_hash_t digest = StreamDigest(block.bytes(), n, &block);
+      const Digest digest = StreamDigest(block.bytes(), n, &block);
       h = digest.low64;
       h2 = digest.high64;
     }
@@ -1178,57 +1178,9 @@ private:
   // digests seeded with the length: the result depends only on the bytes.
   static constexpr size_t kDigestPieceBytes = size_t(4) << 20;
   static constexpr size_t kParallelDigestMinBytes = size_t(32) << 20;
-  XXH128_hash_t StreamDigest(const uint8_t* p, size_t n,
-                             const DataBlock* source = nullptr) const {
-    const bool discard = WindowMappedSources() && source && source->is_ref() &&
-                         source->src->is_mmapped();
-    if (n < kParallelDigestMinBytes) {
-      if (!discard || n < kSourceWindowBytes) {
-        const XXH128_hash_t digest = XXH3_128bits(p, n);
-        if (discard) DropStreamedSourceRange(*source);
-        return digest;
-      }
-      // Streaming XXH3 matches its one-shot digest; only source residency and
-      // read granularity change, never the content-dedup key.
-      XXH3_state_t state;
-      (void)XXH3_128bits_reset(&state);
-      for (size_t at = 0; at < n;) {
-        const size_t count = std::min(kSourceWindowBytes, n - at);
-        (void)XXH3_128bits_update(&state, p + at, count);
-        DropStreamedSourceRange(*source, at, count);
-        at += count;
-      }
-      const XXH128_hash_t digest = XXH3_128bits_digest(&state);
-      DropStreamedSourceRange(*source);  // boundary pages and a short last window
-      return digest;
-    }
-    const size_t pieces = (n + kDigestPieceBytes - 1) / kDigestPieceBytes;
-    std::vector<XXH128_hash_t> d(pieces);
-    auto run = [&](size_t lo, size_t hi) {
-      for (size_t k = lo; k < hi; ++k) {
-        const size_t off = k * kDigestPieceBytes;
-        const size_t count = std::min(kDigestPieceBytes, n - off);
-        d[k] = XXH3_128bits(p + off, count);
-        if (discard) DropStreamedSourceRange(*source, off, count);
-      }
-    };
-#if defined(LIGHTUSD_ENABLE_THREAD)
-    const size_t T = std::min<size_t>(8, static_cast<size_t>(ResolveThreads()));
-    if (T > 1) {
-      std::vector<std::thread> pool;
-      pool.reserve(T - 1);
-      for (size_t t = 1; t < T; ++t)
-        pool.emplace_back(run, pieces * t / T, pieces * (t + 1) / T);
-      run(0, pieces / T);
-      for (std::thread& th : pool) th.join();
-    } else
-#endif
-      run(0, pieces);
-    const XXH128_hash_t digest = XXH3_128bits_withSeed(
-        d.data(), pieces * sizeof(XXH128_hash_t), static_cast<XXH64_hash_t>(n));
-    if (discard) DropStreamedSourceRange(*source);
-    return digest;
-  }
+  struct Digest { uint64_t low64, high64; };
+  Digest StreamDigest(const uint8_t* p, size_t n,
+                             const DataBlock* source = nullptr) const;
 
   static uint64_t HashBlockBytes(const uint8_t* p, size_t n) {
     // Word-at-a-time multiply/xor-shift over (length, head, middle, tail) --
@@ -1262,18 +1214,7 @@ private:
 
   // Effective worker count: 1 = serial; <=0 = auto (hardware_concurrency capped
   // at 16); >1 = as requested. Always 1 in a non-threaded build.
-  int ResolveThreads() const {
-#if defined(LIGHTUSD_ENABLE_THREAD)
-    const int req = options_.num_threads;
-    if (req == 1) return 1;
-    if (req > 1) return req;
-    int hw = static_cast<int>(std::thread::hardware_concurrency());
-    if (hw < 1) hw = 1;
-    return std::min(hw, 16);
-#else
-    return 1;
-#endif
-  }
+  int ResolveThreads() const;
 
   // Run fn(t, lo, hi) over contiguous slices of [0, n) on up to
   // ResolveThreads() threads (t = slice number); serial below `min_parallel`
@@ -1281,8 +1222,8 @@ private:
   template <class Fn>
   size_t ParallelRanges(size_t n, size_t min_parallel, Fn fn,
                         size_t max_threads = SIZE_MAX) const {
-    size_t T = 1;
 #if defined(LIGHTUSD_ENABLE_THREAD)
+    size_t T = 1;
     if (n >= min_parallel)
       T = std::min(static_cast<size_t>(ResolveThreads()),
                    std::max(size_t(1), max_threads));

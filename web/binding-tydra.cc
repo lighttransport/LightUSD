@@ -14,7 +14,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 #include <utility>
 
 #include "load-usd.hh"
@@ -59,14 +58,6 @@ void AppendEscaped(std::string* out, const std::string& value) {
   out->push_back('"');
 }
 
-// Stateful render streams. Each handle is owned by this module's heap; only
-// bytes cross the boundary, never a C++ object from another WASM instance.
-struct Stream {
-  std::string summary;
-};
-std::unordered_map<uint32_t, Stream> streams;
-uint32_t next_stream_handle = 1;
-
 std::string Fail(const std::string& message) {
   std::string out = "{\"ok\":false,\"error\":";
   AppendEscaped(&out, message);
@@ -77,11 +68,6 @@ std::string Fail(const std::string& message) {
 }  // namespace
 
 extern "C" {
-
-EMSCRIPTEN_KEEPALIVE void* lu_feature_alloc(uint32_t size) {
-  return std::malloc(size);
-}
-EMSCRIPTEN_KEEPALIVE void lu_feature_free(void* data) { std::free(data); }
 
 // Convert one in-memory USD layer into a bounded JSON scene summary.
 // Returns a NUL-terminated JSON string allocated with lu_feature_alloc (free
@@ -173,35 +159,6 @@ EMSCRIPTEN_KEEPALIVE uint8_t* lu_tydra_convert(const uint8_t* data,
                                                uint32_t size,
                                                uint32_t max_memory_mb) {
   return CopyOut(ConvertSummary(data, size, max_memory_mb));
-}
-
-// Stateful RenderStream owned entirely by this module. A handle is an index
-// into this heap only; no pointer or C++ object is shared with the core.
-EMSCRIPTEN_KEEPALIVE uint32_t lu_tydra_stream_create() {
-  const uint32_t handle = next_stream_handle++;
-  streams.emplace(handle, Stream{});
-  return handle;
-}
-EMSCRIPTEN_KEEPALIVE void lu_tydra_stream_destroy(uint32_t handle) {
-  streams.erase(handle);
-}
-EMSCRIPTEN_KEEPALIVE int lu_tydra_stream_begin(uint32_t handle,
-                                               const uint8_t* data,
-                                               uint32_t size,
-                                               uint32_t max_memory_mb) {
-  auto it = streams.find(handle);
-  if (it == streams.end()) return -1;
-  it->second.summary = ConvertSummary(data, size, max_memory_mb);
-  return it->second.summary.rfind("{\"ok\":true", 0) == 0 ? 0 : -2;
-}
-EMSCRIPTEN_KEEPALIVE uint8_t* lu_tydra_stream_summary(uint32_t handle) {
-  auto it = streams.find(handle);
-  if (it == streams.end()) return nullptr;
-  return CopyOut(it->second.summary);
-}
-EMSCRIPTEN_KEEPALIVE void lu_tydra_stream_end(uint32_t handle) {
-  auto it = streams.find(handle);
-  if (it != streams.end()) it->second.summary.clear();
 }
 
 }  // extern "C"

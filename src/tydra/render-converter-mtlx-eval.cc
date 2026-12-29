@@ -17,12 +17,7 @@
 #include "schema/usd-shade.hh"
 #include "schema/usd-skel.hh"
 #include "types/type-info.hh"
-#include "fast-mikktspace.hh"
-#include "mikktspace-tangent.hh"
 #include "shape-to-mesh.hh"
-#include "tangent-quantize.hh"
-#include "tsd/tinysubdiv.hh"
-#include "external/mapbox/earcut/earcut.hpp"
 #include <cmath>
 #include <algorithm>
 #include <cstring>

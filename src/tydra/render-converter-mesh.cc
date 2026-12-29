@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
 // Tydra - Mesh conversion orchestration
-#include "render-converter-internal.hh"
+#include "render-converter-mesh.hh"
+#include "render-extract.hh"
+#include "scene-access.hh"
 #include "render-converter-prop-read.hh"
 #include "curve-varying.hh"
 #include "core/safe-arithmetic.hh"
@@ -18,7 +20,7 @@ namespace {
 void ComputePointBounds(const FloatChunked& p, Float3* lo, Float3* hi, bool* has) { if (!lo || !hi || !has || p.size()<3) return; *lo=Float3(1e30f,1e30f,1e30f); *hi=Float3(-1e30f,-1e30f,-1e30f); for(size_t i=0;i<p.size()/3;++i){ const float x=p[i*3],y=p[i*3+1],z=p[i*3+2]; lo->x=std::min(lo->x,x);lo->y=std::min(lo->y,y);lo->z=std::min(lo->z,z);hi->x=std::max(hi->x,x);hi->y=std::max(hi->y,y);hi->z=std::max(hi->z,z);} *has=true; }
 }  // namespace
 
-bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& prim, RenderMesh* out) {
+bool MeshConversion::ConvertMesh(const Stage& stage, const UsdPrim& prim, RenderMesh* out) {
   if (!out || !IsMesh(prim)) {
     SetLastError("Invalid mesh prim");
     return false;

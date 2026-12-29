@@ -61,11 +61,16 @@ set(LIGHTUSD_PIPELINE_SOURCES
     crate/crate-reader-vectors.cc
     crate/crate-writer-types.cc
     crate/crate-writer.cc
+    crate/crate-writer-fields.cc
+    crate/crate-writer-values.cc
+    crate/crate-writer-layout.cc
+    crate/crate-writer-stream.cc
     crate/variant-holders.cc
     crate/variant-inline.cc
     parser/extension-field.cc
     parser/lexer.cc
     parser/value-parser.cc
+    parser/value-parser-arrays.cc
     parser/value-parser-types.cc
     parser/ascii-parser.cc
     parser/ascii-parser-metadata.cc

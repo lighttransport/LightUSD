@@ -3,48 +3,10 @@
 //
 // Tydra - Render Scene Converter Implementation
 
-#include "core/safe-arithmetic.hh"
-#include "layer/prim-spec.hh"
-#include "../core/path-expression-eval.hh"
-#include "schema/usd-vol.hh"
-#include "schema/usd-geom-camera.hh"
 #include "render-converter-internal.hh"
-#include "render-converter-assembly.hh"
-#include "render-converter-material-finalize.hh"
-#include "render-converter-light-linking.hh"
-#include "schema/color-space.hh"
-#include "eval/value-clip.hh"
-#include "resolver/asset-resolver.hh"
-#include "materialx.hh"
-#include "layer/asset-anchor.hh"
-#include "resolver/asset-resolver.hh"
-#include "schema/usdPhysics.hh"
-#include "schema/usd-shade.hh"
-#include "schema/usd-skel.hh"
-#include "types/type-info.hh"
-#include "fast-mikktspace.hh"
-#include "mikktspace-tangent.hh"
-#include "shape-to-mesh.hh"
-#include "tangent-quantize.hh"
-#include "tsd/tinysubdiv.hh"
-#include "external/mapbox/earcut/earcut.hpp"
-#include <cmath>
+#include "render-extract.hh"
 #include <algorithm>
-#include <cstring>
-#include <limits>
-#include <map>
-#include <deque>
-#include <memory>
-#include <unordered_map>
-#include <optional>
-#include <set>
-#include <sstream>
-#include <iomanip>
-#include <atomic>
-#if defined(LIGHTUSD_ENABLE_THREAD)
-#include <thread>
-#endif
-#include <unordered_set>
+#include <cmath>
 
 namespace lightusd {
 namespace tydra {
@@ -175,7 +137,7 @@ double RenderSceneConverter::GetTimeCode() const {
 }
 
 RenderSceneConverter::Impl::Impl(const ConverterConfig& config)
-    : config_(config) {}
+    : MeshConversion(config) {}
 
 RenderSceneConverter::Impl::~Impl() = default;
 
@@ -189,29 +151,6 @@ bool RenderSceneConverter::Impl::ConvertRenderableMesh(const Stage& stage,
   return prim.GetTypeName() == "Mesh" ? ConvertMesh(stage, prim, out)
                                       : ConvertGeomPrimitive(prim, out);
 }
-
-
-
-// Cumulative memory guard for expensive conversion phases. This is an
-// estimate-based early gate; ChunkAllocationBudget enforces actual retained
-// chunk bytes independently for every concurrent conversion.
-
-
-//
-// Triangulation
-//
-
-
-
-
-//
-// Camera conversion
-//
-
-
-//
-// Skeleton conversion
-//
 
 bool RenderSceneConverter::Impl::LoadTexture(const std::string& asset_path, TextureImage* out) {
   if (!out) return false;

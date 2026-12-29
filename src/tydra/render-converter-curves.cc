@@ -3,6 +3,7 @@
 //
 // Tydra - Curves and instancers conversion
 
+#include "render-extract.hh"
 #include "curve-varying.hh"
 #include "render-converter-internal.hh"
 #include "layer/layer.hh"

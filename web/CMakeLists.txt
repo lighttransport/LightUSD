@@ -199,6 +199,12 @@ else()
   endif()
 endif()
 
+option(LIGHTUSD_WASM_LTO "Use link-time optimization for size-focused WASM releases" OFF)
+if(LIGHTUSD_WASM_LTO AND CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+  add_compile_options(-flto)
+  add_link_options(-flto)
+endif()
+
 if (NOT EMSCRIPTEN)
   message(FATAL "Must be compiled with emscripten")
 endif()
@@ -274,6 +280,7 @@ endif()
 
 if (LIGHTUSD_WASM_PRODUCT STREQUAL "core")
   message(STATUS "LightUSD WASM: building the core module with Tydra")
+  set(LIGHTUSD_TYDRA_TOOLS OFF CACHE BOOL "Browser conversion only" FORCE)
   set(LIGHTUSD_CXX_RTTI OFF CACHE BOOL "Disable RTTI in core and Tydra libraries" FORCE)
   set(LIGHTUSD_CXX_EXCEPTIONS OFF CACHE BOOL "Disable C++ exceptions in core and Tydra libraries" FORCE)
   set(LIGHTUSD_ENABLE_THREAD OFF CACHE BOOL "Disable core std::thread paths for WASM" FORCE)
@@ -298,7 +305,7 @@ binding-udim.cc binding-core-udim.cc
     binding-core-layer-json-import.cc
     binding-core-layer-json-export.cc
     binding-core-layer-inspect.cc
-    binding-core-api.cc
+    binding-core-api.cc binding-slots.c
     binding-core-image.cc
     binding-image-convert.cc
     ${PROJECT_SOURCE_DIR}/../src/image-convert.cc
@@ -331,11 +338,32 @@ binding-udim.cc binding-core-udim.cc
 
   # Render/flatten C exports live only in the Tydra feature; core keeps the
   # non-render object dispatch (converter, assets, layers, diff).
-  add_executable(lightusd_core_wasm ${LIGHTUSD_CORE_BINDING_SOURCES})
-  target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WASM_CORE_ONLY=1)
-  set_source_files_properties(${PROJECT_SOURCE_DIR}/../src/image-writer.cc PROPERTIES
-    COMPILE_DEFINITIONS "LIGHTUSD_NO_STB_IMAGE_WRITE_IMPLEMENTATION=1")
-  target_sources(lightusd_core_wasm PRIVATE binding-exr-bridge.cc)
+  # Compile common bindings once per pointer width. Each factory still
+  # instantiates a separate heap, even when sharing a compact binary.
+  add_library(lightusd_wasm_bindings OBJECT ${LIGHTUSD_CORE_BINDING_SOURCES}
+    binding-exr-bridge.cc ../src/sha256.cc binding-feature.c)
+  lightusd_wasm_apply_common(lightusd_wasm_bindings)
+  target_include_directories(lightusd_wasm_bindings PRIVATE ../src)
+  target_link_libraries(lightusd_wasm_bindings PRIVATE lightusd_c lightusd_core)
+  target_compile_options(lightusd_wasm_bindings PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+  if(TARGET lightusd_textools)
+    target_compile_definitions(lightusd_wasm_bindings PRIVATE LIGHTUSD_WITH_TEXTOOLS=1)
+    target_link_libraries(lightusd_wasm_bindings PRIVATE lightusd_textools)
+  endif()
+  option(LIGHTUSD_WASM_COMPACT "Share one WASM binary across core, Tydra and validator factories" OFF)
+  if(LIGHTUSD_WASM_COMPACT AND NOT LIGHTUSD_WASM_OUTPUT_DIRECTORY)
+    set(LIGHTUSD_WASM_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/compact")
+  endif()
+  add_library(lightusd_feature_memory OBJECT binding-feature-memory.c)
+  lightusd_wasm_apply_common(lightusd_feature_memory)
+  set_target_properties(lightusd_feature_memory PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+  if(NOT LIGHTUSD_WASM_COMPACT)
+    add_executable(lightusd_core_wasm binding-core-factory.cc
+      $<TARGET_OBJECTS:lightusd_wasm_bindings>)
+    target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WASM_CORE_ONLY=1)
+  endif()
   set_source_files_properties(${PROJECT_SOURCE_DIR}/../src/image-writer.cc PROPERTIES
     COMPILE_DEFINITIONS "LIGHTUSD_EXR_EXTERNAL=1;LIGHTUSD_NO_STB_IMAGE_WRITE_IMPLEMENTATION=1")
   set_source_files_properties(${PROJECT_SOURCE_DIR}/../src/image-loader.cc PROPERTIES
@@ -350,25 +378,33 @@ binding-udim.cc binding-core-udim.cc
     set_target_properties(lightusd_exr_wasm PROPERTIES
       C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   endif()
-  add_lightusd_wasm_module(lightusd_validator_wasm EXCLUDE_FROM_ALL
-    SOURCES binding-validator.cc binding-validation.cc
+  set(validator_sources binding-validator.cc binding-validation.cc
       ../tools/lusdchecker/lusdchecker.cc
       ../tools/lusdchecker/checker-media.cc
       ../tools/lusdchecker/checker-memory.cc ../tools/lusdchecker/checker-options.cc
       ../tools/lusdchecker/report.cc)
-  target_compile_definitions(lightusd_validator_wasm PRIVATE LUSDCHECKER_MEMORY_ONLY=1)
-  target_link_libraries(lightusd_validator_wasm PRIVATE lightusd_validation)
-  target_include_directories(lightusd_validator_wasm PRIVATE ../src)
-  target_compile_options(lightusd_validator_wasm PRIVATE -fno-exceptions -fno-rtti)
+  if(NOT LIGHTUSD_WASM_COMPACT)
+    add_lightusd_wasm_module(lightusd_validator_wasm EXCLUDE_FROM_ALL
+      SOURCES ${validator_sources} $<TARGET_OBJECTS:lightusd_feature_memory>)
+    target_compile_definitions(lightusd_validator_wasm PRIVATE LUSDCHECKER_MEMORY_ONLY=1)
+    target_link_libraries(lightusd_validator_wasm PRIVATE lightusd_validation)
+    target_include_directories(lightusd_validator_wasm PRIVATE ../src)
+    target_compile_options(lightusd_validator_wasm PRIVATE -fno-exceptions -fno-rtti)
 
+  endif()
   # Standalone Tydra render-conversion feature. It owns its own Stage and
   # RenderScene (copy-in bytes, copy-out JSON), so it needs no object sharing
   # with the core module's heap. Built with the shared module helper.
   add_lightusd_wasm_module(lightusd_tydra_wasm EXCLUDE_FROM_ALL
-    SOURCES ${LIGHTUSD_CORE_BINDING_SOURCES} ${LIGHTUSD_RENDER_BINDING_SOURCES}
-      binding-tydra.cc binding-exr-bridge.cc
-      ../src/sha256.cc binding-feature.c)
-  target_link_libraries(lightusd_tydra_wasm PRIVATE tydra lightusd_c lightusd_core)
+    SOURCES $<TARGET_OBJECTS:lightusd_wasm_bindings> ${LIGHTUSD_RENDER_BINDING_SOURCES}
+      binding-tydra.cc binding-core-factory.cc binding-tydra-stream.c
+      $<TARGET_OBJECTS:lightusd_feature_memory>)
+  if(LIGHTUSD_WASM_COMPACT)
+    target_sources(lightusd_tydra_wasm PRIVATE ${validator_sources})
+    set_source_files_properties(${validator_sources} PROPERTIES COMPILE_DEFINITIONS LUSDCHECKER_MEMORY_ONLY=1)
+    target_link_libraries(lightusd_tydra_wasm PRIVATE lightusd_validation)
+  endif()
+  target_link_libraries(lightusd_tydra_wasm PRIVATE tydra lightusd_c lightusd_core lightusd_tinyvdb)
   if(TARGET lightusd_textools)
     target_link_libraries(lightusd_tydra_wasm PRIVATE lightusd_textools)
     target_compile_definitions(lightusd_tydra_wasm PRIVATE LIGHTUSD_WITH_TEXTOOLS=1)
@@ -376,16 +412,37 @@ binding-udim.cc binding-core-udim.cc
   target_include_directories(lightusd_tydra_wasm PRIVATE ../src)
   target_compile_definitions(lightusd_tydra_wasm PRIVATE
     JSON_NOEXCEPTION=1 LIGHTUSD_CXX_EXCEPTIONS=0 LIGHTUSD_TYPED_BINDINGS=1)
-  target_compile_options(lightusd_tydra_wasm PRIVATE -fno-exceptions -fno-rtti)
+  target_compile_options(lightusd_tydra_wasm PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>")
+
+  option(LIGHTUSD_WASM_LINK_MAP "Write linker maps for size attribution" OFF)
+  if(LIGHTUSD_WASM_LINK_MAP)
+    foreach(module core tydra validator)
+      if(NOT TARGET lightusd_${module}_wasm)
+        continue()
+      endif()
+      target_link_options(lightusd_${module}_wasm PRIVATE
+        "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${module}.map")
+    endforeach()
+  endif()
 
   # Distribution build includes optional artifacts without linking them into core.
-  add_custom_target(lightusd_core_distribution ALL
-    DEPENDS lightusd_core_wasm lightusd_validator_wasm lightusd_tydra_wasm)
+  if(LIGHTUSD_WASM_COMPACT AND CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+    add_custom_target(lightusd_core_distribution ALL
+      COMMAND ${CMAKE_COMMAND} "-DDIR=${LIGHTUSD_WASM_OUTPUT_DIRECTORY}"
+        "-DSUFFIX=$<$<BOOL:${LIGHTUSD_WASM64}>:_64>" "-DWITH_EXR=${LIGHTUSD_WASM_WITH_EXR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckCompactSize.cmake"
+      DEPENDS lightusd_tydra_wasm VERBATIM)
+  else()
+    add_custom_target(lightusd_core_distribution ALL DEPENDS lightusd_tydra_wasm)
+  endif()
+  if(NOT LIGHTUSD_WASM_COMPACT)
+    add_dependencies(lightusd_core_distribution lightusd_core_wasm lightusd_validator_wasm)
+  endif()
   if(TARGET lightusd_exr_wasm)
     add_dependencies(lightusd_core_distribution lightusd_exr_wasm)
   endif()
 
-  target_sources(lightusd_core_wasm PRIVATE ../src/sha256.cc binding-feature.c)
   add_executable(lightusd_geometry_wasm EXCLUDE_FROM_ALL
     binding-geometry.cc meshopt-wasm.cc binding-feature.c
     $<TARGET_OBJECTS:lightusd_subdiv_objects>
@@ -421,29 +478,32 @@ binding-udim.cc binding-core-udim.cc
       $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions> $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     add_dependencies(lightusd_core_distribution lightusd_${feature}_wasm)
   endforeach()
-  target_link_libraries(lightusd_core_wasm PRIVATE
-    tydra lightusd_c lightusd_core)
-  if(TARGET lightusd_textools)
-    target_link_libraries(lightusd_core_wasm PRIVATE lightusd_textools)
-    target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WITH_TEXTOOLS=1)
-  endif()
-  target_include_directories(lightusd_core_wasm PRIVATE "${PROJECT_SOURCE_DIR}/../src/")
-  target_compile_features(lightusd_core_wasm PRIVATE cxx_std_17)
-  set_property(TARGET lightusd_core_wasm APPEND PROPERTY LINK_DEPENDS
-    "${PROJECT_SOURCE_DIR}/feature-runtime.js"
-    "${PROJECT_SOURCE_DIR}/core-api.js"
-    "${PROJECT_SOURCE_DIR}/render-delegate.js"
-    "${PROJECT_SOURCE_DIR}/image-api.js")
-  target_compile_options(lightusd_core_wasm
-                         PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
-  target_compile_definitions(lightusd_core_wasm
-                             PRIVATE JSON_NOEXCEPTION=1
-                                     LIGHTUSD_CXX_EXCEPTIONS=0
-                                     LIGHTUSD_TYPED_BINDINGS=1)
-  if (LIGHTUSD_WASM64)
-    target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WASM_MEMORY64=1)
-  endif()
+  if(NOT LIGHTUSD_WASM_COMPACT)
+    target_link_libraries(lightusd_core_wasm PRIVATE
+      lightusd_urdf lightusd_c lightusd_core lightusd_tinyvdb)
+    target_sources(lightusd_core_wasm PRIVATE $<TARGET_OBJECTS:lightusd_subdiv_objects>)
+    if(TARGET lightusd_textools)
+      target_link_libraries(lightusd_core_wasm PRIVATE lightusd_textools)
+      target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WITH_TEXTOOLS=1)
+    endif()
+    target_include_directories(lightusd_core_wasm PRIVATE "${PROJECT_SOURCE_DIR}/../src/")
+    target_compile_features(lightusd_core_wasm PRIVATE cxx_std_17)
+    set_property(TARGET lightusd_core_wasm APPEND PROPERTY LINK_DEPENDS
+      "${PROJECT_SOURCE_DIR}/feature-runtime.js"
+      "${PROJECT_SOURCE_DIR}/core-api.js"
+      "${PROJECT_SOURCE_DIR}/render-delegate.js"
+      "${PROJECT_SOURCE_DIR}/image-api.js")
+    target_compile_options(lightusd_core_wasm
+                           PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+    target_compile_definitions(lightusd_core_wasm
+                               PRIVATE JSON_NOEXCEPTION=1
+                                       LIGHTUSD_CXX_EXCEPTIONS=0
+                                       LIGHTUSD_TYPED_BINDINGS=1)
+    if (LIGHTUSD_WASM64)
+      target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WASM_MEMORY64=1)
+    endif()
 
+  endif()
   if (LIGHTUSD_WASM_DEMODEV)
     set(OUTPUT_WASM_DIR ${PROJECT_SOURCE_DIR}/demo/node_modules/lightusd/)
   else()
@@ -511,12 +571,14 @@ binding-udim.cc binding-core-udim.cc
       LIGHTUSD_FEATURE_EMCC_LINK_FLAGS "${LIGHTUSD_FEATURE_EMCC_LINK_FLAGS}")
   endforeach()
 
-  set_target_properties(
-      lightusd_core_wasm
-      PROPERTIES OUTPUT_NAME ${BUILD_TARGET}
-                 SUFFIX ".js"
-                 RUNTIME_OUTPUT_DIRECTORY ${OUTPUT_WASM_DIR}
-                 LINK_FLAGS "${LIGHTUSD_CORE_EMCC_LINK_FLAGS}")
+  if(NOT LIGHTUSD_WASM_COMPACT)
+    set_target_properties(
+        lightusd_core_wasm
+        PROPERTIES OUTPUT_NAME ${BUILD_TARGET}
+                   SUFFIX ".js"
+                   RUNTIME_OUTPUT_DIRECTORY ${OUTPUT_WASM_DIR}
+                   LINK_FLAGS "${LIGHTUSD_CORE_EMCC_LINK_FLAGS}")
+  endif()
   foreach(feature geometry raytrace)
     set(feature_output lightusd_${feature})
     if(LIGHTUSD_WASM64)
@@ -539,25 +601,31 @@ binding-udim.cc binding-core-udim.cc
   if(LIGHTUSD_WASM64)
     string(APPEND VALIDATOR_OUTPUT "_64")
   endif()
-  # Independent memory and exports: no dynamic-linking retention in scene core.
-  set(VALIDATOR_LINK_FLAGS "${LIGHTUSD_FEATURE_EMCC_LINK_FLAGS}")
-  string(APPEND VALIDATOR_LINK_FLAGS " --post-js \"${PROJECT_SOURCE_DIR}/validator-api.js\"")
-  set_target_properties(lightusd_validator_wasm PROPERTIES
-    OUTPUT_NAME ${VALIDATOR_OUTPUT} SUFFIX ".js"
-    RUNTIME_OUTPUT_DIRECTORY ${OUTPUT_WASM_DIR}
-    LINK_FLAGS "${VALIDATOR_LINK_FLAGS}")
-  set_property(TARGET lightusd_validator_wasm APPEND PROPERTY LINK_DEPENDS
-    "${PROJECT_SOURCE_DIR}/validator-api.js")
+  if(NOT LIGHTUSD_WASM_COMPACT)
+    # Independent memory and exports: no dynamic-linking retention in scene core.
+    set(VALIDATOR_LINK_FLAGS "${LIGHTUSD_FEATURE_EMCC_LINK_FLAGS}")
+    string(APPEND VALIDATOR_LINK_FLAGS " --post-js \"${PROJECT_SOURCE_DIR}/validator-api.js\"")
+    set_target_properties(lightusd_validator_wasm PROPERTIES
+      OUTPUT_NAME ${VALIDATOR_OUTPUT} SUFFIX ".js"
+      RUNTIME_OUTPUT_DIRECTORY ${OUTPUT_WASM_DIR}
+      LINK_FLAGS "${VALIDATOR_LINK_FLAGS}")
+    set_property(TARGET lightusd_validator_wasm APPEND PROPERTY LINK_DEPENDS
+      "${PROJECT_SOURCE_DIR}/validator-api.js")
+  endif()
   set(TYDRA_OUTPUT lightusd_tydra)
   if(LIGHTUSD_WASM64)
     string(APPEND TYDRA_OUTPUT "_64")
   endif()
-  set(TYDRA_LINK_FLAGS "${LIGHTUSD_CORE_EMCC_LINK_FLAGS}")
-  # Core's delegate must not run inside the feature (it would load itself).
-  string(REPLACE " --post-js \"${PROJECT_SOURCE_DIR}/render-delegate.js\"" ""
-    TYDRA_LINK_FLAGS "${TYDRA_LINK_FLAGS}")
-  string(APPEND TYDRA_LINK_FLAGS
-    " --post-js \"${PROJECT_SOURCE_DIR}/render-api.js\" --post-js \"${PROJECT_SOURCE_DIR}/render-api-core.js\" --post-js \"${PROJECT_SOURCE_DIR}/tydra-api.js\"")
+  if(LIGHTUSD_WASM_COMPACT)
+    include(cmake/CompactRuntime.cmake)
+  else()
+    set(TYDRA_LINK_FLAGS "${LIGHTUSD_CORE_EMCC_LINK_FLAGS}")
+    # Core's delegate must not run inside the feature (it would load itself).
+    string(REPLACE " --post-js \"${PROJECT_SOURCE_DIR}/render-delegate.js\"" ""
+      TYDRA_LINK_FLAGS "${TYDRA_LINK_FLAGS}")
+    string(APPEND TYDRA_LINK_FLAGS
+      " --post-js \"${PROJECT_SOURCE_DIR}/render-api.js\" --post-js \"${PROJECT_SOURCE_DIR}/render-api-core.js\" --post-js \"${PROJECT_SOURCE_DIR}/tydra-api.js\"")
+  endif()
   set_target_properties(lightusd_tydra_wasm PROPERTIES
     OUTPUT_NAME ${TYDRA_OUTPUT} SUFFIX ".js"
     RUNTIME_OUTPUT_DIRECTORY ${OUTPUT_WASM_DIR}

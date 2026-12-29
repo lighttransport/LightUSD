@@ -14,17 +14,28 @@ npm install lightusd
 
 ## Three.js-free core
 
-Use `lightusd/core` when you only need the WASM core module and its optional
-features. It has no `three` dependency, so it works in Node, workers and
-non-rendering tools:
+Import only the runtime you need from `lightusd/core`. Each factory loads
+its own JS and WASM on first use and works without Three.js.
 
 ```js
-import { createLightUSD, createLightUSD64, FEATURE_NAMES } from 'lightusd/core';
+import { createRender } from 'lightusd/core';
 
-const module = await createLightUSD();          // use createLightUSD64 for wasm64
-const tydra = await module.loadFeature('tydra');
-const summary = tydra.convertToRenderScene(usdBytes);
+const render = await createRender();
+const summary = render.convertToRenderScene(usdBytes);
 ```
+
+| Factory | Initial runtime | Use |
+| --- | --- | --- |
+| `createLeanCore()` | Core | Layer documents, inspection and authoring |
+| `createRender()` | Tydra | Layer documents, conversion, flattening and streaming |
+| `createLightUSD()` | Core and Tydra | Compatibility API with delegated render classes |
+
+Append `64` to any factory name for memory64. Keep documents, asset stores
+and render streams in the same runtime. To transfer data between runtimes,
+pass bytes. A lean core can explicitly load a separate render heap with
+`await core.loadFeature('tydra')`. The standard loader and its worker use
+the render runtime directly. Custom compressed core binaries still use the
+compatibility path.
 
 `FEATURE_NAMES` lists the names accepted by `loadFeature()`. The root
 entrypoint below additionally pulls in the three.js loaders and material
@@ -298,3 +309,7 @@ The workflow does the following:
 - `setup-emsdk.sh` must be sourced, not executed, because it updates `PATH` and `EM_CONFIG` in the current shell.
 - `setup-nodejs.sh` must be sourced, not executed, because it updates `PATH` in the current shell.
 - `web/npm/dist` is generated output and should not be edited by hand.
+
+For a self-hosted build with shared WASM code across core, Tydra and
+validation, see the [compact distribution](../../doc/compile-footprint.md#compact-browser-distribution).
+The npm build continues to ship independent binaries.

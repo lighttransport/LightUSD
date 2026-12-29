@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "render-extract.hh"
 #include "render-converter-clip.hh"
 #include "layer/layer.hh"
 #include <utility>

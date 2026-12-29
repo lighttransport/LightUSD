@@ -3,6 +3,7 @@
 //
 // Tydra - Points conversion
 
+#include "render-extract.hh"
 #include "render-converter-internal.hh"
 #include "layer/prim-spec.hh"
 

@@ -21,8 +21,6 @@ uint8_t* Copy(const std::string& text) {
 }
 }
 extern "C" {
-EMSCRIPTEN_KEEPALIVE void* lu_feature_alloc(uint32_t size) { return std::malloc(size); }
-EMSCRIPTEN_KEEPALIVE void lu_feature_free(void* data) { std::free(data); }
 EMSCRIPTEN_KEEPALIVE void lu_validator_clear() {
   assets.reset(); metadata = Json(); retained = 0;
 }

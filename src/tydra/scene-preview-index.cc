@@ -2,7 +2,7 @@
 #include <cmath>
 #include <fstream>
 
-#include "external/jsonhpp/nlohmann/json.hpp"
+#include "scene-preview-json.hh"
 #include "crate/crate-writer.hh"
 #include "layer/asset-anchor.hh"
 #include "../pcp/cache.hh"
@@ -11,7 +11,7 @@
 namespace lightusd {
 namespace tydra {
 namespace preview_detail {
-using json = nlohmann::json;
+using json = minijson::Value;
 // Earlier indices could retain instances excluded by inactiveIds metadata.
 constexpr int kSourceGeometryVersion = 2;
 bool Build::source_save_catalog(usd::Layer& catalog) {
@@ -42,27 +42,20 @@ bool Build::source_save_catalog(usd::Layer& catalog) {
 bool Build::source_save_index() {
   json bounds = json::array();
   for (const auto& item : source_bounds)
-    bounds.push_back({item.first, item.second});
+    bounds.push_back(json::array({item.first, JsonArray(item.second)}));
   std::ofstream file(source_directory / "geometry.json");
   file << json{{"version", kSourceGeometryVersion},
                {"triangle_bytes", sizeof(Sample) * 3 + sizeof(float) * 6 + 8},
-               {"materials", source_material_paths},
+               {"materials", JsonArray(source_material_paths)},
                {"bounds", bounds}}
               .dump();
   if (!file) result.error = "cannot write source geometry index";
   return bool(file);
 }
 bool Build::source_load_index(const fs::path& directory) {
-  std::error_code ec;
-  if (fs::file_size(directory / "geometry.json", ec) > (uint64_t(64) << 20) ||
-      ec) {
-    result.error = "invalid source geometry index";
-    return false;
-  }
-  std::ifstream file(directory / "geometry.json");
-  auto j = json::parse(file, nullptr, false);
+  const auto j = ReadPreviewJson(directory / "geometry.json");
   if (!j.is_object() || !j.contains("version") ||
-      !j["version"].is_number_integer() || j["version"] != kSourceGeometryVersion ||
+      !j["version"].is_number_integer() || j["version"].get_int64() != kSourceGeometryVersion ||
       !j.contains("materials") || !j["materials"].is_array() ||
       !j.contains("bounds") || !j["bounds"].is_array()) {
     result.error = "invalid source index metadata";

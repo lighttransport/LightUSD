@@ -19,12 +19,7 @@
 #include "schema/usd-shade.hh"
 #include "schema/usd-skel.hh"
 #include "types/type-info.hh"
-#include "fast-mikktspace.hh"
-#include "mikktspace-tangent.hh"
 #include "shape-to-mesh.hh"
-#include "tangent-quantize.hh"
-#include "tsd/tinysubdiv.hh"
-#include "external/mapbox/earcut/earcut.hpp"
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -43,20 +38,6 @@ namespace lightusd { namespace tydra {
 using ::lightusd::Stage; using ::lightusd::UsdPrim; using ::lightusd::Value;
 namespace {
 constexpr float kAlphaEpsilon = 1.0e-6f;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 std::string JsonEscape(const std::string& value) {
   std::string out;
@@ -429,8 +410,6 @@ std::string BuildCoreMaterialXGraphJson(const Stage& stage,
   os << "]}";
   return first_node || first_output || first_connection ? std::string() : os.str();
 }
-
-
 
 // Closed-form Euler-degrees -> quaternion (xyzw) for all six USD rotation
 // orders (rotateXYZ means apply X first: Q = Qz * Qy * Qx). Ported from the

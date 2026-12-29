@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "render-converter-internal.hh"
+#include "render-extract.hh"
 #include "schema/usd-lux.hh"
 #include "layer/property-index.hh"
 #include <cmath>

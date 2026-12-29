@@ -54,6 +54,7 @@ const NODE_TESTS = [
   ['core asset alias composition', 'tests/core-asset-alias-compose.test.mjs'],
   ['core independent feature modules', 'tests/core-features.test.mjs'],
   ['core Tydra feature', 'tests/core-tydra-feature.test.mjs'],
+  ['core direct runtime', 'tests/core-direct-runtime.test.mjs'],
   ['three.js mesh batching', 'tests/mesh-batching.test.mjs'],
   ['viewer hierarchy pruning', 'tests/core-viewer-pruning.test.mjs'],
   ['viewer transform cache', '../demo/tests/viewer-transform-cache.mjs'],

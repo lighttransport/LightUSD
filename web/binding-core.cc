@@ -14,8 +14,8 @@
 #include "binding-core-udim.hh"
 #include "binding-core-assets.hh"
 #include "binding-core-layer.hh"
-#include "binding-core-render.hh"
 #include "binding-core-common.hh"
+#include "binding-core-factory.hh"
 #include <emscripten/emscripten.h>
 
 #include <algorithm>
@@ -57,9 +57,6 @@
 #include "writer/usdc-writer.hh"
 #include "writer/usdz-writer.hh"
 #include "writer/value-printer.hh"
-#include "tydra/render-converter.hh"
-#include "../src/tydra/render-data.hh"
-#include "tydra/render-extract.hh"
 #include "../src/tydra/urdf-to-usd.hh"
 
 namespace tn = lightusd;
@@ -71,7 +68,6 @@ using lightusd::web_core::CanonicalMaterialGraph;
 using lightusd::web_core::AppendPhysicsPrimJSON;
 
 using namespace lightusd::web_core;
-#include "binding-core-flatten.hh"
 
 class USDZConverterNative {
  public:
@@ -1014,27 +1010,17 @@ uint8_t* DiffJSON(const lightusd_wasm_diff_options* options,
   return result;
 }
 
-void* CreateObject(uint32_t kind) {
+void* CreateCoreObject(uint32_t kind) {
   switch (kind) {
     case 1: return new (std::nothrow) USDZConverterNative;
-#ifndef LIGHTUSD_WASM_CORE_ONLY
-    // Render/flatten objects are created in the Tydra feature module, whose
-    // heap owns them. The core module only serves converter/asset/layer kinds.
-    case 3: return new (std::nothrow) FlattenSession;
-    case 4: return new (std::nothrow) RenderStream;
-#endif
     case 5: return new (std::nothrow) AssetStore;
     case 6: return new (std::nothrow) LayerDocument;
     default: return nullptr;
   }
 }
-void DestroyObject(uint32_t kind, void* object) {
+void DestroyCoreObject(uint32_t kind, void* object) {
   switch (kind) {
     case 1: delete static_cast<USDZConverterNative*>(object); return;
-#ifndef LIGHTUSD_WASM_CORE_ONLY
-    case 3: delete static_cast<FlattenSession*>(object); return;
-    case 4: delete static_cast<RenderStream*>(object); return;
-#endif
     case 5: delete static_cast<AssetStore*>(object); return;
     case 6: delete static_cast<LayerDocument*>(object); return;
     default: return;

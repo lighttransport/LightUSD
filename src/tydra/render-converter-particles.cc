@@ -4,6 +4,7 @@
 // Tydra - UsdVol ParticleField conversion (see render-data-particles.hh).
 
 #include "render-converter-internal.hh"
+#include "render-extract.hh"
 
 #include "schema/usd-vol.hh"
 

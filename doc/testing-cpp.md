@@ -7116,3 +7116,29 @@ sharded path, grouped transforms with serial insertion, and fully serial replay,
 including equal-rank colour collisions, repeated coarsening, and explicit
 resolution failure. `core_test_lazy_array` compares float3 and half3 range
 reads with full decode and exercises the released parse-buffer path.
+
+### Component build and runtime regressions
+
+See [compile-footprint.md](compile-footprint.md) for reproducible native and
+browser builds. Exercise the split parser and cache with both thread settings.
+The scene preview test checks exact timestamp invalidation after a warm cache
+hit. The web regression runner includes `core-direct-runtime.test.mjs` for
+single-runtime loading and `core-features.test.mjs` for the compatibility
+heaps. Run both pointer widths.
+
+The standalone Lean and Rocq models check ordered scalar opinion selection
+across batch boundaries, nested input bounds, Crate shard indices and heap-qualified handles.
+They model those invariants independently of the C++ implementation.
+
+```sh
+lean tests/formal/ComponentBoundaries.lean
+mkdir -p build_ninja/formal
+rocq compile -o build_ninja/formal/ComponentBoundaries.vo tests/formal/ComponentBoundaries.v
+```
+
+For the [compact WASM profile](compile-footprint.md#compact-browser-distribution),
+check both pointer widths with the direct runtime, C dispatch, feature,
+flattening and typed-array ownership tests. The direct runtime test grows
+the C11 handle table, exhausts a slot generation, and verifies that a stale
+handle cannot destroy or read a replacement stream. It also checks that a
+copied summary survives ending its stream.

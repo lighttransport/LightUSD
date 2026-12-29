@@ -45,8 +45,8 @@ build_target() {
 }
 
 # The npm package ships the core product only (plus feature modules and MCP).
-build_target "${BUILD_CORE32_DIR}" -DLIGHTUSD_WASM_PRODUCT=core
-build_target "${BUILD_CORE64_DIR}" -DLIGHTUSD_WASM_PRODUCT=core -DLIGHTUSD_WASM64=1
+build_target "${BUILD_CORE32_DIR}" -DLIGHTUSD_WASM_PRODUCT=core -DLIGHTUSD_WASM_LTO="${LIGHTUSD_WASM_LTO:-OFF}"
+build_target "${BUILD_CORE64_DIR}" -DLIGHTUSD_WASM_PRODUCT=core -DLIGHTUSD_WASM64=1 -DLIGHTUSD_WASM_LTO="${LIGHTUSD_WASM_LTO:-OFF}"
 build_target "${BUILD_MCP32_DIR}" -DLIGHTUSD_WASM_PRODUCT=mcp
 build_target "${BUILD_MCP64_DIR}" -DLIGHTUSD_WASM_PRODUCT=mcp -DLIGHTUSD_WASM64=1
 

@@ -3,7 +3,7 @@
 //
 // Tydra - Mesh topology sanitization
 
-#include "render-converter-internal.hh"
+#include "render-converter-mesh.hh"
 
 #include <algorithm>
 #include <cstdint>
@@ -12,7 +12,7 @@
 
 namespace lightusd { namespace tydra {
 
-void RenderSceneConverter::Impl::SanitizeMeshTopology(
+void MeshConversion::SanitizeMeshTopology(
     RenderMesh* mesh, TopologyRepair* repair) {
   const uint32_t point_count = static_cast<uint32_t>(mesh->point_count());
   const size_t index_count = mesh->face_vertex_indices.size();

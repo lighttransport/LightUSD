@@ -105,6 +105,7 @@ notes are removed rather than archived; find them in Git history.
 - [datarace.md](datarace.md) — Thread-safety and data-race notes.
 - [refactor-next.md](refactor-next.md) — historical core (`src/`) optimization & hardening log
   roadmap (fuzzers, corpus gate, phase results).
+- [compile-footprint.md](compile-footprint.md) — Component builds, dependency counts and WASM download measurements.
 - [refactor-c-core.md](refactor-c-core.md) — C-style core consolidation,
   compile/object/WASM measurements, API migration, and remaining parity gates.
 - [core.md](core.md) — `src/`, core IO, and Tydra

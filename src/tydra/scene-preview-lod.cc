@@ -5,7 +5,7 @@
 #include <cmath>
 #include <numeric>
 
-#include "external/jsonhpp/nlohmann/json.hpp"
+#include "scene-preview-json.hh"
 #include "crate/crate-writer.hh"
 #include "eval/xform-eval.hh"
 #include "../pcp/cache.hh"
@@ -17,7 +17,7 @@ namespace tydra {
 namespace {
 namespace usd = ::lightusd;
 namespace fs = std::filesystem;
-using json = nlohmann::json;
+using json = minijson::Value;
 using preview_detail::Sample;
 bool Save(const fs::path& file, const usd::Layer& layer, std::string* error) {
   usd::CrateWriteOptions options;
@@ -164,22 +164,19 @@ uint64_t MeshLevel(usd::Layer& out, const usd::UsdPrim& prim,
 }
 bool ReadManifest(const fs::path& path, ScenePreviewLods* out) {
   std::error_code ec;
-  if (fs::file_size(path / "manifest.json", ec) > (uint64_t(8) << 20) || ec)
-    return false;
-  std::ifstream input(path / "manifest.json");
-  const auto j = json::parse(input, nullptr, false);
-  if (!j.is_object() || !j.contains("version") || j["version"] != 3 ||
+  const auto j = preview_detail::ReadPreviewJson(path / "manifest.json", 8u << 20);
+  if (!j.is_object() || !j.contains("version") || !j["version"].is_number_integer() || j["version"].get_int64() != 3 ||
       !j.contains("tiles") || !j["tiles"].is_array() ||
       !j.contains("outputs") || !j["outputs"].is_object() ||
       !j["outputs"].contains("root.usdc") || !j.contains("cell") ||
       !j["cell"].is_number() || !j.contains("budget") ||
       !j["budget"].is_number_unsigned())
     return false;
-  for (auto file = j["outputs"].begin(); file != j["outputs"].end(); ++file) {
-    if (file.key().find('/') != std::string::npos ||
-        file.key().find("..") != std::string::npos ||
+  for (const auto& file : *j["outputs"].object_items()) {
+    if (file.key.find('/') != std::string::npos ||
+        file.key.find("..") != std::string::npos ||
         !file.value().is_number_unsigned() ||
-        fs::file_size(path / file.key(), ec) != file.value().get<uint64_t>() ||
+        fs::file_size(path / file.key, ec) != file.value().get<uint64_t>() ||
         ec)
       return false;
   }
@@ -384,9 +381,9 @@ ScenePreviewLods BuildScenePreviewLods(const ScenePreviewResult& result,
   for (const auto& tile : out.tiles)
     tiles.push_back({{"path", tile.path},
                      {"cell", tile.cell_size},
-                     {"min", tile.minimum},
-                     {"max", tile.maximum},
-                     {"bytes", tile.bytes}});
+                     {"min", preview_detail::JsonArray(tile.minimum)},
+                     {"max", preview_detail::JsonArray(tile.maximum)},
+                     {"bytes", preview_detail::JsonArray(tile.bytes)}});
   for (const auto& entry : fs::directory_iterator(work, ec))
     if (entry.is_regular_file(ec))
       outputs[entry.path().filename().string()] = entry.file_size(ec);

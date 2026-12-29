@@ -1928,16 +1928,20 @@ class LightUSDLoader extends Loader {
             if (getParam("memory64") == "true") {
               use_memory64 = true;
             }
-            // The published module is the core build (lightusd[_64].js). The
-            // legacy module is no longer shipped; `backend: 'legacy'` and the
-            // historical `wasm=` query switch are ignored.
+            // Accept historical backend options for older callers.
             if (options.backend === 'legacy' || getParam("backend") === 'legacy' ||
                 getParam("wasm") === 'legacy') {
                 console.warn('[LightUSDLoader] The legacy backend was removed; using the core module.');
             }
             this.backend_ = 'core';
-            const coreUrl = new URL(use_memory64 ? './lightusd_64.js' : './lightusd.js',
-                import.meta.url).href;
+            // A custom compressed binary is the compatibility core. Otherwise
+            // the self-contained render runtime already includes the parser.
+            const suffix = use_memory64 ? '_64' : '';
+            const renderFile = 'lightusd_tydra' + suffix + '.js';
+            const coreUrl = this.useZstdCompressedWasm_
+                ? new URL('lightusd' + suffix + '.js', import.meta.url).href
+                : options.locateFeature ? String(options.locateFeature(renderFile))
+                : new URL(renderFile, import.meta.url).href;
             const initLightUSDNative = (await import(/* @vite-ignore */ coreUrl)).default;
             this.coreOnlyNative_ = true;
 
@@ -1994,7 +1998,11 @@ class LightUSDLoader extends Loader {
               initOptions.onLightUSDDebug = this._makeDebugMemoryCallback(null, this.debugMemory_);
             }
 
-            if (options.locateFeature) initOptions.locateFeature = options.locateFeature;
+            if (options.locateFeature) {
+                initOptions.locateFeature = options.locateFeature;
+                if (!this.useZstdCompressedWasm_)
+                    initOptions.locateFile = file => String(options.locateFeature(file));
+            }
             this.native_ = await initLightUSDNative(initOptions);
             if (options.preloadEXR && this.native_?.loadFeature) await this.native_.loadFeature('exr');
             if (options.preloadValidator && this.native_?.loadFeature) await this.native_.loadFeature('validator');

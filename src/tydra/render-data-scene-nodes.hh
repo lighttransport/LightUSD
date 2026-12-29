@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "render-data-diagnostics.hh"
 #include "render-data-enums.hh"
 #include "render-data-math.hh"
 #include "chunked-array.hh"
@@ -231,12 +232,6 @@ struct UnsupportedRenderable {
   std::string prim_path;
   std::string type_name;
   std::string reason;
-};
-
-enum class ConversionDisposition : uint8_t {
-  PreservedUnsupported,
-  Approximated,
-  Failed
 };
 
 }} // namespace lightusd::tydra

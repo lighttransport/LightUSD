@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
 #include "binding-core-api.h"
+#include "binding-core-common.hh"
 #include "binding-core-slots.hh"
 #include "binding-core-assets.hh"
 #include "binding-core-layer.hh"
-#include "binding-core-render.hh"
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -42,28 +42,18 @@ static_assert(sizeof(lightusd_wasm_blend_shape_info) == 16,
 using namespace lightusd::web_core::wasm_slots;
 
 namespace lightusd::web_core::wasm_slots {
-Slot* slots = nullptr;
-uint32_t slot_count = 0;
+lu_web_table objects{};
 }
 
 extern "C" {
 EMSCRIPTEN_KEEPALIVE uint32_t lightusd_wasm_create(uint32_t kind) {
   using namespace lightusd::web_core;
   if (kind < 1 || kind > 6) return 0;
-  uint32_t index = 0;
-  while (index < slot_count && (slots[index].object || !slots[index].generation)) ++index;
-  if (index == slot_count) {
-    if (slot_count == index_mask) return 0;
-    void* allocation = std::realloc(slots, (size_t(slot_count) + 1) * sizeof(Slot));
-    if (!allocation) return 0;
-    slots = static_cast<Slot*>(allocation);
-    slots[slot_count++] = Slot{nullptr, 1, 0};
-  }
   void* object = CreateObject(kind);
   if (!object) return 0;
-  slots[index].object = object;
-  slots[index].kind = kind;
-  return (slots[index].generation << index_bits) | (index + 1);
+  const uint32_t handle = lu_web_insert(&objects, kind, object);
+  if (!handle) DestroyObject(kind, object);
+  return handle;
 }
 
 EMSCRIPTEN_KEEPALIVE uint8_t* lightusd_wasm_alloc(uint32_t size) {
@@ -77,9 +67,7 @@ EMSCRIPTEN_KEEPALIVE void lightusd_wasm_destroy(uint32_t handle) {
   if (!slot) return;
   void* object = slot->object;
   const uint32_t kind = slot->kind;
-  slot->object = nullptr;
-  // Never wrap: a retired slot cannot make an old handle valid again.
-  slot->generation = slot->generation == max_generation ? 0 : slot->generation + 1;
+  lu_web_remove(&objects, handle);
   lightusd::web_core::DestroyObject(kind, object);
 }
 

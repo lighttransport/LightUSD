@@ -6,25 +6,12 @@
 cmake_minimum_required(VERSION 3.10)
 
 # Define tydra source files
+# Keep native preview and authoring tools out of the browser conversion
+# target. URDF import is exposed by the converter in both products.
 set(TYDRA_SOURCES
-    scene-preview.cc
-    scene-preview-lod.cc
-    scene-preview-cli.cc
-    scene-preview-sample.cc
-    scene-preview-light.cc
-    scene-preview-photometry.cc
-    scene-preview-index.cc
-    scene-preview-source.cc
-    scene-preview-geometry.cc
-    scene-preview-write.cc
-    scene-preview-native-volume.cc
-    scene-preview-volume.cc
     chunk-storage.cc
     render-data.cc
-    gltf-export.cc
     mesh-index.cc
-    obj-export.cc
-    usd-export.cc
     scene-access.cc
     render-extract.cc
     render-converter.cc
@@ -73,7 +60,39 @@ set(TYDRA_SOURCES
     ../external/lightrt/mtlxrender/mtlx_eval.c
     ../external/lightrt/mtlxrender/mtlx_xml.c
     ../external/lightrt/mtlxrender/texture.c
+    ../external/mikktspace/mikktspace.c
+)
+
+set(TYDRA_URDF_SOURCES
     urdf-to-usd.cc
+    urdf-to-usd-support.cc
+    urdf-to-usd-profile.cc
+    urdf-to-usd-geometry.cc
+    urdf-to-usd-physics.cc
+    urdf-to-usd-extensions.cc
+    urdf-to-usd-scene.cc
+    urdf-to-usd-deformable.cc
+)
+
+# Only the web distribution selects the conversion-only subset.
+if(NOT DEFINED LIGHTUSD_TYDRA_TOOLS OR NOT EMSCRIPTEN)
+  set(LIGHTUSD_TYDRA_TOOLS ON)
+endif()
+if(LIGHTUSD_TYDRA_TOOLS)
+  list(APPEND TYDRA_SOURCES ${TYDRA_URDF_SOURCES})
+  list(APPEND TYDRA_SOURCES
+    scene-preview.cc
+    scene-preview-lod.cc
+    scene-preview-cli.cc
+    scene-preview-sample.cc
+    scene-preview-light.cc
+    scene-preview-photometry.cc
+    scene-preview-index.cc
+    scene-preview-source.cc
+    scene-preview-geometry.cc
+    scene-preview-write.cc
+    scene-preview-native-volume.cc
+    scene-preview-volume.cc
     usd-to-mjcf.cc
     simready-lint.cc
     mass-properties.cc
@@ -82,15 +101,8 @@ set(TYDRA_SOURCES
     episode.cc
     sensor-cast.cc
     affordance.cc
-    urdf-to-usd-support.cc
-    urdf-to-usd-profile.cc
-    urdf-to-usd-geometry.cc
-    urdf-to-usd-physics.cc
-    urdf-to-usd-extensions.cc
-    urdf-to-usd-scene.cc
-    urdf-to-usd-deformable.cc
-    ../external/mikktspace/mikktspace.c
-)
+    gltf-export.cc obj-export.cc usd-export.cc scene-preview-compute.cc)
+endif()
 
 set(TYDRA_HEADERS
     scene-preview.hh
@@ -125,10 +137,14 @@ target_compile_definitions(tydra PRIVATE LIGHTUSD_MTLX_STB_STATIC=1)
 target_include_directories(tydra PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../external"
     "${CMAKE_CURRENT_SOURCE_DIR}/../external/lightrt/mtlxrender")
+include("${CMAKE_CURRENT_LIST_DIR}/../component-objects.cmake")
+lightusd_component(tydra lightusd_render_data "/(chunk-storage|render-data|mesh-index)[.]cc$")
+lightusd_component(tydra lightusd_render_mesh "/render-converter-(mesh|mesh-data|primvars|topology|triangulate|tangents|generated)[.]cc$")
+lightusd_component(tydra lightusd_render_impl ".*")
 option(LIGHTUSD_TYDRA_USE_PCH "Use a precompiled header for Tydra C++ sources" ON)
 if(LIGHTUSD_TYDRA_USE_PCH)
-  target_precompile_headers(tydra PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_LIST_DIR}/pch.hh>")
+  lightusd_component_pch(lightusd_render_data "${CMAKE_CURRENT_LIST_DIR}/pch.hh"
+    lightusd_render_impl lightusd_render_mesh)
   # Without this, clang embeds the header mtimes in the PCH and ccache cannot
   # cache any TU that uses it (CI sets the matching CCACHE_SLOPPINESS).
   target_compile_options(tydra PRIVATE
@@ -138,9 +154,18 @@ endif()
 # Link to lightusd_core
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/lightusd-asset-import.cmake")
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/lightusd-rb-solver.cmake)
-target_link_libraries(tydra PUBLIC lightusd_asset_import lightusd_core lightusd_rb_solver)
+if(LIGHTUSD_TYDRA_TOOLS)
+  target_link_libraries(tydra PUBLIC lightusd_asset_import lightusd_core lightusd_rb_solver)
+else()
+  # Both browser modules author robot stages. The parser has no dependency
+  # on the render converter, simulation solver or native asset importers.
+  target_sources(tydra PRIVATE vol/volume-field.cc ../usdVol.cc)
+  add_library(lightusd_urdf STATIC ${TYDRA_URDF_SOURCES})
+  target_link_libraries(lightusd_urdf PRIVATE lightusd_core)
+  target_link_libraries(tydra PUBLIC lightusd_core "$<BUILD_INTERFACE:lightusd_urdf>")
+endif()
 
-if(NOT EMSCRIPTEN AND NOT TARGET lusdpreview)
+if(LIGHTUSD_TYDRA_TOOLS AND NOT EMSCRIPTEN AND NOT TARGET lusdpreview)
   add_executable(lusdpreview "${CMAKE_CURRENT_LIST_DIR}/../../tools/lusdpreview/main.cc")
   target_link_libraries(lusdpreview PRIVATE ${LIGHTUSD_ALLOCATOR_LIB} tydra)
   if(TARGET lightusd)
@@ -380,9 +405,8 @@ if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_BUILD_TESTS)
 endif()
 
 # Optional hardware preview compute; CPU builds retain no GPU dependency.
-target_sources(tydra PRIVATE scene-preview-compute.cc)
 option(LIGHTUSD_PREVIEW_GPU_COMPUTE "Enable optional GPU preview compute kernels" ON)
-if(NOT EMSCRIPTEN AND LIGHTUSD_PREVIEW_GPU_COMPUTE)
+if(LIGHTUSD_TYDRA_TOOLS AND NOT EMSCRIPTEN AND LIGHTUSD_PREVIEW_GPU_COMPUTE)
   find_package(Vulkan QUIET)
   find_program(LIGHTUSD_PREVIEW_GLSLANG glslangValidator)
   if(Vulkan_FOUND AND LIGHTUSD_PREVIEW_GLSLANG)

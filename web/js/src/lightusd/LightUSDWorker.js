@@ -42,7 +42,7 @@ async function init(options = {}) {
     try {
         if (wantsCore) {
             const useMemory64 = options.useMemory64 === true;
-            const moduleUrl = new URL(useMemory64 ? './lightusd_64.js' : './lightusd.js',
+            const moduleUrl = new URL(useMemory64 ? './lightusd_tydra_64.js' : './lightusd_tydra.js',
                 import.meta.url).href;
             const module = await import(/* @vite-ignore */ moduleUrl);
             lightusdCore = await module.default();

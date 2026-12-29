@@ -99,6 +99,9 @@ struct DeferredArrayItem {
   Value::DeferredArrayFill fill;
 };
 
+// Defined alongside the synchronous array parser to share its validation.
+bool CompleteDeferredArrayItem(DeferredArrayItem& item);
+
 /// Batches deferred array parses onto the shared parser worker pool so the
 /// numeric conversion overlaps lexing. Per-array tasks are far too fine
 /// (millions of ~KB arrays); items are accumulated into multi-hundred-KB

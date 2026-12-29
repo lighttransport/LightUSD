@@ -16,12 +16,6 @@
 
 namespace lightusd { namespace tydra {
 
-struct ConversionDiagnostic {
-  ConversionDisposition disposition = ConversionDisposition::Failed;
-  std::string prim_path;
-  std::string message;
-};
-
 //
 // RenderScene - top-level container
 //

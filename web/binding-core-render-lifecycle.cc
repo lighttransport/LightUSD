@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
+#include "binding-core-factory.hh"
+#include <new>
 #include "binding-core-render.hh"
 #include "schema/usd-shade.hh"
 #include "binding-core-assets.hh"
@@ -817,3 +819,8 @@ void RenderStream::collectVariantSets_() {
   }
 }  // namespace web_core
 }  // namespace lightusd
+
+namespace lightusd::web_core {
+void* CreateRenderStream() { return new (std::nothrow) RenderStream; }
+void DestroyRenderStream(void* object) { delete static_cast<RenderStream*>(object); }
+}  // namespace lightusd::web_core

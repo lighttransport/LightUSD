@@ -187,11 +187,22 @@ function prepareCoreSmokeFixture() {
   fs.symlinkSync(distDir, path.join(smokeDir, 'node_modules', 'lightusd'), 'dir');
   const script = `
 import assert from 'node:assert/strict';
-import { createLightUSD, createLightUSD64, FEATURE_NAMES } from 'lightusd/core';
+import { createLightUSD, createLightUSD64, createLeanCore, createLeanCore64,
+         createRender, createRender64, FEATURE_NAMES } from 'lightusd/core';
 assert.equal(typeof createLightUSD, 'function');
 assert.equal(typeof createLightUSD64, 'function');
 assert.ok(FEATURE_NAMES.includes('tydra'));
-for (const factory of [createLightUSD, createLightUSD64]) {
+for (const [factory, leanFactory, renderFactory] of [
+  [createLightUSD, createLeanCore, createRender],
+  [createLightUSD64, createLeanCore64, createRender64]
+]) {
+  const options = {locateFeature(file) { assert.fail('Unexpected request for ' + file); }};
+  const lean = await leanFactory(options);
+  const render = await renderFactory(options);
+  assert.equal(lean.RenderStream, undefined);
+  assert.equal(typeof lean.LayerDocument, 'function');
+  assert.equal(typeof render.RenderStream, 'function');
+  assert.deepEqual(lean.featureInfo, render.featureInfo);
   const core = await factory();
   assert.equal(typeof core.RenderStream, 'function');
   const tydra = await core.loadFeature('tydra');

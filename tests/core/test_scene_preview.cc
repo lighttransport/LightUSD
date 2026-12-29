@@ -625,6 +625,20 @@ int main() {
     const auto second =
         td::ConvertScenePreview(input.string(), resolver, options);
     Require(second.success && second.cache_hit, "warm cache hit");
+    if (kind == td::ScenePreviewKind::Points) {
+      // Preserve integer timestamp precision across JSON implementations.
+      const auto mf = fs::path(first.usd_path).parent_path() / "manifest.json";
+      auto text = Read(mf);
+      const auto key = text.find("\"mtime\": ");
+      Require(key != std::string::npos, "integer dependency timestamp");
+      const auto last = text.find_first_not_of("-0123456789", key + 9) - 1;
+      Require(last > key + 9 && last < text.size(), "timestamp digits");
+      text[last] = text[last] == '9' ? '8' : char(text[last] + 1);
+      Write(mf, text);
+      const auto changed = td::ConvertScenePreview(input.string(), resolver, options);
+      Require(changed.success && !changed.cache_hit,
+              "one tick invalidates the cached preview");
+    }
     if (kind != td::ScenePreviewKind::Volume)
       Require(ParticleCount(first.usd_path) == first.samples,
               "particle count roundtrip");
