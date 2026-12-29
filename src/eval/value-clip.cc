@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
 
+#include "core/stable-sort.hh"
 #include "core/native-io.hh"
 #include "value-clip.hh"
 #include "layer/prim-spec.hh"
@@ -377,11 +378,9 @@ bool ParseValueClipSets(const UsdPrim& prim, std::vector<ValueClipSet>* out,
     }
     if (set.active.empty() && !set.asset_paths.empty())
       set.active.emplace_back(0.0, 0);
-    std::stable_sort(set.active.begin(), set.active.end(),
-                     [](const std::pair<double, int>& a,
-                        const std::pair<double, int>& b) {
-                       return a.first < b.first;
-                     });
+    detail::StableSort(set.active, [](const auto& a, const auto& b) {
+      return a.first < b.first;
+    });
     for (size_t i = 1; i < set.active.size(); ++i) {
       if (set.active[i - 1].first == set.active[i].first) {
         if (error) *error = "Duplicate value-clip active time in set `" +
@@ -394,11 +393,9 @@ bool ParseValueClipSets(const UsdPrim& prim, std::vector<ValueClipSet>* out,
     // (not including) the stage time, then jumps to the second's". Use a
     // stable sort on the time key to preserve the original order of equal-
     // time entries, avoiding mutation of the authored data.
-    std::stable_sort(set.times.begin(), set.times.end(),
-                     [](const std::pair<double, double>& a,
-                        const std::pair<double, double>& b) {
-                       return a.first < b.first;
-                     });
+    detail::StableSort(set.times, [](const auto& a, const auto& b) {
+      return a.first < b.first;
+    });
     for (const auto& active : set.active) {
       if (active.second < 0 ||
           static_cast<size_t>(active.second) >= set.asset_paths.size()) {
@@ -412,10 +409,9 @@ bool ParseValueClipSets(const UsdPrim& prim, std::vector<ValueClipSet>* out,
   // Dictionary storage order is not strength order. Use name order as the
   // deterministic weaker baseline, then apply the separately-authored
   // clipSets list-op to select/order strongest-to-weakest traversal.
-  std::sort(out->begin(), out->end(),
-            [](const ValueClipSet& a, const ValueClipSet& b) {
-              return a.name < b.name;
-            });
+  detail::StableSort(*out, [](const ValueClipSet& a, const ValueClipSet& b) {
+    return a.name < b.name;
+  });
   const StringListOps& edits = prim.GetPrimSpec()->meta().clipSetEdits();
   if (edits.authored) {
     std::vector<std::string> weaker;

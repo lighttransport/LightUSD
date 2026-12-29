@@ -6563,6 +6563,8 @@ def Xform "World"
   assert(mesh.skin->joint_indices.size() == 20);
   assert(mesh.skin->joint_indices[0] == 1);
   assert(mesh.skin->joint_indices[1] == 4);
+  // Equal weights straddle the cutoff. Keep the earlier authored joint.
+  for (size_t i = 0; i < 5; ++i) assert(mesh.skin->joint_indices[4 * i + 3] == 0);
   float weight_sum = 0.0f;
   for (size_t i = 0; i < 4; ++i) weight_sum += mesh.skin->joint_weights[i];
   assert(std::fabs(weight_sum - 1.0f) < 0.001f);

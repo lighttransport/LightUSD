@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
 // Tydra - Mesh conversion orchestration
+#include "core/stable-sort.hh"
 #include "render-converter-mesh.hh"
 #include "render-extract.hh"
 #include "scene-access.hh"
@@ -500,8 +501,7 @@ bool MeshConversion::ConvertMesh(const Stage& stage, const UsdPrim& prim, Render
               ranked[i] = {sb.joint_weights[source + i],
                            sb.joint_indices[source + i]};
             }
-            std::stable_sort(
-                ranked.begin(), ranked.end(),
+            ::lightusd::detail::StableSort(ranked,
                 [](const auto& a, const auto& b) { return a.first > b.first; });
             float sum = 0.0f;
             for (size_t i = 0; i < output_influences; ++i) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
+#include "core/stable-sort.hh"
 #include "cache-internal.hh"
 #include "layer/asset-anchor.hh"
 #include "prim/relocate-path.hh"
@@ -31,7 +32,7 @@ void Cache::Impl::AppendExpressionVarsFingerprint(ValueView vars,
     std::vector<DictEntryView> sorted;
     sorted.reserve(d->entries().size());
     for (const auto &entry : d->entries()) sorted.push_back(entry);
-    std::sort(sorted.begin(), sorted.end(),
+    ::lightusd::detail::StableSort(sorted,
               [](const DictEntryView& a, const DictEntryView& b) {
                 return a.first < b.first;
               });

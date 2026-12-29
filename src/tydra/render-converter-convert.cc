@@ -71,37 +71,6 @@ void ReleaseMeshGeometry(RenderMesh* mesh, bool keep_binding_inputs,
   std::vector<int32_t>().swap(mesh->sanitize_face_remap);
   std::vector<uint32_t>().swap(mesh->hole_faces);
 }
-
-void NormalizeConversionDiagnostics(std::vector<ConversionDiagnostic>* diagnostics) {
-  std::sort(diagnostics->begin(), diagnostics->end(),
-            [](const ConversionDiagnostic& a, const ConversionDiagnostic& b) {
-    if (a.prim_path != b.prim_path) return a.prim_path < b.prim_path;
-    if (a.disposition != b.disposition) return a.disposition < b.disposition;
-    return a.message < b.message;
-  });
-}
-
-void AppendDegradationDiagnostics(RenderScene* scene) {
-  for (const auto& unsupported : scene->unsupported_renderables) {
-    scene->conversion_diagnostics.push_back({
-        ConversionDisposition::PreservedUnsupported, unsupported.prim_path,
-        unsupported.reason});
-  }
-  for (const auto& material : scene->materials) {
-    if (material.default_fallback && material.diagnostics.empty()) {
-      scene->conversion_diagnostics.push_back({
-          ConversionDisposition::Approximated, material.prim_path,
-          "material uses a fallback surface"});
-    }
-    for (const auto& diagnostic : material.diagnostics) {
-      scene->conversion_diagnostics.push_back({
-          (material.default_fallback || material.mdl_config.approximated)
-              ? ConversionDisposition::Approximated
-              : ConversionDisposition::PreservedUnsupported,
-          material.prim_path, diagnostic.message});
-    }
-  }
-}
 }  // namespace
 
 ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {

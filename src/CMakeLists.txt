@@ -741,6 +741,9 @@ if(LIGHTUSD_BUILD_TESTS)
     add_executable(test_offset_index ../tests/core/test_offset_index.cc)
     target_link_libraries(test_offset_index PRIVATE lightusd_core)
     add_test(NAME core_test_offset_index COMMAND test_offset_index)
+    add_executable(test_stable_sort ../tests/core/test_stable_sort.cc)
+    target_link_libraries(test_stable_sort PRIVATE lightusd_core)
+    add_test(NAME core_test_stable_sort COMMAND test_stable_sort)
 
     add_executable(test_usdc_reader
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_usdc.cc

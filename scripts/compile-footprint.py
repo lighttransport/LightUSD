@@ -63,6 +63,22 @@ def footprint(build, targets, size_tool):
                 direct_header_fanout=dict(fanout.most_common()))
 
 
+def wasm_functions(path):
+    # Emscripten's map includes imports. Match by function index, not order.
+    names = {}
+    for line in path.with_suffix(".js.symbols").read_text().splitlines():
+        index, name = line.split(":", 1)
+        names[int(index)] = name
+    code = subprocess.check_output(
+        ["wasm-objdump", "-x", "-j", "Code", path], text=True)
+    rows = [dict(index=int(i), size=int(n), name=names.get(int(i)))
+            for i, n in re.findall(r" - func\[(\d+)\] size=(\d+)", code)]
+    if not rows:
+        raise RuntimeError("No WASM function sizes found")
+    return dict(count=len(rows), body_bytes=sum(row["size"] for row in rows),
+                functions=sorted(rows, key=lambda row: -row["size"]))
+
+
 def distribution(directory):
     sizes = {}
     for path in sorted(directory.glob("lightusd*")):
@@ -80,11 +96,15 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("targets", nargs="*", help="Omit for an artifacts-only LTO report")
     parser.add_argument("--artifacts", type=Path, help="Dedicated JS/WASM output directory")
+    parser.add_argument("--wasm-functions", type=Path,
+                        help="Linked .wasm with adjacent .js.symbols (requires WABT)")
     parser.add_argument("--size-tool", default=shutil.which("llvm-size") or "size")
     args = parser.parse_args()
-    if not args.targets and not args.artifacts:
-        parser.error("Supply a Ninja target or --artifacts")
+    if not args.targets and not args.artifacts and not args.wasm_functions:
+        parser.error("Supply a Ninja target, --artifacts or --wasm-functions")
     report = footprint(args.build.resolve(), args.targets, args.size_tool) if args.targets else {}
     if args.artifacts:
         report["distribution"] = distribution(args.artifacts)
+    if args.wasm_functions:
+        report["wasm_functions"] = wasm_functions(args.wasm_functions)
     print(json.dumps(report, indent=2))

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
+#include "core/stable-sort.hh"
 #include "binding-core-render.hh"
 #include <algorithm>
 #include <cmath>
@@ -83,7 +84,7 @@ bool RenderStream::expandMergePrimvars_(int source_index,
                                         std::vector<MergedPrimvar>* out) const {
     std::vector<const MeshOnlyPrimvar*> sorted;
     for (const MeshOnlyPrimvar& pv : *sourcePrimvars_(source_index)) sorted.push_back(&pv);
-    std::sort(sorted.begin(), sorted.end(),
+    ::lightusd::detail::StableSort(sorted,
               [](const MeshOnlyPrimvar* a, const MeshOnlyPrimvar* b) {
                 return a->name < b->name;
               });

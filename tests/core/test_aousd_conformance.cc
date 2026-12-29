@@ -1587,6 +1587,21 @@ void TestSchemaFallbackAndValueClips() {
       {24.0, 24.0}, {25.5, 25.5}};
   assert(template_sets[0].times == expected_template_times);
 
+  // A jump straddling two sort runs must retain its authored left and
+  // right values even when surrounding entries arrive out of order.
+  LoadResult jump = Parse(
+      "def Xform \"Root\" ( clips = { dictionary default = {\n"
+      "  asset[] assetPaths = [@clip.usda@]\n"
+      "  double2[] times = [(9,9),(8,8),(7,7),(6,6),(5,5),(4,4),(3,30),"
+      "(3,31),(2,2),(1,1),(0,0),(12,12),(11,11),(10,10)]\n"
+      "} } ) {}\n");
+  assert(jump.success);
+  std::vector<ValueClipSet> jumps;
+  assert(ParseValueClipSets(jump.stage.GetPrimAtPath("/Root"), &jumps));
+  assert(jumps.size() == 1 && jumps[0].times.size() == 14);
+  assert(jumps[0].times[3] == std::make_pair(3.0, 30.0));
+  assert(jumps[0].times[4] == std::make_pair(3.0, 31.0));
+
   LoadResult excessive_template = Parse(
       "def Xform \"Root\" ( clips = { dictionary default = {\n"
       "  asset templateAssetPath = @clip.#.usd@\n"

@@ -20,9 +20,14 @@ class UsdPrim;
 
 namespace lightusd { namespace tydra {
 class RenderScene;
+struct ConversionDiagnostic;
 struct RenderMesh;
 struct RenderPointInstancer;
 struct Skeleton;
+// Shared by the retained and streaming conversion drivers.
+void NormalizeConversionDiagnostics(std::vector<ConversionDiagnostic>* diagnostics);
+void AppendDegradationDiagnostics(RenderScene* scene);
+
 void AssignNodeDataId(RenderScene* scene, const std::string& prim_path,
                       int32_t data_id);
 // Fills an empty skeleton->animation_source_path from the nearest ancestor of

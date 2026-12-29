@@ -11,6 +11,7 @@ set(LIGHTUSD_PIPELINE_SOURCES
     c/string-index.c
     c/offset-index.c
     c/rows.c
+    c/stable-sort.c
     core/offset-index.cc
     c/usda-string.c
     writer/escape-string.cc
