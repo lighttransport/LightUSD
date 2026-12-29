@@ -527,6 +527,12 @@ binding-udim.cc binding-core-udim.cc
   else()
     if (CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
       set(LIGHTUSD_CORE_EMCC_LINK_OPT_FLAGS "-Oz ")
+      if(LIGHTUSD_WASM_COMPACT)
+        # Share similar function bodies across the linked translation units.
+        # Clean up the introduced calls while preserving function locality.
+        string(APPEND LIGHTUSD_CORE_EMCC_LINK_OPT_FLAGS
+          "-sBINARYEN_EXTRA_PASSES=merge-similar-functions,code-folding,-Oz ")
+      endif()
     else()
       set(LIGHTUSD_CORE_EMCC_LINK_OPT_FLAGS "")
     endif()

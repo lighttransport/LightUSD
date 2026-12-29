@@ -100,30 +100,24 @@
   uint64_t StorePathArcListOp(const std::vector<std::string>& arcs,
                               const ArcListOp* edits);
 
-  // Build a StringListOp field ([u8 header=0x03][u64 n][u32 string_idx]*n) --
-  // pxr's encoding for variantSetNames.
-  CrateField MakeStringListOpField(const std::string& field_name,
-                                   const std::vector<std::string>& names);
-
-  CrateField MakeStringListOpField(const std::string& field_name,
-                                   const StringListOps& edits);
-
-  CrateField MakeTokenListOpField(const std::string& field_name,
-                                  const StringListOps& edits);
-
-  // Build a StringVector field ([u64 count][u32 string_idx]*count) -- pxr's
-  // encoding for subLayers.
-  CrateField MakeStringVectorField(const std::string& field_name,
-                                   const std::vector<std::string>& items);
+  // Crate wire order differs from bit order. Use this order both for
+  // serialization and for remapping provisional worker IDs at commit.
+  static constexpr uint8_t kRunBits[] = {0x02, 0x04, 0x20, 0x40, 0x08, 0x10};
+  struct ListRuns {
+    using Items = std::vector<std::string>;
+    const Items* runs[6] = {};
+    explicit ListRuns(const StringListOps& edits);
+    ListRuns(const Items& arcs, const ArcListOp* edits);
+  };
+  uint64_t StoreList(const ListRuns& lists, BlockBlobTag tag);
+  CrateField MakeTextListField(BlockBlobTag tag, std::string_view field_name,
+                               const StringListOps& edits);
+  CrateField MakeTextVectorField(BlockBlobTag tag, std::string_view field_name,
+                                 const std::vector<std::string>& items);
 
   // TokenVector field from already-interned name tokens.
   CrateField MakeTokenVectorFieldFromTokens(uint32_t field_token,
                                             const std::vector<uint32_t>& toks);
-
-  // Build a TokenVector field ([u64 count][u32 token_idx]*count) -- used for
-  // primChildren / variantSetChildren / variantChildren.
-  CrateField MakeTokenVectorField(const std::string& field_name,
-                                  const std::vector<std::string>& names);
 
   std::string AttrTypeName(const PrimSpec& prim, PropNameId prop_id,
                            const Value* val, uint16_t slot_flags);

@@ -21,11 +21,19 @@ private:
   std::vector<uint8_t> buffer_;
   StreamWriter writer_;
 
-  // Table storage
-  // deque: token strings keep their address, so the lookup maps can key on
-  // views of them (no std::string construction per lookup).
-  std::deque<std::string> tokens_;
-  std::unordered_map<std::string_view, uint32_t> token_to_index_;
+  // Row IDs are local to this table. A worker adds its phase base only
+  // when returning an ID or publishing an event. The deque pins event text.
+  struct TextTable {
+    std::deque<std::string> tokens;
+    std::vector<uint32_t> strings;  // STRINGS rows hold TOKENS row IDs
+    detail::OffsetIndex token_rows, string_rows;
+    uint32_t Find(std::string_view text, uint64_t hash) const;
+    uint32_t Find(std::string_view text) const {
+      return Find(text, lu_site_hash(text.data(), text.size()));
+    }
+    void Clear();
+  };
+  TextTable text_;
   // BuildTables pre-registers these field names. Reuse their indices while
   // emitting millions of property specs instead of hashing the same strings
   // for every field. BuildTables refreshes them on each Write call.
@@ -98,10 +106,6 @@ private:
   // parent's child_indices (see BuildFieldsAndSpecs): primChildren then comes
   // straight from those links.
   bool children_from_links_ = false;
-
-  // STRINGS: each entry is a token index
-  std::vector<uint32_t> string_indices_;
-  std::unordered_map<std::string_view, uint32_t> string_to_index_;  // views of tokens_
 
   // Paths. Each path is a canonical (stem, name) VIEW pair (see PathRec in
   // crate-writer-tables.inc); pointers reference storage that outlives the
@@ -344,12 +348,8 @@ private:
 
   struct WorkerCtx {
     // token/string local domains (ids offset by the phase-start base counts)
-    std::deque<std::string> tok_store;
-    std::unordered_map<std::string_view, uint32_t> tok_map;
-    uint32_t ntok = 0;
-    std::deque<std::string> str_store;
-    std::unordered_map<std::string_view, uint32_t> str_map;
-    uint32_t nstr = 0;
+    TextTable text;
+    uint32_t ntok = 0, nstr = 0;  // also restored from prepared plans
 
     std::vector<InternEvent> events;
 
@@ -484,8 +484,8 @@ private:
 
     std::string error;
     void Reset() {
-      tok_store.clear(); tok_map.clear(); ntok = 0;
-      str_store.clear(); str_map.clear(); nstr = 0;
+      text.Clear();
+      ntok = nstr = 0;
       events.clear();
       ptab.slots.clear(); ptab.hashes.clear(); ptab.recs.clear();
       path_store.clear();
@@ -1131,15 +1131,6 @@ private:
   // WriteBootstrap stamps max(options version, this).
   uint8_t required_version_minor_ = 0;
   size_t arrays_reencoded_ = 0;
-
-  // Parallel build: when these point at the main builder's COMPLETED token/string
-  // tables, InternToken/InternString do a read-only lookup (workers never mutate
-  // the shared tables, so blocks/fields they emit already carry GLOBAL indices).
-  // A miss means the serial pre-pass was incomplete; the worker sets `frozen_miss_`
-  // and the driver discards the parallel result and writes serially (safe).
-  const std::unordered_map<std::string_view, uint32_t>* frozen_tok_ = nullptr;
-  const std::unordered_map<std::string_view, uint32_t>* frozen_str_ = nullptr;
-  bool frozen_miss_ = false;
 
   // Cross-spec block dedup: open-addressed (content hash, block index) table.
   // Flattened composition duplicates referenced array payloads per instance;

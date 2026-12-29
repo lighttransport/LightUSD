@@ -655,6 +655,57 @@ void test_writer_reuse_and_target_growth() {
   }
 }
 
+// Cross the parallel fields threshold and reuse the same bytes in TOKENS,
+// STRINGS and both list-op domains. Worker-local IDs have nonzero bases.
+static void test_parallel_text_tables() {
+  StageBuilder sb;
+  auto& layer = sb.GetLayerBuilder();
+  StringListOps edits;
+  edits.authored = true;
+  edits.added = {"Added"};
+  edits.prepended = {"First", "Second"};
+  edits.appended = {"Last"};
+  edits.deleted = {"Removed"};
+  edits.ordered = {"Last", "First"};
+  const std::string prefix(48, 'x');
+  for (int i = 0; i < 8201; ++i) {
+    layer.begin_prim("P" + std::to_string(i), "Scope");
+    const std::string text = i % 3 ? prefix + std::to_string(i) : "First";
+    layer.add_property("label", Value(text.c_str()));
+    layer.add_property("symbol", Value::MakeToken(text));
+    auto& meta = layer.current()->meta();
+    meta.doc() = text;
+    if (i % 1024 == 0) {
+      meta.apiSchemas().push_back("First");
+      meta.apiSchemaEdits() = edits;
+      meta.variantSetNameEdits() = edits;
+    }
+    layer.end_prim();
+  }
+  layer.finalize();
+  Stage stage = sb.Build();
+  CrateWriteOptions opts;
+  opts.num_threads = 4;
+  CrateWriter parallel(opts);
+  std::vector<uint8_t> expected, actual;
+  assert(CrateWriter().WriteToMemory(expected, stage).success);
+  for (int pass = 0; pass < 2; ++pass) {
+    assert(parallel.WriteToMemory(actual, stage).success);
+    assert(actual == expected);
+  }
+  auto read = LoadUSDCFromMemory(actual.data(), actual.size());
+  assert(read.success);
+  const auto* prim = read.stage.GetRootLayer()->prim_at_path("/P8192");
+  assert(prim && prim->meta().doc() == prefix + "8192");
+  for (const auto* list : {&prim->meta().apiSchemaEdits(),
+                           &prim->meta().variantSetNameEdits()}) {
+    assert(list->authored && !list->is_explicit);
+    assert(list->added == edits.added && list->prepended == edits.prepended);
+    assert(list->appended == edits.appended && list->deleted == edits.deleted);
+    assert(list->ordered == edits.ordered);
+  }
+}
+
 int main() {
   std::cout << "=== LightUSD USDC Writer Tests ===\n\n";
 
@@ -671,6 +722,7 @@ int main() {
     test_usdc_relationship_connection_roundtrip();
     test_usdc_encode_value_fallback_roundtrip();
     test_writer_reuse_and_target_growth();
+    test_parallel_text_tables();
 
     std::cout << "=== All USDC writer tests passed! ===\n";
     return 0;

@@ -177,7 +177,7 @@ bool CrateWriter::Impl::StreamWriteBatch(
     stream_root_done_ = true;
   }
   // Every name was interned in pass 1: these are lookups.
-  const size_t tokens_before = tokens_.size();
+  const size_t tokens_before = text_.tokens.size();
   prim_name_tokens_.assign(n, 0);
   for (size_t i = 0; i < n; ++i)
     prim_name_tokens_[i] = InternToken(batch.prims()[i].name());
@@ -193,7 +193,7 @@ bool CrateWriter::Impl::StreamWriteBatch(
       toks.push_back(InternToken(cn));
     }
   }
-  if (tokens_.size() != tokens_before) {
+  if (text_.tokens.size() != tokens_before) {
     result_.error = "batched write: a prim name is missing from the pass-1 tables";
     return false;
   }
@@ -290,19 +290,13 @@ void CrateWriter::Impl::ResetWriteState() {
   serial_sections_ = false;
 
   // Clear all accumulated table state from previous writes
-  // Clear the lookup maps BEFORE the string storage their keys view: MSVC's
-  // unordered_map::clear() may re-hash keys, which would read freed memory.
-  token_to_index_.clear();
-  string_to_index_.clear();
-  tokens_.clear();
+  text_.Clear();
   type_name_token_cache_.clear();
   declared_type_token_cache_.clear();
   ResetFieldTokens();
   prim_name_tokens_.clear();
   prop_name_tokens_.clear();
   children_from_links_ = false;
-  string_indices_.clear();
-  string_to_index_.clear();
   paths_.clear();
   ClearStreamPaths();
   for (PathShard& sh : path_shards_) {
@@ -639,7 +633,7 @@ CrateWriteResult CrateWriter::Impl::FinishWrite(const CrateWriteSink* sink,
       prepared = true;
     }
     if (!prepared && ResolveThreads() > 1 &&
-        tokens_.size() + fields_.size() + fieldset_offsets_.size() + specs_.size() >=
+        text_.tokens.size() + fields_.size() + fieldset_offsets_.size() + specs_.size() >=
             4096) {
       std::thread th_fields(build_fields);
       std::thread th_fieldsets(build_fieldsets);
@@ -826,8 +820,8 @@ CrateWriteResult CrateWriter::Impl::FinishWrite(const CrateWriteSink* sink,
   result_.bytes_written =
       sink ? (64 + value_section_size + flushed + (buffer_.size() - 64))
            : buffer_.size();
-  result_.token_count = tokens_.size();
-  result_.string_count = string_indices_.size();
+  result_.token_count = text_.tokens.size();
+  result_.string_count = text_.strings.size();
   result_.path_count = n_paths;
   result_.spec_count = n_specs;
   result_.field_count = n_fields;
@@ -934,7 +928,8 @@ bool CrateWriter::Impl::LoadPreparedContext(PlanReader& r, WorkerCtx& w, bool* c
   for (uint64_t i = 0; i < count && r.good; ++i) {
     InternEvent e{};
     r.pod(&e.kind); r.pod(&e.local); r.pod(&e.field);
-    auto& strings = e.kind == 0 ? w.tok_store : w.str_store;
+    // Replay consumes the serialized events directly, without interning.
+    auto& strings = w.text.tokens;
     strings.push_back(r.string());
     e.text = strings.back(); w.events.push_back(e);
   }
@@ -1041,8 +1036,8 @@ bool CrateWriter::Impl::StreamPrepareBatch(Layer& batch, const std::vector<uint8
   }
   WorkerCtx w;
   prepared_continuation_ = false;
-  w_base_tok = static_cast<uint32_t>(tokens_.size());
-  w_base_str = static_cast<uint32_t>(string_indices_.size());
+  w_base_tok = static_cast<uint32_t>(text_.tokens.size());
+  w_base_str = static_cast<uint32_t>(text_.strings.size());
   w_base_path = 0;
   // No VALUE bytes enter the final sink yet; the worker log records exactly
   // those writes and their provisional references in namespace order.
@@ -1092,8 +1087,8 @@ bool CrateWriter::Impl::ReplayPrepared(const std::vector<std::string>& cleared_p
       if (event.kind == 2) {
         w.fin_tok[event.local - w_base_tok] = InternToken(event.text);
       } else if (event.kind == 3) {
-        const auto known = token_to_index_.find(event.text);
-        w.fin_tok[event.local - w_base_tok] = known == token_to_index_.end() ? 0 : known->second;
+        const auto known = text_.Find(event.text);
+        w.fin_tok[event.local - w_base_tok] = known == UINT32_MAX ? 0 : known;
       } else if (event.kind == 0) {
         w.fin_tok[event.local - w_base_tok] = InternToken(event.text);
       } else w.fin_str[event.local - w_base_str] = InternString(event.text);

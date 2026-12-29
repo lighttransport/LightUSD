@@ -43,8 +43,8 @@
   void BuildTokensSectionPayload(std::vector<uint8_t>* payload);
 
   void WriteStringsSection() {
-    writer_.write_u64(string_indices_.size());
-    for (uint32_t str_idx : string_indices_) {
+    writer_.write_u64(text_.strings.size());
+    for (uint32_t str_idx : text_.strings) {
       writer_.write_u32(str_idx);
     }
   }

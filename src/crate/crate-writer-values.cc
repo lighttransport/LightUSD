@@ -56,253 +56,117 @@ uint64_t CrateWriter::Impl::StoreVariantSelectionMap(
   return InternBlock(std::move(block), kBlobVarSel);
 }
 
-uint64_t CrateWriter::Impl::StoreReferenceListOp(const std::vector<std::string>& arcs,
-                                bool is_payload, const ArcListOp* edits) {
-  std::vector<uint8_t> blob;
-  std::vector<size_t> embedded_reps;
-  auto put_bytes = [&](const void* d, size_t n) {
-    const uint8_t* b = static_cast<const uint8_t*>(d);
-    blob.insert(blob.end(), b, b + n);
-  };
-  auto put_items = [&](const std::vector<std::string>& items) {
-    uint64_t count = items.size();
-    put_bytes(&count, 8);
-    for (const std::string& arc : items) {
-      EncodeArcItem(arc, is_payload, put_bytes, &blob, &embedded_reps);
-    }
-  };
-  // Authored non-explicit list-op edits round-trip natively via pxr's
-  // sublist header bits; a bare/explicit list is one explicit run.
-  if (edits && edits->authored && !edits->is_explicit) {
-    uint8_t bits = 0;
-    if (!edits->added.empty()) bits |= 0x04;
-    if (!edits->prepended.empty()) bits |= 0x20;
-    if (!edits->appended.empty()) bits |= 0x40;
-    if (!edits->deleted.empty()) bits |= 0x08;
-    if (!edits->ordered.empty()) bits |= 0x10;
-    blob.push_back(bits);
-    // Run order matches the reader: added, prepended, appended, deleted,
-    // ordered.
-    if (!edits->added.empty()) put_items(edits->added);
-    if (!edits->prepended.empty()) put_items(edits->prepended);
-    if (!edits->appended.empty()) put_items(edits->appended);
-    if (!edits->deleted.empty()) put_items(edits->deleted);
-    if (!edits->ordered.empty()) put_items(edits->ordered);
-    DataBlock block;
-    block.type = TypeId::Invalid;
-    block.data = std::move(blob);
-    block.embedded_value_rep_offsets = std::move(embedded_reps);
-    const uint8_t bl_tag = is_payload ? kBlobPayloadItems : kBlobRefItems;
-    return block.embedded_value_rep_offsets.empty()
-               ? InternBlock(std::move(block), bl_tag)
-               : PushValueBlock(std::move(block), bl_tag);
-  }
-  if (arcs.empty()) {
-    // Explicit-clear (`references = None`): pxr's form is IsExplicit with
-    // NO items sublist. Writing 0x03 + a zero-item run made the re-read
-    // look like a no-opinion listop and dropped the clear.
-    blob.push_back(0x01);  // IsExplicit only
+CrateWriter::Impl::ListRuns::ListRuns(const StringListOps& edits)
+    : runs{nullptr, &edits.added, &edits.prepended, &edits.appended,
+           &edits.deleted, &edits.ordered} {
+  if (edits.is_explicit) runs[0] = &edits.explicit_items;
+}
+
+CrateWriter::Impl::ListRuns::ListRuns(const Items& arcs, const ArcListOp* edits) {
+  if (!edits || !edits->authored || edits->is_explicit) {
+    runs[0] = &arcs;
   } else {
-    blob.push_back(0x03);  // IsExplicit | HasExplicitItems
-    put_items(arcs);
+    runs[1] = &edits->added;
+    runs[2] = &edits->prepended;
+    runs[3] = &edits->appended;
+    runs[4] = &edits->deleted;
+    runs[5] = &edits->ordered;
   }
+}
+
+uint64_t CrateWriter::Impl::StoreList(const ListRuns& lists, BlockBlobTag tag) {
   DataBlock block;
   block.type = TypeId::Invalid;
-  block.data = std::move(blob);
-  block.embedded_value_rep_offsets = std::move(embedded_reps);
-  const uint8_t bl_tag = is_payload ? kBlobPayloadItems : kBlobRefItems;
+  auto& blob = block.data;
+  auto put_bytes = [&](const void* data, size_t n) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    blob.insert(blob.end(), bytes, bytes + n);
+  };
+  // An explicit empty opinion is a clear (0x01), with no count or items.
+  const bool explicit_list = lists.runs[0] != nullptr;
+  blob.push_back(explicit_list ? 0x01 : 0);
+  for (size_t run = explicit_list ? 0 : 1;
+       run < (explicit_list ? 1 : std::size(kRunBits)); ++run) {
+    const auto& items = *lists.runs[run];
+    if (items.empty()) continue;
+    size_t count = items.size();
+    if (tag == kBlobPathListOp) {
+      // Skip empty markers before deciding which runs are present.
+      for (const auto& item : items) if (item.empty()) --count;
+      if (!count) continue;
+    }
+    blob[0] |= kRunBits[run];
+    const uint64_t n = count;
+    put_bytes(&n, sizeof(n));
+    if (tag == kBlobRefItems || tag == kBlobPayloadItems) {
+      for (const auto& arc : items)
+        EncodeArcItem(arc, tag == kBlobPayloadItems, put_bytes, &blob,
+                      &block.embedded_value_rep_offsets);
+      continue;
+    }
+    size_t bytes, end;
+    if (!safe::mul(count, size_t(4), &bytes) || !safe::add(blob.size(), bytes, &end)) {
+      WSetError("ListOp payload size overflow");
+      return 0;
+    }
+    size_t at = blob.size();
+    blob.resize(end);
+    for (const auto& item : items) {
+      uint32_t id;
+      if (tag == kBlobPathListOp) {
+        if (item.empty()) continue;
+        const size_t first = item.find('<'), last = item.rfind('>');
+        id = first != std::string::npos && last != std::string::npos && last > first
+            ? InternPath(item.substr(first + 1, last - first - 1)) : InternPath(item);
+      } else {
+        id = tag == kBlobTokenListOp ? InternToken(item) : InternString(item);
+      }
+      std::memcpy(blob.data() + at, &id, sizeof(id));
+      at += sizeof(id);
+    }
+  }
   return block.embedded_value_rep_offsets.empty()
-             ? InternBlock(std::move(block), bl_tag)
-             : PushValueBlock(std::move(block), bl_tag);
+             ? InternBlock(std::move(block), tag)
+             : PushValueBlock(std::move(block), tag);
+}
+
+uint64_t CrateWriter::Impl::StoreReferenceListOp(const std::vector<std::string>& arcs,
+                                                bool is_payload, const ArcListOp* edits) {
+  return StoreList(ListRuns(arcs, edits), is_payload ? kBlobPayloadItems : kBlobRefItems);
 }
 
 uint64_t CrateWriter::Impl::StorePathArcListOp(const std::vector<std::string>& arcs,
-                              const ArcListOp* edits) {
-  auto strip = [](const std::vector<std::string>& in) {
-    std::vector<std::string> out;
-    out.reserve(in.size());
-    for (const std::string& a : in) {
-      size_t ps = a.find('<');
-      size_t pe = a.rfind('>');
-      if (ps != std::string::npos && pe != std::string::npos && pe > ps) {
-        out.push_back(a.substr(ps + 1, pe - ps - 1));
-      } else if (!a.empty()) {
-        out.push_back(a);
-      }
-    }
-    return out;
-  };
-  std::vector<uint8_t> blob;
-  auto put_run = [&](const std::vector<std::string>& paths) {
-    uint64_t n = paths.size();
-    const uint8_t* b = reinterpret_cast<const uint8_t*>(&n);
-    blob.insert(blob.end(), b, b + 8);
-    for (const std::string& path : paths) {
-      uint32_t idx = InternPath(path);
-      const uint8_t* ib = reinterpret_cast<const uint8_t*>(&idx);
-      blob.insert(blob.end(), ib, ib + 4);
-    }
-  };
-  if (edits && edits->authored && !edits->is_explicit) {
-    std::vector<std::string> pre = strip(edits->prepended);
-    std::vector<std::string> add = strip(edits->added);
-    std::vector<std::string> app = strip(edits->appended);
-    std::vector<std::string> del = strip(edits->deleted);
-    std::vector<std::string> ord = strip(edits->ordered);
-    uint8_t bits = 0;
-    if (!add.empty()) bits |= 0x04;
-    if (!pre.empty()) bits |= 0x20;
-    if (!app.empty()) bits |= 0x40;
-    if (!del.empty()) bits |= 0x08;
-    if (!ord.empty()) bits |= 0x10;
-    blob.push_back(bits);
-    if (!add.empty()) put_run(add);
-    if (!pre.empty()) put_run(pre);
-    if (!app.empty()) put_run(app);
-    if (!del.empty()) put_run(del);
-    if (!ord.empty()) put_run(ord);
-  } else {
-    std::vector<std::string> items = strip(arcs);
-    if (items.empty()) {
-      blob.push_back(0x01);  // explicit-clear: IsExplicit, no items (pxr form)
-    } else {
-      blob.push_back(0x03);  // IsExplicit | HasExplicitItems
-      put_run(items);
-    }
-  }
-  DataBlock block;
-  block.type = TypeId::Invalid;
-  block.data = std::move(blob);
-  return InternBlock(std::move(block), kBlobPathListOp);
+                                              const ArcListOp* edits) {
+  return StoreList(ListRuns(arcs, edits), kBlobPathListOp);
 }
 
-CrateField CrateWriter::Impl::MakeStringListOpField(const std::string& field_name,
-                                   const std::vector<std::string>& names) {
-  std::vector<uint8_t> raw(9 + names.size() * 4);
-  raw[0] = 0x03;  // IsExplicit | HasExplicitItems
-  uint64_t cnt = names.size();
-  std::memcpy(raw.data() + 1, &cnt, 8);
-  for (size_t i = 0; i < names.size(); ++i) {
-    uint32_t idx = InternString(names[i]);
-    std::memcpy(raw.data() + 9 + i * 4, &idx, 4);
-  }
-  uint64_t data_idx = InternBlock({TypeId::Invalid, std::move(raw)},
-                                  kBlobStringListOp);
-  CrateField f;
-  f.token_index.value = InternToken(field_name);
-  f.value_rep =
-      ValueRep::Make(CrateTypeId::StringListOp, data_idx, false, false);
-  return f;
-}
-
-CrateField CrateWriter::Impl::MakeStringListOpField(const std::string& field_name,
-                                   const StringListOps& edits) {
-  std::vector<uint8_t> raw;
-  raw.reserve(1 + 5 * 8 +
-              4 * (edits.explicit_items.size() + edits.added.size() +
-                   edits.prepended.size() + edits.appended.size() +
-                   edits.deleted.size() + edits.ordered.size()));
-  uint8_t bits = 0;
-  if (edits.is_explicit) {
-    bits = edits.explicit_items.empty() ? 0x01 : 0x03;
-  } else {
-    if (!edits.added.empty()) bits |= 0x04;
-    if (!edits.deleted.empty()) bits |= 0x08;
-    if (!edits.ordered.empty()) bits |= 0x10;
-    if (!edits.prepended.empty()) bits |= 0x20;
-    if (!edits.appended.empty()) bits |= 0x40;
-  }
-  raw.push_back(bits);
-  auto put_run = [&](const std::vector<std::string>& items) {
-    const size_t base = raw.size();
-    raw.resize(base + 8 + items.size() * 4);
-    const uint64_t count = items.size();
-    std::memcpy(raw.data() + base, &count, 8);
-    for (size_t i = 0; i < items.size(); ++i) {
-      const uint32_t idx = InternString(items[i]);
-      std::memcpy(raw.data() + base + 8 + i * 4, &idx, 4);
-    }
-  };
-  if (edits.is_explicit) {
-    if (!edits.explicit_items.empty()) put_run(edits.explicit_items);
-  } else {
-    if (!edits.added.empty()) put_run(edits.added);
-    if (!edits.prepended.empty()) put_run(edits.prepended);
-    if (!edits.appended.empty()) put_run(edits.appended);
-    if (!edits.deleted.empty()) put_run(edits.deleted);
-    if (!edits.ordered.empty()) put_run(edits.ordered);
-  }
-  const uint64_t data_idx =
-      InternBlock({TypeId::Invalid, std::move(raw)}, kBlobStringListOp);
+CrateField CrateWriter::Impl::MakeTextListField(BlockBlobTag tag,
+    std::string_view field_name, const StringListOps& edits) {
+  const auto type = tag == kBlobTokenListOp ? CrateTypeId::TokenListOp
+                                            : CrateTypeId::StringListOp;
+  const auto data = StoreList(ListRuns(edits), tag);
   CrateField field;
   field.token_index.value = InternToken(field_name);
-  field.value_rep =
-      ValueRep::Make(CrateTypeId::StringListOp, data_idx, false, false);
+  field.value_rep = ValueRep::Make(type, data, false, false);
   return field;
 }
 
-CrateField CrateWriter::Impl::MakeTokenListOpField(const std::string& field_name,
-                                  const StringListOps& edits) {
-  std::vector<uint8_t> raw;
-  raw.reserve(1 + 5 * 8 +
-              4 * (edits.explicit_items.size() + edits.added.size() +
-                   edits.prepended.size() + edits.appended.size() +
-                   edits.deleted.size() + edits.ordered.size()));
-  uint8_t bits = 0;
-  if (edits.is_explicit) {
-    bits = edits.explicit_items.empty() ? 0x01 : 0x03;
-  } else {
-    if (!edits.added.empty()) bits |= 0x04;
-    if (!edits.deleted.empty()) bits |= 0x08;
-    if (!edits.ordered.empty()) bits |= 0x10;
-    if (!edits.prepended.empty()) bits |= 0x20;
-    if (!edits.appended.empty()) bits |= 0x40;
-  }
-  raw.push_back(bits);
-  auto put_run = [&](const std::vector<std::string>& items) {
-    const size_t base = raw.size();
-    raw.resize(base + 8 + items.size() * 4);
-    const uint64_t count = items.size();
-    std::memcpy(raw.data() + base, &count, 8);
-    for (size_t i = 0; i < items.size(); ++i) {
-      const uint32_t idx = InternToken(items[i]);
-      std::memcpy(raw.data() + base + 8 + i * 4, &idx, 4);
-    }
-  };
-  if (edits.is_explicit) {
-    if (!edits.explicit_items.empty()) put_run(edits.explicit_items);
-  } else {
-    if (!edits.added.empty()) put_run(edits.added);
-    if (!edits.prepended.empty()) put_run(edits.prepended);
-    if (!edits.appended.empty()) put_run(edits.appended);
-    if (!edits.deleted.empty()) put_run(edits.deleted);
-    if (!edits.ordered.empty()) put_run(edits.ordered);
-  }
-  const uint64_t data_idx =
-      InternBlock({TypeId::Invalid, std::move(raw)}, kBlobTokenListOp);
-  CrateField field;
-  field.token_index.value = InternToken(field_name);
-  field.value_rep =
-      ValueRep::Make(CrateTypeId::TokenListOp, data_idx, false, false);
-  return field;
-}
-
-CrateField CrateWriter::Impl::MakeStringVectorField(const std::string& field_name,
-                                   const std::vector<std::string>& items) {
+CrateField CrateWriter::Impl::MakeTextVectorField(BlockBlobTag tag,
+    std::string_view field_name, const std::vector<std::string>& items) {
+  const bool tokens = tag == kBlobTokenVec;
+  const uint64_t count = items.size();
   std::vector<uint8_t> raw(8 + items.size() * 4);
-  uint64_t cnt = items.size();
-  std::memcpy(raw.data(), &cnt, 8);
+  std::memcpy(raw.data(), &count, 8);
   for (size_t i = 0; i < items.size(); ++i) {
-    uint32_t idx = InternString(items[i]);
-    std::memcpy(raw.data() + 8 + i * 4, &idx, 4);
+    const auto id = tokens ? InternToken(items[i]) : InternString(items[i]);
+    std::memcpy(raw.data() + 8 + i * 4, &id, 4);
   }
-  uint64_t data_idx = InternBlock({TypeId::Invalid, std::move(raw)},
-                                  kBlobStringVec);
-  CrateField f;
-  f.token_index.value = InternToken(field_name);
-  f.value_rep =
-      ValueRep::Make(CrateTypeId::StringVector, data_idx, false, false);
-  return f;
+  const auto data = InternBlock({TypeId::Invalid, std::move(raw)}, tag);
+  CrateField field;
+  field.token_index.value = InternToken(field_name);
+  field.value_rep = ValueRep::Make(tokens ? CrateTypeId::TokenVector
+                                         : CrateTypeId::StringVector, data, false, false);
+  return field;
 }
 
 CrateField CrateWriter::Impl::MakeTokenVectorFieldFromTokens(uint32_t field_token,
@@ -316,24 +180,6 @@ CrateField CrateWriter::Impl::MakeTokenVectorFieldFromTokens(uint32_t field_toke
                                         kBlobTokenVec);
   CrateField f;
   f.token_index.value = field_token;
-  f.value_rep = ValueRep::Make(CrateTypeId::TokenVector, data_idx, false, false);
-  return f;
-}
-
-CrateField CrateWriter::Impl::MakeTokenVectorField(const std::string& field_name,
-                                  const std::vector<std::string>& names) {
-  size_t n = names.size();
-  std::vector<uint8_t> raw(8 + n * 4);
-  uint64_t cnt = n;
-  std::memcpy(raw.data(), &cnt, 8);
-  for (size_t i = 0; i < n; ++i) {
-    uint32_t tok = InternToken(names[i]);
-    std::memcpy(raw.data() + 8 + i * 4, &tok, 4);
-  }
-  uint64_t data_idx = InternBlock({TypeId::Invalid, std::move(raw)},
-                                  kBlobTokenVec);
-  CrateField f;
-  f.token_index.value = InternToken(field_name);
   f.value_rep = ValueRep::Make(CrateTypeId::TokenVector, data_idx, false, false);
   return f;
 }

@@ -107,7 +107,7 @@ void CrateWriter::Impl::BuildOnePrim(
         auto vit = oit->second.find(vset);
         if (vit != oit->second.end() && !vit->second.empty()) {
           fieldset.push_back(WFieldCount());
-          WPushField(MakeTokenVectorField("variantChildren", vit->second));
+          WPushField(MakeTextVectorField(kBlobTokenVec, "variantChildren", vit->second));
         }
       }
     }
@@ -157,11 +157,11 @@ void CrateWriter::Impl::BuildOnePrim(
         flattened.explicit_items = ApplyStringListOp(
             listop_field_detail::ApiSchemasNormalizedEdits(prim.meta()), {});
         fieldset.push_back(WFieldCount());
-        WPushField(MakeTokenListOpField("apiSchemas", flattened));
+        WPushField(MakeTextListField(kBlobTokenListOp, "apiSchemas", flattened));
       } else if (prim.meta().apiSchemaEdits().authored) {
         fieldset.push_back(WFieldCount());
         WPushField(
-            MakeTokenListOpField("apiSchemas", prim.meta().apiSchemaEdits()));
+            MakeTextListField(kBlobTokenListOp, "apiSchemas", prim.meta().apiSchemaEdits()));
       } else {
       size_t count = prim.meta().apiSchemas().size();
       size_t items_bytes = 0;
@@ -218,12 +218,12 @@ void CrateWriter::Impl::BuildOnePrim(
         !prim.meta().primOrder().empty()) {
       fieldset.push_back(WFieldCount());
       WPushField(
-          MakeTokenVectorField("primOrder", prim.meta().primOrder()));
+          MakeTextVectorField(kBlobTokenVec, "primOrder", prim.meta().primOrder()));
     }
     if (prim.meta().propertyOrderAuthored() ||
         !prim.meta().propertyOrder().empty()) {
       fieldset.push_back(WFieldCount());
-      WPushField(MakeTokenVectorField(
+      WPushField(MakeTextVectorField(kBlobTokenVec,
           "propertyOrder", prim.meta().propertyOrder()));
     }
     if (prim.meta().displayGroupOrderAuthored() ||
@@ -273,7 +273,7 @@ void CrateWriter::Impl::BuildOnePrim(
       auto cit = parent_children.find(prim.path().str());
       if (cit != parent_children.end() && !cit->second.empty()) {
         fieldset.push_back(WFieldCount());
-        WPushField(MakeTokenVectorField("primChildren", cit->second));
+        WPushField(MakeTextVectorField(kBlobTokenVec, "primChildren", cit->second));
       }
     }
 
@@ -428,7 +428,7 @@ void CrateWriter::Impl::BuildOnePrim(
     if (prim.meta().clipSetEdits().authored) {
       fieldset.push_back(WFieldCount());
       WPushField(
-            MakeTokenListOpField("clipSets", prim.meta().clipSetEdits()));
+            MakeTextListField(kBlobTokenListOp, "clipSets", prim.meta().clipSetEdits()));
     }
     // Unknown (unmodeled) prim metadata the parser preserved verbatim
     // (`aa = a`, `autoPlay = false`, custom pipeline keys, ...). Serialize the
@@ -523,7 +523,7 @@ void CrateWriter::Impl::BuildOnePrim(
       if (!content_sets.empty()) {
         fieldset.push_back(WFieldCount());
         WPushField(
-            MakeTokenVectorField("variantSetChildren", content_sets));
+            MakeTextVectorField(kBlobTokenVec, "variantSetChildren", content_sets));
       }
       // variantSetNames (StringListOp): the AUTHORED `variantSets`
       // declaration — the union of content sets and sets declared without
@@ -565,7 +565,7 @@ void CrateWriter::Impl::BuildOnePrim(
         }
         fieldset.push_back(WFieldCount());
         WPushField(
-            MakeStringListOpField("variantSetNames", edits));
+            MakeTextListField(kBlobStringListOp, "variantSetNames", edits));
       } else if (!decl_sets.empty()) {
         fieldset.push_back(WFieldCount());
         // Variant declarations imply a composable prepend, matching the
@@ -574,7 +574,7 @@ void CrateWriter::Impl::BuildOnePrim(
         inferred.authored = true;
         inferred.is_explicit = false;
         inferred.prepended = decl_sets;
-        WPushField(MakeStringListOpField("variantSetNames", inferred));
+        WPushField(MakeTextListField(kBlobStringListOp, "variantSetNames", inferred));
       }
     }
 
@@ -904,7 +904,7 @@ void CrateWriter::Impl::EmitPseudoRootSpec(const Layer& layer,
         !layer.meta().rootPrimOrder.empty()) {
       fieldset.push_back(WFieldCount());
       WPushField(
-          MakeTokenVectorField("primOrder", layer.meta().rootPrimOrder));
+          MakeTextVectorField(kBlobTokenVec, "primOrder", layer.meta().rootPrimOrder));
     }
 
     // Color management (pxr schema: colorConfiguration is asset,
@@ -944,7 +944,7 @@ void CrateWriter::Impl::EmitPseudoRootSpec(const Layer& layer,
     // subLayers (StringVector — pxr's schema type; a token[] here reads back
     // in pxr as an empty sublayer list)
     if (layer.meta().subLayers_set || !layer.meta().subLayers.empty()) {
-      CrateField f = MakeStringVectorField("subLayers", layer.meta().subLayers);
+      CrateField f = MakeTextVectorField(kBlobStringVec, "subLayers", layer.meta().subLayers);
       fieldset.push_back(WFieldCount());
       WPushField(f);
       // subLayerOffsets must accompany subLayers (one offset per entry) —
@@ -995,7 +995,7 @@ void CrateWriter::Impl::EmitPseudoRootSpec(const Layer& layer,
       // (FAILED_TO_OPEN). pxr itself writes `primChildren = []` there.
       if (!root_children.empty() || fieldset.empty()) {
         fieldset.push_back(WFieldCount());
-        WPushField(MakeTokenVectorField("primChildren", root_children));
+        WPushField(MakeTextVectorField(kBlobTokenVec, "primChildren", root_children));
       }
     }
 
@@ -1150,8 +1150,8 @@ void CrateWriter::Impl::BuildPrimSpecs(const Layer& layer) {
     // table's rwlock.
     name_table.publish_snapshot();
     // Provisional id domains start here (pseudo-root already committed).
-    w_base_tok = static_cast<uint32_t>(tokens_.size());
-    w_base_str = static_cast<uint32_t>(string_indices_.size());
+    w_base_tok = static_cast<uint32_t>(text_.tokens.size());
+    w_base_str = static_cast<uint32_t>(text_.strings.size());
     w_base_path = static_cast<uint32_t>(paths_.size());
 #if defined(LIGHTUSD_ENABLE_THREAD)
     if (BuildFieldsAndSpecsParallel(layer, variant_names, parent_children)) {
@@ -1349,7 +1349,7 @@ bool CrateWriter::Impl::FixOpBlobIds(WorkerCtx::BlockLogOp& op, const ChunkFin& 
       uint64_t c;
       std::memcpy(&c, b + at, 8);
       at += 8;
-      if (at + c * 4 > n) c = (n - at) / 4;
+      if (c > (n - at) / 4) c = (n - at) / 4;
       if (path_dom)
         fix_ids(b + at, static_cast<size_t>(c), w_base_path, *fin.path);
       else if (op.tag == kBlobStringListOp)
@@ -1358,15 +1358,7 @@ bool CrateWriter::Impl::FixOpBlobIds(WorkerCtx::BlockLogOp& op, const ChunkFin& 
         fix_ids(b + at, static_cast<size_t>(c), w_base_tok, *fin.tok);
       at += c * 4;
     };
-    if (bits & 0x01) {
-      // Explicit: a run exists only when HasExplicitItems (0x02) is set.
-      runs((bits & 0x02) != 0);
-    } else {
-      const bool order[] = {(bits & 0x04) != 0, (bits & 0x20) != 0,
-                            (bits & 0x40) != 0, (bits & 0x08) != 0,
-                            (bits & 0x10) != 0};
-      for (bool pr : order) runs(pr);
-    }
+    for (uint8_t bit : kRunBits) runs((bits & bit) != 0);
   };
   auto fix_item = [&](uint8_t* it, size_t n) -> uint8_t* {
     // [u32 assetStr][u32 pathIdx][f64 offset][f64 scale] (+ customData)
@@ -1489,12 +1481,8 @@ bool CrateWriter::Impl::FixOpBlobIds(WorkerCtx::BlockLogOp& op, const ChunkFin& 
       if (n == 0) break;
       const uint8_t bits = b[0];
       size_t at = 1;
-      static const int kRunBits[] = {0x04, 0x20, 0x40, 0x08, 0x10};
-      for (int bit : kRunBits) {
-        const bool present =
-            (bits & 0x01) ? (bit == 0x04 && (bits & 0x02))
-                          : (bits & bit) != 0;
-        if (!present || at + 8 > n) continue;
+      for (uint8_t bit : kRunBits) {
+        if (!(bits & bit) || at + 8 > n) continue;
         uint64_t c;
         std::memcpy(&c, b + at, 8);
         at += 8;

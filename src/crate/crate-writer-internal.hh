@@ -17,6 +17,7 @@
 #include "crate-writer-types.hh"
 #include "lazy-array.hh"
 #include "core/safe-arithmetic.hh"
+#include "core/offset-index.hh"
 #include "stream-writer.hh"
 #include "layer/property-index.hh"
 #include "parser/ascii-parser.hh"

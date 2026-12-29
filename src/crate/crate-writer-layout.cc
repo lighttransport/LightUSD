@@ -51,14 +51,14 @@ void CrateWriter::Impl::BuildTokensSectionPayload(std::vector<uint8_t>* payload)
   // Build uncompressed token data: concatenated null-terminated strings
   std::vector<uint8_t> raw;
   size_t total = 0;
-  for (const auto& token : tokens_) total += token.size() + 1;
+  for (const auto& token : text_.tokens) total += token.size() + 1;
   raw.reserve(total);  // avoid incremental reallocations
-  for (const auto& token : tokens_) {
+  for (const auto& token : text_.tokens) {
     raw.insert(raw.end(), token.begin(), token.end());
     raw.push_back(0);  // null terminator
   }
 
-  out.write_u64(tokens_.size());
+  out.write_u64(text_.tokens.size());
   out.write_u64(raw.size());  // uncompressed_size
 
   if (raw.empty()) {
@@ -496,14 +496,13 @@ bool CrateWriter::Impl::BuildPathsSectionPayload(
       const uint32_t node = order[k];
       const bool root = (flags[node] & kRoot) != 0;
       const std::string_view tok_text = root ? std::string_view() : elem_of(node);
-      auto it = (flags[node] & kTargetAttr)
-                    ? token_to_index_.find("." + std::string(tok_text))
-                    : token_to_index_.find(tok_text);
-      if (it == token_to_index_.end()) {
+      const uint32_t tok_id = (flags[node] & kTargetAttr)
+                    ? text_.Find("." + std::string(tok_text))
+                    : text_.Find(tok_text);
+      if (tok_id == UINT32_MAX) {
         token_miss.store(true, std::memory_order_relaxed);
         return;
       }
-      const uint32_t tok_id = it->second;
       int32_t tok = static_cast<int32_t>(tok_id);
       // Property element tokens are negated (pxr's is_property marker).
       if (!root && (flags[node] & kProp)) tok = -tok;
@@ -832,73 +831,63 @@ bool CrateWriter::Impl::StreamValueBytes(const CrateWriteSink& sink) {
   return true;
 }
 
+void CrateWriter::Impl::TextTable::Clear() {
+  token_rows.clear();
+  string_rows.clear();
+  tokens.clear();
+  strings.clear();
+}
+
+uint32_t CrateWriter::Impl::TextTable::Find(std::string_view text, uint64_t hash) const {
+  return token_rows.find(hash, [](const void* owner, uint32_t row, const void* key) -> int {
+    return static_cast<const TextTable*>(owner)->tokens[row] ==
+           *static_cast<const std::string_view*>(key);
+  }, this, &text);
+}
+
 uint32_t CrateWriter::Impl::InternToken(std::string_view s) {
-  // TOKENS is a sequence of NUL-terminated byte strings. Retain a valid
-  // internal index while recording the error so every writer path aborts
-  // rather than reporting a successful, silently truncated crate.
-  const auto check_new_token = [&]() {
-    if (s.find('\0') != std::string_view::npos)
-      WSetError("Embedded NUL cannot be encoded in USDC TOKENS");
-  };
-  if (frozen_tok_) {  // parallel worker: read-only lookup in the shared table
-    auto it = frozen_tok_->find(s);
-    if (it != frozen_tok_->end()) return it->second;
-    check_new_token();
-    frozen_miss_ = true;  // pre-pass incomplete -> driver falls back to serial
-    return 0;
+  WorkerCtx* w = WorkerTLS();
+  TextTable& table = w ? w->text : text_;
+  const uint32_t base = w ? w_base_tok : 0;
+  const uint64_t hash = lu_site_hash(s.data(), s.size());
+  const uint32_t known = table.Find(s, hash);
+  if (known != UINT32_MAX) return base + known;
+
+  // Keep a valid internal row even on error. TOKENS cannot encode NUL.
+  if (s.find('\0') != std::string_view::npos)
+    WSetError("Embedded NUL cannot be encoded in USDC TOKENS");
+  const auto row = static_cast<uint32_t>(table.tokens.size());
+  table.tokens.emplace_back(s);
+  table.token_rows.assign(hash, row);
+  if (w) {
+    ++w->ntok;
+    w->events.push_back(InternEvent{table.tokens.back(), base + row, 0});
   }
-  if (WorkerCtx* w = WorkerTLS()) {
-    // Workers never probe the live global tables (the commit thread mutates
-    // them); every miss logs one ordered event, replayed exactly once in
-    // chunk order at commit. Local ids start at the phase-start token count.
-    auto it = w->tok_map.find(s);
-    if (it != w->tok_map.end()) return it->second;
-    check_new_token();
-    w->tok_store.emplace_back(s);
-    const std::string_view sv(w->tok_store.back());
-    const uint32_t id = w_base_tok + (w->ntok++);
-    w->tok_map.emplace(sv, id);
-    w->events.push_back(InternEvent{sv, id, 0});
-    return id;
-  }
-  auto it = token_to_index_.find(s);
-  if (it != token_to_index_.end()) return it->second;
-  check_new_token();
-  uint32_t idx = static_cast<uint32_t>(tokens_.size());
-  tokens_.emplace_back(s);
-  token_to_index_.emplace(std::string_view(tokens_.back()), idx);
-  return idx;
+  return base + row;
 }
 
 uint32_t CrateWriter::Impl::InternString(std::string_view s) {
-  if (frozen_str_) {  // parallel worker: read-only lookup
-    auto it = frozen_str_->find(s);
-    if (it != frozen_str_->end()) return it->second;
-    frozen_miss_ = true;
-    return 0;
+  // Publish the token event first. Reuse its pinned bytes and index strings
+  // by local token ID so workers never allocate a second copy of the text.
+  WorkerCtx* w = WorkerTLS();
+  TextTable& table = w ? w->text : text_;
+  const uint32_t token = InternToken(s) - (w ? w_base_tok : 0);
+  const uint32_t base = w ? w_base_str : 0;
+  const uint64_t hash = token * UINT64_C(0x9e3779b97f4a7c15);
+  const auto known = table.string_rows.find(hash,
+      [](const void* owner, uint32_t row, const void* key) -> int {
+        return static_cast<const TextTable*>(owner)->strings[row] ==
+               *static_cast<const uint32_t*>(key);
+      }, &table, &token);
+  if (known != UINT32_MAX) return base + known;
+  const auto row = static_cast<uint32_t>(table.strings.size());
+  table.strings.push_back(token);
+  table.string_rows.assign(hash, row);
+  if (w) {
+    ++w->nstr;
+    w->events.push_back(InternEvent{table.tokens[token], base + row, 1});
   }
-  if (WorkerCtx* w = WorkerTLS()) {
-    // Token first (serial InternString interns the token too), then the
-    // string event -- the replay reproduces both tables' first-use order.
-    auto it = w->str_map.find(s);
-    if (it != w->str_map.end()) return it->second;
-    (void)InternToken(s);
-    w->str_store.emplace_back(s);
-    const std::string_view sv(w->str_store.back());
-    const uint32_t id = w_base_str + (w->nstr++);
-    w->str_map.emplace(sv, id);
-    w->events.push_back(InternEvent{sv, id, 1});
-    return id;
-  }
-  auto it = string_to_index_.find(s);
-  if (it != string_to_index_.end()) return it->second;
-  uint32_t idx = static_cast<uint32_t>(string_indices_.size());
-
-  // String values in USDC: index into string_indices, which maps to tokens
-  uint32_t token_idx = InternToken(s);
-  string_indices_.push_back(token_idx);
-  string_to_index_.emplace(std::string_view(tokens_[token_idx]), idx);
-  return idx;
+  return base + row;
 }
 
 size_t CrateWriter::Impl::PropDotPos(std::string_view p) {
@@ -1232,7 +1221,7 @@ bool CrateWriter::Impl::RegisterPathElementTokens(bool dry_run) {
   const size_t npaths = paths_.size();
   std::vector<uint8_t> may_add(npaths, uint8_t{0});
   auto has_token = [&](std::string_view t) {
-    return token_to_index_.find(t) != token_to_index_.end();
+    return text_.Find(t) != UINT32_MAX;
   };
   auto components_present = [&](std::string_view s, size_t start) {
     while (start < s.size()) {
@@ -1484,16 +1473,15 @@ bool CrateWriter::Impl::BuildPrimTablesParallel(const Layer& layer, PropNameTabl
   // concurrently.
   prim_name_tokens_.resize(nprims);
   {
-    const auto& table = token_to_index_;
     std::atomic<bool> missing{false};  // cannot happen: the collect covers it
     auto fill = [&](size_t lo, size_t hi) {
       for (size_t i = lo; i < hi; ++i) {
-        auto it = table.find(layer.prims()[i].name());
-        if (it == table.end()) {
+        const auto row = text_.Find(layer.prims()[i].name());
+        if (row == UINT32_MAX) {
           missing.store(true, std::memory_order_relaxed);
           prim_name_tokens_[i] = 0;
         } else {
-          prim_name_tokens_[i] = it->second;
+          prim_name_tokens_[i] = row;
         }
       }
     };
