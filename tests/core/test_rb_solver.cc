@@ -663,6 +663,57 @@ static void cylinder_contact_test() {
   }
 }
 
+static TydraPhysQuat turn(float x, float y, float z, float angle) {
+  TydraPhysQuat q = tp_q_identity();
+  const float s = sinf(angle / 2);
+  q.x = x * s; q.y = y * s; q.z = z * s; q.w = cosf(angle / 2);
+  return q;
+}
+
+
+// Crossed edges: only an edge-edge axis separates these boxes or gives their
+// depth. Each reaches sqrt(0.5) toward the other along Y.
+static void box_edge_contact_test() {
+  const TydraPhysCollider box = make_box_collider(0.5f, 0.5f, 0.5f, 0);
+  const float quarter = 0.785398163f, reach = 1.41421356f;
+  TydraPhysTransform a = xform_id(), b = xform_id();
+  a.rotation = turn(0, 0, 1, quarter);
+  b.rotation = turn(1, 0, 0, quarter);
+  TydraPhysContact c[8];
+  b.position = tp_v3(0, reach + 0.05f, 0);
+  TEST_CHECK(tydra_phys_narrow_phase(&box, &a, &box, &b, c, 8) == 0);
+  b.position = tp_v3(0, reach - 0.1f, 0);
+  const int n = tydra_phys_narrow_phase(&box, &a, &box, &b, c, 8);
+  TEST_CHECK(n >= 1 && fabsf(c[0].depth - 0.1f) < 1e-3f && c[0].normal.y < -0.99f);
+}
+
+// Centre lines that touch give no offset direction: push sideways, not along
+// the capsule (local Y).
+static void capsule_axis_contact_test() {
+  TydraPhysCollider capsule = make_sphere_collider(0.5f, 0);
+  capsule.shape.type = TYDRA_PHYS_SHAPE_CAPSULE;
+  capsule.shape.data.capsule.radius = 0.5f;
+  capsule.shape.data.capsule.half_height = 0.5f;
+  const TydraPhysCollider sphere = make_sphere_collider(0.25f, 1);
+  const TydraPhysTransform origin = xform_id(), on_axis = xform_at(0, 0.3f, 0);
+  TydraPhysTransform crossed = xform_id();
+  crossed.rotation = turn(1, 0, 0, 1.570796327f);  // along Z
+  struct Case { const TydraPhysCollider* other; TydraPhysTransform at; float depth; };
+  const Case cases[] = {{&sphere, on_axis, 0.75f}, {&capsule, on_axis, 1.0f}, {&capsule, crossed, 1.0f}};
+  for (const Case& k : cases) {
+    for (int swap = 0; swap < 2; ++swap) {
+      TydraPhysContact c[8];
+      const int n = swap ? tydra_phys_narrow_phase(k.other, &k.at, &capsule, &origin, c, 8)
+                         : tydra_phys_narrow_phase(&capsule, &origin, k.other, &k.at, c, 8);
+      TEST_CHECK(n >= 1 && fabsf(c[0].depth - k.depth) < 1e-3f && fabsf(c[0].normal.y) < 1e-3f);
+    }
+  }
+  // Crossed capsules part along the axis perpendicular to both (X).
+  TydraPhysContact c[8];
+  const int n = tydra_phys_narrow_phase(&capsule, &origin, &capsule, &crossed, c, 8);
+  TEST_CHECK(n >= 1 && fabsf(c[0].normal.x) > 0.99f);
+}
+
 // Body 0 is static, body 1 dynamic, no gravity.
 static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
   init_test_world(world, buf);
@@ -681,15 +732,8 @@ static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
   }
 }
 
-static TydraPhysQuat turn(float x, float y, float z, float angle) {
-  TydraPhysQuat q = tp_q_identity();
-  const float s = sinf(angle / 2);
-  q.x = x * s; q.y = y * s; q.z = z * s; q.w = cosf(angle / 2);
-  return q;
-}
-
-// A joint that starts out of alignment or beyond its limit comes back (the
-// solver corrects a tenth of the error per second).
+// A joint that starts out of alignment or beyond its limit comes back within a
+// second.
 static void joint_correction_test() {
   struct Case { TydraPhysJointType type; TydraPhysVec3 tilt; bool limit; };
   const Case cases[] = {{TYDRA_PHYS_JOINT_FIXED, tp_v3(0, 0, 1), false}, {TYDRA_PHYS_JOINT_SLIDER, tp_v3(0, 1, 0), false},
@@ -712,11 +756,66 @@ static void joint_correction_test() {
     j.lower_limit = -0.5f;
     j.upper_limit = 0.5f;
     tydra_phys_add_joint(&world, &j);
-    for (int i = 0; i < 3000; ++i) tydra_phys_step(&world);
+    for (int i = 0; i < 60; ++i) tydra_phys_step(&world);
     const TydraPhysQuat q = world.bodies[1].xform.rotation;
     const float angle = 2 * atan2f(sqrtf(q.x * q.x + q.y * q.y + q.z * q.z), fabsf(q.w));
     if (angle > (k.limit ? 0.52f : 0.02f)) std::cerr << "joint type " << k.type << " angle " << angle << "\n";
     TEST_CHECK(angle < (k.limit ? 0.52f : 0.02f));
+  }
+}
+
+/* Bodies that start at different angles, with joint rotations to match, must
+ * stay as they are; errors are measured between the joint frames. */
+static void joint_frame_test() {
+  const TydraPhysJointType types[] = {TYDRA_PHYS_JOINT_FIXED,
+                                      TYDRA_PHYS_JOINT_SLIDER,
+                                      TYDRA_PHYS_JOINT_HINGE};
+  const TydraPhysQuat qa = turn(0, 1, 0, 0.7f), qb = turn(1, 0, 0, -1.1f);
+  const TydraPhysQuat frame = turn(0, 0, 1, 0.4f);
+  auto apart = [](TydraPhysQuat a, TydraPhysQuat b) {
+    const TydraPhysQuat d = tp_q_mul(tp_q_conjugate(a), b);
+    return 2 * atan2f(sqrtf(d.x * d.x + d.y * d.y + d.z * d.z), fabsf(d.w));
+  };
+  for (TydraPhysJointType type : types) {
+    for (int axis = 0; axis < 3; ++axis) {
+      const TydraPhysVec3 local =
+          tp_v3(axis == 0 ? 1.0f : 0.0f, axis == 1 ? 1.0f : 0.0f,
+                axis == 2 ? 1.0f : 0.0f);
+      /* twist: start past the hinge limit, around the hinge axis */
+      for (int twist = 0; twist < (type == TYDRA_PHYS_JOINT_HINGE ? 2 : 1);
+           ++twist) {
+        TydraPhysWorld world;
+        TestWorldBuffers buf;
+        init_pair(&world, &buf, 0);
+        const TydraPhysVec3 wa = tp_q_rotate(frame, local);
+        world.bodies[0].xform.rotation = qa;
+        world.bodies[1].xform.rotation =
+            twist ? tp_q_mul(turn(wa.x, wa.y, wa.z, 0.9f), qb) : qb;
+        TydraPhysJoint j;
+        memset(&j, 0, sizeof(j));
+        j.type = type;
+        j.body_a = 0;
+        j.body_b = 1;
+        j.axis = local;
+        j.local_anchor_a = j.local_anchor_b = xform_id();
+        j.local_anchor_a.rotation = tp_q_mul(tp_q_conjugate(qa), frame);
+        j.local_anchor_b.rotation = tp_q_mul(tp_q_conjugate(qb), frame);
+        j.limit_enabled = twist;
+        j.lower_limit = -0.5f;
+        j.upper_limit = 0.5f;
+        tydra_phys_add_joint(&world, &j);
+        for (int i = 0; i < 60; ++i) tydra_phys_step(&world);
+        const float moved =
+            apart(world.bodies[0].xform.rotation, qa) +
+            apart(world.bodies[1].xform.rotation, qb);
+        /* 0.9 rad of twist has to come back to the 0.5 rad limit, not to 0 */
+        const bool ok = twist ? moved > 0.47f && moved < 0.52f : moved < 0.01f;
+        if (!ok)
+          std::cerr << "joint type " << type << " axis " << axis << " twist "
+                    << twist << " moved " << moved << "\n";
+        TEST_CHECK(ok);
+      }
+    }
   }
 }
 
@@ -737,6 +836,84 @@ static void slider_limit_test() {
   tydra_phys_add_joint(&world, &j);
   for (int i = 0; i < 3000; ++i) tydra_phys_step(&world);
   TEST_CHECK(world.bodies[1].xform.position.x < 1.05f && world.bodies[1].xform.position.x > 0);
+}
+
+// A box needs contacts under its own footprint: with one point midway between
+// the centres it fell through a wide ground box when off its centre.
+static void box_stack_test() {
+  TydraPhysWorld world;
+  TestWorldBuffers buf;
+  init_test_world(&world, &buf);
+  world.gravity = tp_v3(0, 0, -9.81f);
+  world.timestep = 1.0f / 60.0f;
+  // Ground, then an off-centre stack of three with shifted upper boxes.
+  const TydraPhysVec3 at[4] = {tp_v3(0, 0, -0.5f), tp_v3(2, 1, 0.5f),
+                               tp_v3(2.3f, 1, 1.5f), tp_v3(2.1f, 1.2f, 2.5f)};
+  for (int i = 0; i < 4; ++i) {
+    TydraPhysBody b;
+    tydra_phys_body_default(&b);
+    b.body_type = i ? TYDRA_PHYS_BODY_DYNAMIC : TYDRA_PHYS_BODY_STATIC;
+    b.inverse_mass = i ? 1.0f : 0.0f;
+    b.local_inv_inertia = i ? tp_v3(6, 6, 6) : tp_v3(0, 0, 0);
+    b.xform.position = at[i];
+    b.xform.rotation = tp_q_identity();
+    if (i) b.flags |= TYDRA_PHYS_BODY_FLAG_GRAVITY;
+    tydra_phys_add_body(&world, &b);
+    TydraPhysCollider c = i ? make_box_collider(0.5f, 0.5f, 0.5f, i)
+                            : make_box_collider(5, 5, 0.5f, i);
+    c.restitution = 0;
+    tydra_phys_add_collider(&world, &c);
+  }
+  for (int i = 0; i < 600; ++i) tydra_phys_step(&world);
+  for (int i = 1; i < 4; ++i) {
+    const TydraPhysVec3 p = world.bodies[i].xform.position;
+    TEST_CHECK(fabsf(p.x - at[i].x) < 0.05f && fabsf(p.y - at[i].y) < 0.05f &&
+               fabsf(p.z - at[i].z) < 0.05f);
+  }
+}
+
+// Links of a hanging chain stay together.
+static void joint_chain_test() {
+  TydraPhysWorld world;
+  TestWorldBuffers buf;
+  init_test_world(&world, &buf);
+  world.gravity = tp_v3(0, 0, -9.81f);
+  world.timestep = 1.0f / 60.0f;
+  const int links = MAX_BODIES - 1 < MAX_JOINTS ? MAX_BODIES - 1 : MAX_JOINTS;
+  for (int i = 0; i <= links; ++i) {
+    TydraPhysBody b;
+    tydra_phys_body_default(&b);
+    b.body_type = i ? TYDRA_PHYS_BODY_DYNAMIC : TYDRA_PHYS_BODY_STATIC;
+    b.inverse_mass = i ? 1.0f : 0.0f;
+    b.local_inv_inertia = i ? tp_v3(6, 6, 6) : tp_v3(0, 0, 0);
+    b.xform.position = tp_v3(0.5f * i, 0, 0);
+    b.xform.rotation = tp_q_identity();
+    if (i) b.flags |= TYDRA_PHYS_BODY_FLAG_GRAVITY;
+    tydra_phys_add_body(&world, &b);
+  }
+  for (int i = 0; i < links; ++i) {
+    TydraPhysJoint j;
+    memset(&j, 0, sizeof(j));
+    j.type = TYDRA_PHYS_JOINT_BALL;
+    j.body_a = i;
+    j.body_b = i + 1;
+    j.local_anchor_a = j.local_anchor_b = xform_id();
+    j.local_anchor_a.position = tp_v3(0.25f, 0, 0);
+    j.local_anchor_b.position = tp_v3(-0.25f, 0, 0);
+    TEST_ASSERT(tydra_phys_add_joint(&world, &j) >= 0);
+  }
+  float worst = 0;
+  for (int step = 0; step < 600; ++step) {
+    tydra_phys_step(&world);
+    for (int i = 0; i < links; ++i) {
+      const TydraPhysVec3 gap = tp_v3_sub(
+          tp_xform_point(world.bodies[i].xform, tp_v3(0.25f, 0, 0)),
+          tp_xform_point(world.bodies[i + 1].xform, tp_v3(-0.25f, 0, 0)));
+      worst = fmaxf(worst, tp_v3_length(gap));
+    }
+  }
+  if (!(worst < 0.2f)) std::cerr << "chain of " << links << " gap " << worst << "\n";
+  TEST_CHECK(worst < 0.2f);
 }
 
 static void separation_and_bounce_test() {
@@ -771,7 +948,12 @@ static void separation_and_bounce_test() {
 int main() {
   normal_direction_test();
   cylinder_contact_test();
+  box_edge_contact_test();
+  capsule_axis_contact_test();
+  box_stack_test();
+  joint_chain_test();
   joint_correction_test();
+  joint_frame_test();
   slider_limit_test();
   separation_and_bounce_test();
   rb_capacity_scratch_test();

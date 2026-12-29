@@ -492,15 +492,24 @@ static TydraPhysVec3 joint_world_anchor(const TydraPhysBody *body,
   return tp_xform_point(body->xform, local_anchor.position);
 }
 
-/* Helper: get world axis from body rotation + local axis */
-static TydraPhysVec3 joint_world_axis(const TydraPhysBody *body,
-                                       TydraPhysVec3 local_axis) {
-  return tp_q_rotate(body->xform.rotation, local_axis);
+/* World orientation of a joint frame (USD localRot0/1) on one body. A zeroed
+ * anchor rotation counts as identity. */
+static TydraPhysQuat joint_world_frame(const TydraPhysBody *body,
+                                       TydraPhysTransform local_anchor) {
+  return tp_q_mul(body->xform.rotation,
+                  tp_q_normalize(local_anchor.rotation));
+}
+
+/* Share of a joint error turned into correcting velocity, per second. The same
+ * Baumgarte factor as contacts: a fraction of the error per step. */
+static float joint_correction_rate(const TydraPhysWorld *world) {
+  return world->timestep > TP_EPSILON ? world->baumgarte_bias / world->timestep
+                                      : 0.0f;
 }
 
 /* Apply positional constraint along one axis */
 static void solve_position_constraint(
-    TydraPhysBody *ba, TydraPhysBody *bb,
+    float rate, TydraPhysBody *ba, TydraPhysBody *bb,
     TydraPhysVec3 r_a, TydraPhysVec3 r_b,
     TydraPhysVec3 axis, float error,
     float *lambda_accum) {
@@ -512,8 +521,7 @@ static void solve_position_constraint(
   TydraPhysVec3 vrel = relative_velocity(ba, bb, r_a, r_b);
   float vn = tp_v3_dot(vrel, axis);
 
-  /* Baumgarte position correction (use a moderate factor) */
-  float bias = 0.1f * error;
+  float bias = rate * error;
 
   float lambda = -(vn + bias) * eff_mass;
   *lambda_accum += lambda;
@@ -525,7 +533,7 @@ static void solve_position_constraint(
 
 /* Apply angular constraint along one axis */
 static void solve_angular_constraint(
-    TydraPhysBody *ba, TydraPhysBody *bb,
+    float rate, TydraPhysBody *ba, TydraPhysBody *bb,
     TydraPhysVec3 axis, float error,
     float *lambda_accum) {
 
@@ -546,7 +554,7 @@ static void solve_angular_constraint(
   float w_rel = tp_v3_dot(tp_v3_sub(ba->angular_velocity,
                                      bb->angular_velocity), axis);
 
-  float bias = 0.1f * error;
+  float bias = rate * error;
   float lambda = -(w_rel + bias) * eff_mass;
   *lambda_accum += lambda;
 
@@ -581,6 +589,7 @@ static void resolve_joint_bodies(TydraPhysWorld *world, TydraPhysJoint *j,
 static void solve_ball_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysBody dummy, *ba, *bb;
   resolve_joint_bodies(world, j, &dummy, &ba, &bb);
+  const float rate = joint_correction_rate(world);
 
   if (j->body_a < 0) {
     dummy.xform = tp_xform_identity();
@@ -594,18 +603,36 @@ static void solve_ball_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 r_b = tp_v3_sub(wb, bb->xform.position);
 
   /* Solve along X, Y, Z */
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(1, 0, 0), err.x,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(1, 0, 0), err.x,
                             &j->lambda_accum[0]);
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(0, 1, 0), err.y,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(0, 1, 0), err.y,
                             &j->lambda_accum[1]);
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(0, 0, 1), err.z,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(0, 0, 1), err.z,
                             &j->lambda_accum[2]);
+}
+
+/* Turns both joint frames onto each other (fixed and slider joints). */
+static void solve_frame_alignment(float rate, TydraPhysBody *ba,
+                                  TydraPhysBody *bb, TydraPhysJoint *j,
+                                  float *lambda) {
+  const TydraPhysQuat fa = joint_world_frame(ba, j->local_anchor_a);
+  const TydraPhysQuat fb = joint_world_frame(bb, j->local_anchor_b);
+  const TydraPhysQuat q_rel = tp_q_mul(tp_q_conjugate(fa), fb);
+  const float turn = q_rel.w < 0.0f ? -2.0f : 2.0f;
+  const float err[3] = {q_rel.x * turn, q_rel.y * turn, q_rel.z * turn};
+  for (int i = 0; i < 3; ++i) {
+    const TydraPhysVec3 axis = tp_q_rotate(
+        fa, tp_v3(i == 0 ? 1.0f : 0.0f, i == 1 ? 1.0f : 0.0f,
+                  i == 2 ? 1.0f : 0.0f));
+    solve_angular_constraint(rate, ba, bb, axis, -err[i], &lambda[i]);
+  }
 }
 
 /* Solve a hinge joint (3 positional + 2 angular + optional limit) */
 static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysBody dummy, *ba, *bb;
   resolve_joint_bodies(world, j, &dummy, &ba, &bb);
+  const float rate = joint_correction_rate(world);
 
   if (j->body_a < 0) dummy.xform = tp_xform_identity();
 
@@ -617,16 +644,18 @@ static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 r_a = tp_v3_sub(wa, ba->xform.position);
   TydraPhysVec3 r_b = tp_v3_sub(wb, bb->xform.position);
 
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(1, 0, 0), pos_err.x,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(1, 0, 0), pos_err.x,
                             &j->lambda_accum[0]);
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(0, 1, 0), pos_err.y,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(0, 1, 0), pos_err.y,
                             &j->lambda_accum[1]);
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(0, 0, 1), pos_err.z,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(0, 0, 1), pos_err.z,
                             &j->lambda_accum[2]);
 
   /* Angular constraints: 2 axes perpendicular to hinge axis must be aligned */
-  TydraPhysVec3 hinge_axis_a = joint_world_axis(ba, j->axis);
-  TydraPhysVec3 hinge_axis_b = joint_world_axis(bb, j->axis);
+  const TydraPhysQuat frame_a = joint_world_frame(ba, j->local_anchor_a);
+  const TydraPhysQuat frame_b = joint_world_frame(bb, j->local_anchor_b);
+  TydraPhysVec3 hinge_axis_a = tp_q_rotate(frame_a, j->axis);
+  TydraPhysVec3 hinge_axis_b = tp_q_rotate(frame_b, j->axis);
 
   /* Compute two perpendicular axes to hinge_axis_a */
   TydraPhysVec3 perp1, perp2;
@@ -637,15 +666,17 @@ static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   float ang_err1 = tp_v3_dot(tilt, perp1);
   float ang_err2 = tp_v3_dot(tilt, perp2);
 
-  solve_angular_constraint(ba, bb, perp1, ang_err1, &j->lambda_accum[3]);
-  solve_angular_constraint(ba, bb, perp2, ang_err2, &j->lambda_accum[4]);
+  solve_angular_constraint(rate, ba, bb, perp1, ang_err1, &j->lambda_accum[3]);
+  solve_angular_constraint(rate, ba, bb, perp2, ang_err2, &j->lambda_accum[4]);
 
   /* Hinge angle limit */
   if (j->limit_enabled) {
-    /* Compute hinge angle: project body_b's local X onto body_a's
-     * plane perpendicular to the hinge axis */
-    TydraPhysVec3 ref_a = tp_q_rotate(ba->xform.rotation, tp_v3(1, 0, 0));
-    TydraPhysVec3 ref_b = tp_q_rotate(bb->xform.rotation, tp_v3(1, 0, 0));
+    /* Compute hinge angle: compare one direction across the axis, taken in
+     * both joint frames. */
+    TydraPhysVec3 ref, unused;
+    compute_tangent_basis(j->axis, &ref, &unused);
+    TydraPhysVec3 ref_a = tp_q_rotate(frame_a, ref);
+    TydraPhysVec3 ref_b = tp_q_rotate(frame_b, ref);
 
     /* Project onto plane perpendicular to hinge_axis_a */
     ref_a = tp_v3_sub(ref_a, tp_v3_scale(hinge_axis_a,
@@ -665,11 +696,11 @@ static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
 
       if (angle < j->lower_limit) {
         float err = angle - j->lower_limit;
-        solve_angular_constraint(ba, bb, hinge_axis_a, -err,
+        solve_angular_constraint(rate, ba, bb, hinge_axis_a, -err,
                                  &j->lambda_accum[5]);
       } else if (angle > j->upper_limit) {
         float err = angle - j->upper_limit;
-        solve_angular_constraint(ba, bb, hinge_axis_a, -err,
+        solve_angular_constraint(rate, ba, bb, hinge_axis_a, -err,
                                  &j->lambda_accum[5]);
       }
     }
@@ -680,10 +711,12 @@ static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
 static void solve_slider_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysBody dummy, *ba, *bb;
   resolve_joint_bodies(world, j, &dummy, &ba, &bb);
+  const float rate = joint_correction_rate(world);
 
   if (j->body_a < 0) dummy.xform = tp_xform_identity();
 
-  TydraPhysVec3 slide_axis = joint_world_axis(ba, j->axis);
+  TydraPhysVec3 slide_axis =
+      tp_q_rotate(joint_world_frame(ba, j->local_anchor_a), j->axis);
 
   /* Position constraints perpendicular to slide axis */
   TydraPhysVec3 wa = joint_world_anchor(ba, j->local_anchor_a);
@@ -699,25 +732,13 @@ static void solve_slider_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   float err1 = tp_v3_dot(diff, perp1);
   float err2 = tp_v3_dot(diff, perp2);
 
-  solve_position_constraint(ba, bb, r_a, r_b, perp1, -err1,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, perp1, -err1,
                             &j->lambda_accum[0]);
-  solve_position_constraint(ba, bb, r_a, r_b, perp2, -err2,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, perp2, -err2,
                             &j->lambda_accum[1]);
 
-  /* 3 angular constraints: body frames must be fully aligned */
-  TydraPhysQuat q_rel = tp_q_mul(tp_q_conjugate(ba->xform.rotation),
-                                  bb->xform.rotation);
-  /* Angular error from relative quaternion */
-  TydraPhysVec3 ang_err = tp_v3(q_rel.x * 2.0f, q_rel.y * 2.0f,
-                                q_rel.z * 2.0f);
-
-  TydraPhysVec3 world_x = tp_q_rotate(ba->xform.rotation, tp_v3(1, 0, 0));
-  TydraPhysVec3 world_y = tp_q_rotate(ba->xform.rotation, tp_v3(0, 1, 0));
-  TydraPhysVec3 world_z = tp_q_rotate(ba->xform.rotation, tp_v3(0, 0, 1));
-
-  solve_angular_constraint(ba, bb, world_x, -ang_err.x, &j->lambda_accum[2]);
-  solve_angular_constraint(ba, bb, world_y, -ang_err.y, &j->lambda_accum[3]);
-  solve_angular_constraint(ba, bb, world_z, -ang_err.z, &j->lambda_accum[4]);
+  /* Angular constraints: the joint frames must coincide */
+  solve_frame_alignment(rate, ba, bb, j, &j->lambda_accum[2]);
 
   /* Translation limit along slide axis */
   if (j->limit_enabled) {
@@ -725,11 +746,11 @@ static void solve_slider_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
 
     if (slide_dist < j->lower_limit) {
       float err = slide_dist - j->lower_limit;
-      solve_position_constraint(ba, bb, r_a, r_b, slide_axis, -err,
+      solve_position_constraint(rate, ba, bb, r_a, r_b, slide_axis, -err,
                                 &j->lambda_accum[5]);
     } else if (slide_dist > j->upper_limit) {
       float err = slide_dist - j->upper_limit;
-      solve_position_constraint(ba, bb, r_a, r_b, slide_axis, -err,
+      solve_position_constraint(rate, ba, bb, r_a, r_b, slide_axis, -err,
                                 &j->lambda_accum[5]);
     }
   }
@@ -739,6 +760,7 @@ static void solve_slider_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
 static void solve_fixed_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysBody dummy, *ba, *bb;
   resolve_joint_bodies(world, j, &dummy, &ba, &bb);
+  const float rate = joint_correction_rate(world);
 
   if (j->body_a < 0) dummy.xform = tp_xform_identity();
 
@@ -750,32 +772,22 @@ static void solve_fixed_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 r_a = tp_v3_sub(wa, ba->xform.position);
   TydraPhysVec3 r_b = tp_v3_sub(wb, bb->xform.position);
 
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(1, 0, 0), pos_err.x,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(1, 0, 0), pos_err.x,
                             &j->lambda_accum[0]);
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(0, 1, 0), pos_err.y,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(0, 1, 0), pos_err.y,
                             &j->lambda_accum[1]);
-  solve_position_constraint(ba, bb, r_a, r_b, tp_v3(0, 0, 1), pos_err.z,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, tp_v3(0, 0, 1), pos_err.z,
                             &j->lambda_accum[2]);
 
-  /* Angular constraints */
-  TydraPhysQuat q_rel = tp_q_mul(tp_q_conjugate(ba->xform.rotation),
-                                  bb->xform.rotation);
-  TydraPhysVec3 ang_err = tp_v3(q_rel.x * 2.0f, q_rel.y * 2.0f,
-                                q_rel.z * 2.0f);
-
-  TydraPhysVec3 world_x = tp_q_rotate(ba->xform.rotation, tp_v3(1, 0, 0));
-  TydraPhysVec3 world_y = tp_q_rotate(ba->xform.rotation, tp_v3(0, 1, 0));
-  TydraPhysVec3 world_z = tp_q_rotate(ba->xform.rotation, tp_v3(0, 0, 1));
-
-  solve_angular_constraint(ba, bb, world_x, -ang_err.x, &j->lambda_accum[3]);
-  solve_angular_constraint(ba, bb, world_y, -ang_err.y, &j->lambda_accum[4]);
-  solve_angular_constraint(ba, bb, world_z, -ang_err.z, &j->lambda_accum[5]);
+  /* Angular constraints: the joint frames must coincide */
+  solve_frame_alignment(rate, ba, bb, j, &j->lambda_accum[3]);
 }
 
 /* Solve a distance joint (1 constraint) */
 static void solve_distance_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysBody dummy, *ba, *bb;
   resolve_joint_bodies(world, j, &dummy, &ba, &bb);
+  const float rate = joint_correction_rate(world);
 
   if (j->body_a < 0) dummy.xform = tp_xform_identity();
 
@@ -800,7 +812,7 @@ static void solve_distance_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 r_a = tp_v3_sub(wa, ba->xform.position);
   TydraPhysVec3 r_b = tp_v3_sub(wb, bb->xform.position);
 
-  solve_position_constraint(ba, bb, r_a, r_b, axis, error,
+  solve_position_constraint(rate, ba, bb, r_a, r_b, axis, error,
                             &j->lambda_accum[0]);
 }
 

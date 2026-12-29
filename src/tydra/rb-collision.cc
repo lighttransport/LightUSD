@@ -464,6 +464,19 @@ static int32_t sphere_vs_box(const TydraPhysCollider *cs,
   return 1;
 }
 
+/* Contact normal for capsule centre lines that touch, where the offset between
+ * them gives no direction: the shortest way out is perpendicular to both axes,
+ * never along one. `toward` picks the sign. Pass axis_b = axis_a for a sphere. */
+static TydraPhysVec3 capsule_side_normal(TydraPhysVec3 axis_a, TydraPhysVec3 axis_b,
+                                         TydraPhysVec3 toward) {
+  TydraPhysVec3 n = tp_v3_cross(axis_a, axis_b);
+  if (tp_v3_length_sq(n) < 1e-8f) {
+    n = tp_v3_cross(axis_a, tp_absf(axis_a.x) < 0.9f ? tp_v3(1, 0, 0) : tp_v3(0, 1, 0));
+  }
+  n = tp_v3_normalize(n);
+  return tp_v3_dot(n, toward) < 0.0f ? tp_v3_negate(n) : n;
+}
+
 /* Capsule vs Sphere. */
 static int32_t capsule_vs_sphere(const TydraPhysCollider *cc,
                                  const TydraPhysTransform *wc,
@@ -501,12 +514,13 @@ static int32_t capsule_vs_sphere(const TydraPhysCollider *cc,
   float dist = sqrtf(dist_sq);
   TydraPhysContact *c = &contacts[0];
 
-  if (dist > TP_EPSILON) {
+  if (dist > 1e-5f) {
     /* Normal from capsule toward sphere. But convention: normal from B to A.
      * Here capsule=A, sphere=B, so normal from sphere to capsule. */
     c->normal = tp_v3_scale(diff, -1.0f / dist);
   } else {
-    c->normal = tp_v3(0, 1, 0);
+    const TydraPhysVec3 axis = tp_xform_vector(*wc, tp_v3(0, 1, 0));
+    c->normal = capsule_side_normal(axis, axis, tp_v3_sub(wc->position, ws->position));
   }
 
   c->depth = sum_r - dist;
@@ -548,10 +562,12 @@ static int32_t capsule_vs_capsule(const TydraPhysCollider *ca,
   float dist = sqrtf(dist_sq);
   TydraPhysContact *c = &contacts[0];
 
-  if (dist > TP_EPSILON) {
+  if (dist > 1e-5f) {
     c->normal = tp_v3_scale(diff, 1.0f / dist);
   } else {
-    c->normal = tp_v3(0, 1, 0);
+    c->normal = capsule_side_normal(tp_xform_vector(*wa, tp_v3(0, 1, 0)),
+                                    tp_xform_vector(*wb, tp_v3(0, 1, 0)),
+                                    tp_v3_sub(wa->position, wb->position));
   }
 
   c->depth = sum_r - dist;
@@ -738,6 +754,108 @@ static int32_t sphere_vs_cylinder(const TydraPhysCollider *cs,
   return 1;
 }
 
+/* Clip a convex polygon to the half-space dot(p, n) <= limit. */
+static int clip_polygon(const TydraPhysVec3 *in, int count, TydraPhysVec3 n,
+                        float limit, TydraPhysVec3 *out) {
+  int num = 0;
+  for (int i = 0; i < count; i++) {
+    TydraPhysVec3 a = in[i], b = in[(i + 1) % count];
+    float da = tp_v3_dot(a, n) - limit, db = tp_v3_dot(b, n) - limit;
+    if (da <= 0.0f) out[num++] = a;
+    if ((da < 0.0f && db > 0.0f) || (da > 0.0f && db < 0.0f)) {
+      out[num++] = tp_v3_add(a, tp_v3_scale(tp_v3_sub(b, a), da / (da - db)));
+    }
+  }
+  return num;
+}
+
+/* Contacts for a face of `ref` pushed into the other box: clip the face of the
+ * other box that opposes it to the reference face, and keep up to four of the
+ * points below that face, spread as far apart as possible. A box resting on
+ * another needs several contacts under its own footprint to stay put. */
+static int32_t box_face_contacts(TydraPhysVec3 ref_pos, const TydraPhysVec3 ref_ax[3],
+                                 const float ref_he[3], int ref_face,
+                                 TydraPhysVec3 ref_n, TydraPhysVec3 inc_pos,
+                                 const TydraPhysVec3 inc_ax[3], const float inc_he[3],
+                                 TydraPhysContact *contacts, int32_t max_contacts) {
+  int face = 0;
+  for (int i = 1; i < 3; i++) {
+    if (tp_absf(tp_v3_dot(inc_ax[i], ref_n)) > tp_absf(tp_v3_dot(inc_ax[face], ref_n))) face = i;
+  }
+  float side = tp_v3_dot(inc_ax[face], ref_n) > 0.0f ? -1.0f : 1.0f;
+  int u = (face + 1) % 3, v = (face + 2) % 3;
+  TydraPhysVec3 center = tp_v3_add(inc_pos, tp_v3_scale(inc_ax[face], side * inc_he[face]));
+  TydraPhysVec3 eu = tp_v3_scale(inc_ax[u], inc_he[u]), ev = tp_v3_scale(inc_ax[v], inc_he[v]);
+
+  /* A quad clipped by four planes has at most 8 corners. */
+  TydraPhysVec3 poly[16], tmp[16];
+  poly[0] = tp_v3_add(tp_v3_add(center, eu), ev);
+  poly[1] = tp_v3_add(tp_v3_sub(center, eu), ev);
+  poly[2] = tp_v3_sub(tp_v3_sub(center, eu), ev);
+  poly[3] = tp_v3_sub(tp_v3_add(center, eu), ev);
+  int count = 4;
+  for (int k = 1; k < 3 && count > 0; k++) {
+    int a = (ref_face + k) % 3;
+    float mid = tp_v3_dot(ref_pos, ref_ax[a]);
+    count = clip_polygon(poly, count, ref_ax[a], mid + ref_he[a], tmp);
+    count = clip_polygon(tmp, count, tp_v3_negate(ref_ax[a]), -mid + ref_he[a], poly);
+  }
+
+  float top = tp_v3_dot(ref_pos, ref_n) + ref_he[ref_face];
+  int num = 0;
+  float depth[16];
+  for (int i = 0; i < count; i++) {
+    float d = top - tp_v3_dot(poly[i], ref_n);
+    if (d < 0.0f) continue;
+    depth[num] = d;
+    poly[num] = tp_v3_add(poly[i], tp_v3_scale(ref_n, d * 0.5f));
+    num++;
+  }
+  if (num == 0) return 0;
+
+  int deepest = 0;
+  for (int i = 1; i < num; i++) {
+    if (depth[i] > depth[deepest]) deepest = i;
+  }
+  if (max_contacts < 4 && num > max_contacts) {
+    /* No room to span the face: one contact at the middle of the patch. */
+    TydraPhysVec3 sum = tp_v3(0, 0, 0);
+    for (int i = 0; i < num; i++) sum = tp_v3_add(sum, poly[i]);
+    contacts[0].point = tp_v3_scale(sum, 1.0f / (float)num);
+    contacts[0].depth = depth[deepest];
+    return 1;
+  }
+
+  int used[16] = {0};
+  int picked[4] = {deepest, 0, 0, 0};
+  used[deepest] = 1;
+  int num_picked = 1;
+  while (num_picked < 4) {
+    int best = -1;
+    float best_dist = 1e-8f; /* Skip duplicate corners. */
+    for (int i = 0; i < num; i++) {
+      if (used[i]) continue;
+      float nearest = FLT_MAX;
+      for (int k = 0; k < num_picked; k++) {
+        float dist = tp_v3_length_sq(tp_v3_sub(poly[i], poly[picked[k]]));
+        if (dist < nearest) nearest = dist;
+      }
+      if (nearest > best_dist) {
+        best_dist = nearest;
+        best = i;
+      }
+    }
+    if (best < 0) break;
+    used[best] = 1;
+    picked[num_picked++] = best;
+  }
+  for (int k = 0; k < num_picked; k++) {
+    contacts[k].point = poly[picked[k]];
+    contacts[k].depth = depth[picked[k]];
+  }
+  return num_picked;
+}
+
 /* Box vs box (SAT on oriented boxes) */
 static int32_t box_vs_box(const TydraPhysCollider *ca,
                           const TydraPhysTransform *wa,
@@ -771,7 +889,7 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
 
   float min_overlap = FLT_MAX;
   TydraPhysVec3 best_axis = tp_v3(0,0,0);
-  int best_idx = -1;
+  int best_idx = 0; /* 0-2 face of A, 3-5 face of B, 6-14 edge pair */
 
   /* Test 6 face axes (3 from A, 3 from B) */
   int ai;
@@ -800,7 +918,8 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
     float dist = tp_absf(tp_v3_dot(d, axis));
     float overlap = projA + projB - dist;
     if (overlap < 0) return 0;
-    if (overlap < min_overlap) {
+    /* Keep the reference face stable when two faces tie. */
+    if (overlap < min_overlap - 1e-4f) {
       min_overlap = overlap;
       best_axis = axis;
       best_idx = 3 + ai;
@@ -808,13 +927,56 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
     }
   }
 
-  /* Contact: midpoint along separation axis */
-  TydraPhysVec3 contact_pt = tp_v3_scale(tp_v3_add(posA, posB), 0.5f);
-  contacts[0].point = contact_pt;
-  contacts[0].normal = tp_v3_negate(best_axis); /* best_axis is A to B */
-  contacts[0].depth = min_overlap;
-  (void)best_idx;
-  return 1;
+  /* The 9 edge-edge axes: without them, boxes that only an edge pair separates
+   * are reported as touching, and edge contacts get too large a depth. */
+  for (ai = 0; ai < 9; ai++) {
+    TydraPhysVec3 axis = tp_v3_cross(axA[ai / 3], axB[ai % 3]);
+    float len = tp_v3_length(axis);
+    if (len < 1e-4f) continue; /* Parallel edges: a face axis covers this. */
+    axis = tp_v3_scale(axis, 1.0f / len);
+    float overlap = -tp_absf(tp_v3_dot(d, axis));
+    for (int k = 0; k < 3; k++) {
+      overlap += tp_absf(tp_v3_dot(axA[k], axis)) * heAf[k]
+               + tp_absf(tp_v3_dot(axB[k], axis)) * heBf[k];
+    }
+    if (overlap < 0) return 0;
+    /* Prefer a face axis on a near tie, so resting contacts do not flicker. */
+    if (overlap < min_overlap - 1e-4f) {
+      min_overlap = overlap;
+      best_idx = 6 + ai;
+      best_axis = tp_v3_dot(d, axis) < 0 ? tp_v3_negate(axis) : axis;
+    }
+  }
+
+  /* best_axis points from A to B; contact normals from B to A. */
+  int32_t num = 0;
+  if (best_idx < 3) {
+    num = box_face_contacts(posA, axA, heAf, best_idx, best_axis, posB, axB, heBf,
+                            contacts, max_contacts);
+  } else if (best_idx < 6) {
+    num = box_face_contacts(posB, axB, heBf, best_idx - 3, tp_v3_negate(best_axis),
+                            posA, axA, heAf, contacts, max_contacts);
+  } else {
+    /* Edge against edge: between the closest points of the two edges. */
+    int ea = (best_idx - 6) / 3, eb = (best_idx - 6) % 3;
+    TydraPhysVec3 pa = posA, pb = posB;
+    for (int k = 0; k < 3; k++) {
+      if (k != ea) pa = tp_v3_add(pa, tp_v3_scale(axA[k], tp_v3_dot(axA[k], best_axis) > 0 ? heAf[k] : -heAf[k]));
+      if (k != eb) pb = tp_v3_add(pb, tp_v3_scale(axB[k], tp_v3_dot(axB[k], best_axis) > 0 ? -heBf[k] : heBf[k]));
+    }
+    TydraPhysVec3 da = tp_v3_scale(axA[ea], heAf[ea]), db = tp_v3_scale(axB[eb], heBf[eb]);
+    TydraPhysVec3 a0 = tp_v3_sub(pa, da), a1 = tp_v3_add(pa, da);
+    TydraPhysVec3 b0 = tp_v3_sub(pb, db), b1 = tp_v3_add(pb, db);
+    float sa, sb;
+    closest_points_segments(a0, a1, b0, b1, &sa, &sb);
+    TydraPhysVec3 qa = tp_v3_add(a0, tp_v3_scale(tp_v3_sub(a1, a0), sa));
+    TydraPhysVec3 qb = tp_v3_add(b0, tp_v3_scale(tp_v3_sub(b1, b0), sb));
+    contacts[0].point = tp_v3_scale(tp_v3_add(qa, qb), 0.5f);
+    contacts[0].depth = min_overlap;
+    num = 1;
+  }
+  for (int k = 0; k < num; k++) contacts[k].normal = tp_v3_negate(best_axis);
+  return num;
 }
 
 /* ======================================================================== */
