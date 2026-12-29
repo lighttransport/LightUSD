@@ -9,6 +9,8 @@
 
 namespace lightusd { namespace tydra {
 class RenderScene;
+struct RenderMesh;
+size_t PointInstanceCloneBytes(const RenderMesh& mesh, bool mirrored);
 
 /// Refresh existing expanded mesh clones for the given source mesh indices,
 /// preserving each draw's expanded_mesh_id. Returns false only when a clone

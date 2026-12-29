@@ -419,27 +419,22 @@ bool AppendPointInstanceDrawsImpl(int32_t instancer_id,
   // not be indexed as if the source arrays were retained.
   if (instancer->proto_indices.size() < instance_count) return true;
 
-  // Reserve up front: a RenderPointInstanceDraw is ~84 bytes (mostly a
-  // Matrix4), so 1M instances grow ~84 MB by geometric doubling -- a ~1.5x
-  // transient spike plus ~20 full reallocation memcpys. The upper bound is
-  // instances x the widest prototype mesh run.
-  {
-    size_t max_run = 0;
-    for (size_t i = 0; i + 1 < instancer->prototype_mesh_offsets.size(); ++i) {
-      const size_t run = instancer->prototype_mesh_offsets[i + 1] -
-                         instancer->prototype_mesh_offsets[i];
-      if (run > max_run) max_run = run;
-    }
-    if (max_run > 0 && !WouldOverflowSizeMul(instance_count, max_run)) {
-      const size_t upper = instance_count * max_run;
-      // Only pre-size when the bound is realistic; a pathological prototype
-      // table should not drive a huge speculative reservation.
-      if (upper <= scene->point_instance_draws.size() + (size_t(1) << 22)) {
-        scene->point_instance_draws.reserve(
-            scene->point_instance_draws.size() + upper);
-      }
-    }
+  // Count visible runs, saturating at the remaining budget. Reserve once
+  // so vector growth cannot round a partial final run past max_draws.
+  auto& draws = scene->point_instance_draws;
+  size_t target = draws.size();
+  const auto& offsets = instancer->prototype_mesh_offsets;
+  for (size_t i = 0; i < instance_count && target < max_draws; ++i) {
+    if (i < instancer->instance_visible.size() && !instancer->instance_visible[i])
+      continue;
+    const int32_t proto = instancer->proto_indices[i];
+    if (proto < 0 || size_t(proto) + 1 >= offsets.size()) continue;
+    const size_t begin = offsets[size_t(proto)];
+    const size_t end = std::min<size_t>(offsets[size_t(proto) + 1],
+                                        instancer->prototype_mesh_ids.size());
+    if (end > begin) target += std::min(end - begin, max_draws - target);
   }
+  draws.reserve(target);
 
   for (size_t instance_index = 0; instance_index < instance_count; ++instance_index) {
     if (instance_index < instancer->instance_visible.size() &&
@@ -458,7 +453,7 @@ bool AppendPointInstanceDrawsImpl(int32_t instancer_id,
     const uint32_t end =
         instancer->prototype_mesh_offsets[static_cast<size_t>(proto_index) + 1];
     for (uint32_t mesh_ref = begin; mesh_ref < end; ++mesh_ref) {
-      if (mesh_ref >= instancer->prototype_mesh_ids.size()) continue;
+      if (mesh_ref >= instancer->prototype_mesh_ids.size()) break;
       const int32_t mesh_id = instancer->prototype_mesh_ids[mesh_ref];
       if (mesh_id < 0) continue;
       if (scene->point_instance_draws.size() >= max_draws) return false;

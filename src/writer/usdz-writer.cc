@@ -5,7 +5,7 @@
 
 #include <array>
 #include <cstring>
-#include <fstream>
+#include <cstdio>
 #include <limits>
 
 namespace lightusd {
@@ -56,11 +56,6 @@ static uint32_t ComputeCRC32(const uint8_t* data, size_t len) {
     crc = crc32_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
   }
   return crc ^ 0xFFFFFFFFu;
-}
-
-static size_t FilePositionOrZero(std::ofstream& ofs) {
-  const std::streampos pos = ofs.tellp();
-  return pos < std::streampos(0) ? 0 : static_cast<size_t>(pos);
 }
 
 // ============================================================
@@ -382,30 +377,16 @@ USDZWriteResult WriteUSDZToFile(const std::string& filename, const Stage& stage,
   auto usdc_result = WriteUSDCToMemory(usdc, stage, write_options);
   if (!usdc_result.success) { result.error = usdc_result.error; return result; }
   ReplacingOutputFile output;
-  std::ofstream ofs;
-  if (!output.Prepare(filename) ||
-      !output.Open(&ofs)) {
+  if (!output.Prepare(filename)) {
     result.success = false;
     result.error = "Failed to open file for writing: " + filename;
     return result;
   }
   result = WriteUSDZFromUSDCAndAssetsToSink(
       usdc.data(), usdc.size(), {},
-      [&ofs](const uint8_t* bytes, size_t count) {
-        ofs.write(reinterpret_cast<const char*>(bytes), static_cast<std::streamsize>(count));
-        return ofs.good();
+      [&output](const uint8_t* bytes, size_t count) {
+        return std::fwrite(bytes, 1, count, output.file()) == count;
       }, options);
-  ofs.flush();
-  if (!ofs.good() && result.success) {
-    result.success = false;
-    result.error = "Write failed (disk full?) for file: " + filename;
-  }
-  result.bytes_written = FilePositionOrZero(ofs);
-  ofs.close();
-  if (result.success && ofs.fail()) {
-    result.success = false;
-    result.error = "Write failed (disk full?) for file: " + filename;
-  }
   if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
@@ -669,30 +650,16 @@ USDZWriteResult WriteUSDZFromUSDCToFile(const std::string& filename,
 
   USDZWriteResult result;
   ReplacingOutputFile output;
-  std::ofstream ofs;
-  if (!output.Prepare(filename) ||
-      !output.Open(&ofs)) {
+  if (!output.Prepare(filename)) {
     result.success = false;
     result.error = "Failed to open file for writing: " + filename;
     return result;
   }
   result = WriteUSDZFromUSDCAndAssetsToSink(
       usdc_data, usdc_size, {},
-      [&ofs](const uint8_t* bytes, size_t count) {
-        ofs.write(reinterpret_cast<const char*>(bytes), static_cast<std::streamsize>(count));
-        return ofs.good();
+      [&output](const uint8_t* bytes, size_t count) {
+        return std::fwrite(bytes, 1, count, output.file()) == count;
       }, options);
-  ofs.flush();
-  if (!ofs.good() && result.success) {
-    result.success = false;
-    result.error = "Write failed (disk full?) for file: " + filename;
-  }
-  result.bytes_written = FilePositionOrZero(ofs);
-  ofs.close();
-  if (result.success && ofs.fail()) {
-    result.success = false;
-    result.error = "Write failed (disk full?) for file: " + filename;
-  }
   if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }

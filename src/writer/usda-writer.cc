@@ -1,8 +1,5 @@
 #include "core/native-io.hh"
 #include "core/replacing-output-file.hh"
-#ifdef _WIN32
-#include "external/filesystem/include/ghc/filesystem.hpp"
-#endif
 #include "escape-string.hh"
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
@@ -586,16 +583,6 @@ std::string WriteUSDAToString(const Stage& stage, const USDAWriteOptions& option
   return out;
 }
 
-static std::FILE* OpenForReplace(ReplacingOutputFile* output,
-                                 const std::string& filename) {
-  if (!output->Prepare(filename)) return nullptr;
-#ifdef _WIN32
-  return _wfopen(ghc::filesystem::path(output->path()).wstring().c_str(), L"wb");
-#else
-  return std::fopen(output->path().c_str(), "wb");
-#endif
-}
-
 USDAWriteResult WriteUSDAToFile(const std::string& filename, const Stage& stage,
                                  const USDAWriteOptions& options) {
   return WriteUSDAToFile(filename.c_str(), stage, options);
@@ -615,19 +602,14 @@ USDAWriteResult WriteUSDAToFile(const char* filename, const Stage& stage,
   // Native default backend: C stdio with a large (StreamWriter) buffer + blocked
   // writes, so library file output reaches disk at device speed.
   ReplacingOutputFile output;
-  std::FILE* fp = OpenForReplace(&output, filename);
-  if (!fp) {
+  if (!output.Prepare(filename)) {
     result.error = "Failed to open file for writing: ";
     result.error += filename;
     return result;
   }
   {
-    StreamWriter w(StdioSink(fp));
+    StreamWriter w(StdioSink(output.file()));
     result = WriteUSDA(w, stage, options);  // flushes the buffer before returning
-  }
-  if (std::fclose(fp) != 0 && result.success) {
-    result.success = false;
-    result.error = "Error writing to file";
   }
   if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
@@ -683,18 +665,13 @@ USDAWriteResult WriteLayerToFile(const std::string& filename, const Layer& layer
   USDAWriteResult result;
 
   ReplacingOutputFile output;
-  std::FILE* fp = OpenForReplace(&output, filename);
-  if (!fp) {
+  if (!output.Prepare(filename)) {
     result.error = "Failed to open file for writing: " + filename;
     return result;
   }
   {
-    StreamWriter w(StdioSink(fp));
+    StreamWriter w(StdioSink(output.file()));
     result = WriteLayer(w, layer, options);
-  }
-  if (std::fclose(fp) != 0 && result.success) {
-    result.success = false;
-    result.error = "Error writing to file";
   }
   if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;

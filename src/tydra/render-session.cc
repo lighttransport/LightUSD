@@ -56,7 +56,7 @@ bool PathRelated(const std::string& key, const std::string& changed) {
     return value == root ||
            (value.size() > root.size() &&
             value.compare(0, root.size(), root) == 0 &&
-            // '.': clones made for a PointInstancer ("/M.pointInstance[0]").
+            // '.': clones made for a PointInstancer ("/M.pointInstance[/I,0,0]").
             (value[root.size()] == '/' || value[root.size()] == '.'));
   };
   return under(key, changed) || under(changed, key);
@@ -140,6 +140,14 @@ bool SameReferences(const RenderPointInstancer& a,
                     const RenderPointInstancer& b) {
   return a.prototype_node_ids == b.prototype_node_ids &&
          a.prototype_mesh_ids == b.prototype_mesh_ids &&
+         a.prototype_mesh_offsets == b.prototype_mesh_offsets &&
+         std::equal(a.prototype_mesh_transforms.begin(),
+                    a.prototype_mesh_transforms.end(),
+                    b.prototype_mesh_transforms.begin(),
+                    b.prototype_mesh_transforms.end(),
+                    [](const Matrix4& x, const Matrix4& y) {
+                      return std::equal(x.m, x.m + 16, y.m);
+                    }) &&
          a.draw_start == b.draw_start && a.draw_count == b.draw_count;
 }
 bool SameReferences(const RenderTexture& a, const RenderTexture& b) {

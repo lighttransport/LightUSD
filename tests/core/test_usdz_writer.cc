@@ -3,6 +3,13 @@
 /// then reads the embedded USDC with the USDC reader.
 
 #include "writer/usdz-writer.hh"
+#if defined(__linux__)
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+#include "core/replacing-output-file.hh"
+#endif
 #include "writer/usdc-writer.hh"
 #include "reader/usdz-reader.hh"
 #include "load-usd.hh"
@@ -474,7 +481,58 @@ void test_asset_views() {
   PASS();
 }
 
+#if defined(__linux__)
+// Run before the first file write so the process-local counter starts at zero.
+static void test_exclusive_replacement() {
+  TEST("Exclusive staging, collision retry and exhaustion");
+  namespace fs = std::filesystem;
+  char directory[] = "/tmp/lightusd-replace-XXXXXX";
+  if (!mkdtemp(directory)) { FAIL("mkdtemp"); return; }
+  const fs::path root(directory);
+  const auto candidate = [&](unsigned i) {
+    return root / (".lightusd-" + std::to_string(getpid()) + "-" +
+                   std::to_string(i) + ".tmp");
+  };
+  const auto original = root / "original";
+  const auto unrelated = root / "other";
+  std::ofstream(original) << "original";
+  std::ofstream(unrelated) << "other";
+  std::ofstream(candidate(0)) << "stale";
+  fs::create_symlink(unrelated, candidate(1));
+  auto read = [](const fs::path& path) {
+    std::string value;
+    std::ifstream(path) >> value;
+    return value;
+  };
+  ReplacingOutputFile output;
+  std::string error;
+  bool ok = output.Prepare(original.string()) &&
+            std::fputs("updated", output.file()) >= 0 &&
+            read(original) == "original" && output.Commit(&error) &&
+            read(original) == "updated" && read(candidate(0)) == "stale" &&
+            fs::is_symlink(candidate(1)) && read(unrelated) == "other";
+  for (unsigned i = 3; i < 67; ++i) fs::create_symlink(unrelated, candidate(i));
+  ok = ok && !output.Prepare(original.string()) && !output.file();
+  output.Discard();
+  ok = ok && read(original) == "updated" && read(unrelated) == "other";
+  // A writable file in a non-writable directory cannot be staged. Root
+  // may bypass mode bits, so only assert failure when access is denied.
+  fs::permissions(root, fs::perms::owner_read | fs::perms::owner_exec);
+  if (access(root.c_str(), W_OK) != 0) {
+    ok = ok && !WriteUSDZToFile(original.string(), MakeTestStage()).success &&
+         read(original) == "updated";
+  }
+  fs::permissions(root, fs::perms::owner_all);
+  fs::remove_all(root);
+  if (!ok) { FAIL("unsafe staging or replacement"); return; }
+  PASS();
+}
+#endif
+
 int main() {
+#if defined(__linux__)
+  test_exclusive_replacement();
+#endif
   printf("USDZ Writer Tests\n");
   printf("=================\n\n");
 

@@ -48,7 +48,7 @@
 #include <unordered_set>
 #include <map>
 #include <deque>
-#include <fstream>
+#include <limits>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -114,42 +114,45 @@ bool ValidateStrictCrateFields(const Layer& layer, std::string* error) {
 // the whole crate in memory.
 class BufferedFileSink {
  public:
-  explicit BufferedFileSink(std::ofstream* ofs) : ofs_(ofs) {
+  explicit BufferedFileSink(std::FILE* ofs) : ofs_(ofs) {
     buf_.reserve(kCapacity);
   }
   bool Write(const uint8_t* data, size_t size) {
     if (size == 0) return true;
     if (buf_.size() + size > kCapacity && !Flush()) return false;
     if (size >= kCapacity) {
-      ofs_->write(reinterpret_cast<const char*>(data),
-                  static_cast<std::streamsize>(size));
-      return ofs_->good();
+      return std::fwrite(data, 1, size, ofs_) == size;
     }
     buf_.insert(buf_.end(), data, data + size);
     return true;
   }
   bool Flush() {
     if (!buf_.empty()) {
-      ofs_->write(reinterpret_cast<const char*>(buf_.data()),
-                  static_cast<std::streamsize>(buf_.size()));
+      if (std::fwrite(buf_.data(), 1, buf_.size(), ofs_) != buf_.size())
+        return false;
       buf_.clear();
     }
-    return ofs_->good();
+    return !std::ferror(ofs_);
   }
   // Overwrite bytes already written at absolute position `pos`, then resume
   // appending at the end.
   bool Patch(uint64_t pos, const uint8_t* data, size_t size) {
     if (!Flush()) return false;
-    ofs_->seekp(static_cast<std::streamoff>(pos), std::ios::beg);
-    ofs_->write(reinterpret_cast<const char*>(data),
-                static_cast<std::streamsize>(size));
-    ofs_->seekp(0, std::ios::end);
-    return ofs_->good();
+    return Seek(pos, SEEK_SET) && std::fwrite(data, 1, size, ofs_) == size &&
+           Seek(0, SEEK_END);
   }
 
  private:
+  bool Seek(uint64_t pos, int origin) {
+#ifdef _WIN32
+    return pos <= INT64_MAX && _fseeki64(ofs_, static_cast<int64_t>(pos), origin) == 0;
+#else
+    return pos <= static_cast<uint64_t>((std::numeric_limits<off_t>::max)()) &&
+           ::fseeko(ofs_, static_cast<off_t>(pos), origin) == 0;
+#endif
+  }
   static constexpr size_t kCapacity = size_t(4) << 20;
-  std::ofstream* ofs_;
+  std::FILE* ofs_;
   std::vector<uint8_t> buf_;
 };
 
@@ -165,7 +168,6 @@ class BufferedFileSink {
 // Output file of a batched write (CrateWriter::BeginBatchedFile).
 struct CrateWriter::BatchedFile {
   ReplacingOutputFile output;
-  std::ofstream ofs;
   std::unique_ptr<BufferedFileSink> file_sink;
   CrateWriteSink sink;
   CrateWritePatch patch;
@@ -207,10 +209,9 @@ bool CrateWriter::BeginBatchedFile(const char* filename) {
   if (!filename) return false;
   batched_file_.reset(new BatchedFile());
   BatchedFile& f = *batched_file_;
-  if (!f.output.Prepare(filename) ||
-      !f.output.Open(&f.ofs))
+  if (!f.output.Prepare(filename))
     return false;
-  f.file_sink.reset(new BufferedFileSink(&f.ofs));
+  f.file_sink.reset(new BufferedFileSink(f.output.file()));
   BufferedFileSink* fs = f.file_sink.get();
   f.sink = [fs](const uint8_t* data, size_t size) { return fs->Write(data, size); };
   f.patch = [fs](uint64_t pos, const uint8_t* data, size_t size) {
@@ -241,8 +242,7 @@ CrateWriteResult CrateWriter::FinishBatched(bool complete) {
   }
   result = impl_->StreamFinish(&f.sink, &f.patch);
   const bool flushed = f.file_sink->Flush();
-  f.ofs.close();
-  if (result.success && (!flushed || f.ofs.fail())) {
+  if (result.success && !flushed) {
     result.success = false;
     result.error = "Failed to write";
   }
@@ -280,12 +280,10 @@ CrateWriteResult CrateWriter::WriteLayerToFile(const char* filename, const Layer
   // VALUE section is copied block by block from its sources instead of first
   // being staged, with the whole crate, in one output buffer.
   ReplacingOutputFile output;
-  std::ofstream ofs;
-  if (!output.Prepare(filename) ||
-      !output.Open(&ofs)) {
+  if (!output.Prepare(filename)) {
     CrateWriteResult r; r.error = "Failed to open file"; return r;
   }
-  BufferedFileSink file_sink(&ofs);
+  BufferedFileSink file_sink(output.file());
   CrateWriteSink sink = [&file_sink](const uint8_t* data, size_t size) {
     return file_sink.Write(data, size);
   };
@@ -297,8 +295,7 @@ CrateWriteResult CrateWriter::WriteLayerToFile(const char* filename, const Layer
   };
   CrateWriteResult result = WriteLayerToSeekableSink(sink, patch, layer);
   const bool flushed = file_sink.Flush();
-  ofs.close();
-  if (result.success && (!flushed || ofs.fail())) {
+  if (result.success && !flushed) {
     result.success = false;
     result.error = "Failed to write";
   }

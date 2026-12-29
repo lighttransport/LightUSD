@@ -2,7 +2,7 @@
 // Copyright 2024-Present Light Transport Entertainment Inc.
 #pragma once
 
-#include <fstream>
+#include <cstdio>
 #include <string>
 
 namespace lightusd {
@@ -11,7 +11,7 @@ namespace lightusd {
 // temporary file in the same directory, so a failed write keeps the previous
 // file, and a layer whose lazy arrays still read the destination through mmap
 // can be saved over itself. A destination that is not a regular file (a device
-// or a pipe), or whose directory is not writable, is written in place.
+// or a pipe) is written in place. Regular files require safe staging.
 class ReplacingOutputFile {
  public:
   ReplacingOutputFile() = default;
@@ -21,26 +21,16 @@ class ReplacingOutputFile {
 
   // Choose the file to write. False when the destination cannot be written.
   bool Prepare(const std::string &filepath);
-  // The (UTF-8) path to write.
-  const std::string &path() const { return write_path_; }
-  bool Open(std::ofstream *file) const {
-    return OpenPath(write_path_, std::ios::out | std::ios::binary, file);
-  }
-  // Move the closed file over the destination.
+  // Borrowed until Commit or Discard. Never reopen the staging pathname.
+  std::FILE* file() const { return file_; }
+  // Close and publish only if all buffered writes succeeded.
   bool Commit(std::string *err);
-  // Remove the temporary file. A destination written in place is removed too
-  // when it is a regular file: it would be truncated.
   void Discard();
 
  private:
-  static bool OpenPath(const std::string &path, std::ios::openmode mode,
-                       std::ofstream *file);
-
+  std::FILE* file_ = nullptr;
   std::string write_path_;
   std::string destination_;
-  bool in_place_ = false;
-  bool removable_ = false;
-  bool pending_ = false;
 };
 
 }  // namespace lightusd

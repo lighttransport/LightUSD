@@ -13,6 +13,36 @@ The C++ test infrastructure is split into four layers:
 
 Core functionality is tested by the parser, reader, writer, composition, and crate-writer coverage. Tydra is covered in both the Acutest suite and the manual `tydra_to_renderscene` corpus runner.
 
+## Writer and point-instancer regressions
+
+The Linux USDZ writer test exercises exclusive staging, collision exhaustion
+and failed replacement in a read-only directory. USDA, USDC and USDZ share
+the staging handle. The Tydra tests cover draw capacity, mirrored clone
+charges, nested resource paths and prototype edits through both session APIs.
+The solver tests check capsule contact directions at small and zero separation.
+
+```sh
+cmake --build build_ninja --target test_writer test_usdc_writer test_usdz_writer test_tydra test_rb_solver
+scripts/xctest.sh ctest --test-dir build_ninja --output-on-failure \
+  -R '^core_test_(writer|usdc_writer|usdz_writer|tydra|rb_solver)$'
+```
+
+The standalone models in `tests/formal` check the corresponding decision
+rules and byte bounds with Lean 4 and Rocq 9 (including Stdlib). They model
+exclusive acquisition, successful publication, scalar buffer sizes, structured
+placement keys, flattened tables and selection of a pre-normalized direction.
+They do not verify the C++ implementation, OS semantics, string encoding,
+allocator overhead or floating-point arithmetic. Run from the repository root
+with both toolchains on PATH. Run Rocq in the build tree to keep proof objects
+and tactic caches out of the source tree.
+
+```sh
+lean tests/formal/ReplacementAndInstancing.lean
+mkdir -p build_ninja/formal
+(cd build_ninja/formal && rocq compile -o ReplacementAndInstancing.vo \
+  ../../tests/formal/ReplacementAndInstancing.v)
+```
+
 ## USD schema conformance
 
 `core_test_validation` replays Lean-generated diagnostics for usdGeom,

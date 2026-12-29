@@ -40,6 +40,7 @@
 #include "tydra/render-converter.hh"
 #include "../../../src/tydra/render-converter-mtlx-eval.hh"
 #include "tydra/render-converter-assembly.hh"
+#include "tydra/render-converter-instance-meshes.hh"
 #include "tydra/asset-import/volumetric.hh"
 #include "tinyvdb_io.h"
 #include "tydra/usdz-entry-match.hh"
@@ -8837,6 +8838,7 @@ class RecordingSceneUpdateSink final : public SceneUpdateSink {
     base_revision = base;
     new_revision = next;
     full_resync = full;
+    instancer_upserts = 0;
     mesh_upserts = 0;
     material_upserts = 0;
     texture_upserts = 0;
@@ -8879,6 +8881,11 @@ class RecordingSceneUpdateSink final : public SceneUpdateSink {
   uint64_t base_revision = 0;
   uint64_t new_revision = 0;
   bool full_resync = false;
+  size_t instancer_upserts = 0;
+  bool UpsertPointInstancer(RenderId, const RenderPointInstancer&) override {
+    ++instancer_upserts;
+    return true;
+  }
   size_t mesh_upserts = 0;
   size_t material_upserts = 0;
   size_t texture_upserts = 0;
@@ -11767,6 +11774,7 @@ void TestPointInstancerExpansion() {
 )";
   ConverterConfig config;
   config.point_instancer.build_instance_draws = true;
+  config.point_instancer.duplicate_meshes = true;
   ConvertResult nested = ConvertText(R"(#usda 1.0
 def PointInstancer "Outer" {
     int[] protoIndices = [0, 0]
@@ -11793,7 +11801,67 @@ def PointInstancer "Outer" {
   }
   assert((offsets == std::multiset<int>{0, 10, 20, 100, 110, 120}));
 
-  config.point_instancer.duplicate_meshes = true;
+  std::set<std::string> paths;
+  for (const auto& draw : nested.scene.point_instance_draws) {
+    const auto* mesh = nested.scene.get_mesh(draw.expanded_mesh_id);
+    assert(mesh && paths.insert(mesh->prim_path).second);
+    assert(nested.scene.mesh_by_path.at(mesh->prim_path) == draw.expanded_mesh_id);
+  }
+  std::vector<std::string> refreshed;
+  assert(RefreshPointInstanceExpandedMeshes(&nested.scene,
+      {size_t(nested.scene.point_instance_draws.front().mesh_id)}, &refreshed));
+  assert(std::set<std::string>(refreshed.begin(), refreshed.end()) == paths);
+
+  RenderScene small;
+  RenderPointInstancer many;
+  many.valid = true;
+  many.proto_indices.resize(4096, 0);
+  many.prototype_mesh_offsets = {0, 1};
+  many.prototype_mesh_ids = {0};
+  many.instance_visible.resize(4096, 0);
+  assert(AppendPointInstanceDraws(0, &many, &small, 3));
+  assert(small.point_instance_draws.capacity() <= 3);
+  many.instance_visible.clear();
+  assert(!AppendPointInstanceDraws(0, &many, &small, 3));
+  assert(small.point_instance_draws.size() == 3);
+  assert(small.point_instance_draws.capacity() <= 3);
+
+  // A draw-only cap would allow every draw here. The resident prototype
+  // and instance arrays must leave room for only a fraction of them.
+  std::string indices, positions, scales;
+  for (int i = 0; i < 1024; ++i) {
+    indices += i ? ",0" : "0";
+    positions += i ? ",(0,0,0)" : "(0,0,0)";
+    scales += i ? ",(-1,1,1)" : "(-1,1,1)";
+  }
+  const std::string repeated = R"(#usda 1.0
+def PointInstancer "I" {
+    int[] protoIndices = [)" + indices + R"(]
+    point3f[] positions = [)" + positions + R"(]
+    float3[] scales = [)" + scales + R"(]
+    rel prototypes = </I/Q>
+    def Mesh "Q" {)" + quad + R"(    }
+}
+)";
+  ConverterConfig limited;
+  limited.point_instancer.build_instance_draws = true;
+  const auto baseline = ConvertText(repeated, limited);
+  const auto& draws = baseline.scene.point_instance_draws;
+  assert(draws.size() == 1024);
+  const size_t stride = sizeof(RenderPointInstanceDraw);
+  limited.execution.max_in_flight_bytes =
+      baseline.scene.memory_usage() - (draws.capacity() - 128) * stride;
+  const auto capped = ConvertText(repeated, limited);
+  assert(capped.scene.point_instance_draws.capacity() < draws.size());
+  assert(HasMessage(capped.warnings, "expanding instance draws"));
+
+  limited.point_instancer.duplicate_meshes = true;
+  limited.execution.max_in_flight_bytes =
+      baseline.scene.memory_usage() + 16 * sizeof(RenderMesh);
+  const auto partial = ConvertText(repeated, limited);
+  assert(partial.scene.meshes.size() > 1 && partial.scene.meshes.size() <= 17);
+  assert(HasMessage(partial.warnings, "point-instance duplication"));
+
   ConvertResult mirrored = ConvertText(R"(#usda 1.0
 def PointInstancer "I" {
     int[] protoIndices = [0]
@@ -11808,6 +11876,15 @@ def PointInstancer "I" {
       mirrored.scene.point_instance_draws[0].expanded_mesh_id);
   assert(clone && clone->double_sided);
   assert(!clone->face_triangle_offsets.empty());
+  const size_t plain = PointInstanceCloneBytes(*clone, false);
+  assert(PointInstanceCloneBytes(*clone, true) - plain ==
+         (clone->triangulated_indices.size() +
+          clone->triangulated_face_vertex_indices.size()) * sizeof(uint32_t));
+  RenderMesh face_varying;
+  const size_t empty = PointInstanceCloneBytes(face_varying, true);
+  assert(face_varying.normals.resize_exact(90));
+  assert(face_varying.tangents.resize_exact(192));
+  assert(PointInstanceCloneBytes(face_varying, true) - empty == 282 * sizeof(float));
   // Geometric normal of the clone's first triangle vs. its shading normal.
   double p[3][3];
   for (size_t k = 0; k < 3; ++k) {
@@ -11933,11 +12010,18 @@ class SessionPair {
     current = Snapshot(first, 1);
     assert(session.Initialize(current, &sink));
   }
-  RenderUpdateResult Update(const std::string& text) {
+  RenderUpdateResult Update(const std::string& text, bool prepare = false) {
     StageSnapshot next = Snapshot(text, current.revision + 1);
     const StageChangeSet changes = change_set_detail::BuildStageChangeSet(
         current.stage.get(), *next.stage, current.revision, next.revision);
-    const RenderUpdateResult result = session.Apply(next, changes, &sink);
+    RenderUpdateResult result;
+    if (prepare) {
+      PreparedRenderUpdate candidate;
+      result = session.Prepare(next, changes, &candidate);
+      if (result) result = session.Commit(std::move(candidate), &sink);
+    } else {
+      result = session.Apply(next, changes, &sink);
+    }
     if (result) current = next;
     return result;
   }
@@ -11958,6 +12042,31 @@ class SessionPair {
 
 void TestRenderSessionMissedEdits() {
   std::cout << "Testing RenderSession edits that were ignored...\n";
+  for (bool prepare : {false, true}) {
+    auto scene = [](int x) {
+      return R"(#usda 1.0
+def PointInstancer "I" {
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    rel prototypes = </Prototypes/Q>
+}
+def Scope "Prototypes" {
+    def Mesh "Q" {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+        double3 xformOp:translate = ()" + std::to_string(x) + R"(, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)";
+    };
+    SessionPair pair(scene(1));
+    assert(pair.Update(scene(2), prepare));
+    assert(pair.sink.instancer_upserts == 1);
+    const auto snap = pair.session.GetSnapshot();
+    assert(snap->point_instancers.at(0).prototype_mesh_transforms.at(0).m[12] == 2);
+  }
   auto bound = [](const std::string& material, const std::string& extra,
                   const std::string& mesh_props) {
     return "#usda 1.0\n" + extra +

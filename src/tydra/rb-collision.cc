@@ -514,7 +514,7 @@ static int32_t capsule_vs_sphere(const TydraPhysCollider *cc,
   float dist = sqrtf(dist_sq);
   TydraPhysContact *c = &contacts[0];
 
-  if (dist > 1e-5f) {
+  if (dist > TP_EPSILON) {
     /* Normal from capsule toward sphere. But convention: normal from B to A.
      * Here capsule=A, sphere=B, so normal from sphere to capsule. */
     c->normal = tp_v3_scale(diff, -1.0f / dist);
@@ -562,7 +562,7 @@ static int32_t capsule_vs_capsule(const TydraPhysCollider *ca,
   float dist = sqrtf(dist_sq);
   TydraPhysContact *c = &contacts[0];
 
-  if (dist > 1e-5f) {
+  if (dist > TP_EPSILON) {
     c->normal = tp_v3_scale(diff, 1.0f / dist);
   } else {
     c->normal = capsule_side_normal(tp_xform_vector(*wa, tp_v3(0, 1, 0)),

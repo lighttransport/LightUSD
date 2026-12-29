@@ -708,6 +708,13 @@ static void capsule_axis_contact_test() {
       TEST_CHECK(n >= 1 && fabsf(c[0].depth - k.depth) < 1e-3f && fabsf(c[0].normal.y) < 1e-3f);
     }
   }
+  for (const auto* other : {&sphere, static_cast<const TydraPhysCollider*>(&capsule)}) {
+    const auto offset = xform_at(5e-6f, 0, 0);
+    TydraPhysContact contact;
+    TEST_CHECK(tydra_phys_narrow_phase(&capsule, &origin, other, &offset,
+                                        &contact, 1) == 1);
+    TEST_CHECK(contact.normal.x < -0.999f);
+  }
   // Crossed capsules part along the axis perpendicular to both (X).
   TydraPhysContact c[8];
   const int n = tydra_phys_narrow_phase(&capsule, &origin, &capsule, &crossed, c, 8);

@@ -159,8 +159,6 @@ void RenderSceneConverter::Impl::ResolvePointInstancers(RenderScene* scene) {
   if (!scene) return;
   NestedInstanceLimit nested_limit;
   nested_limit.remaining = config_.limits.max_render_records;
-  const size_t max_draws =
-      OperationByteLimit() / sizeof(RenderPointInstanceDraw);
   for (size_t id = 0; id < scene->point_instancers.size(); ++id) {
     RenderPointInstancer& instancer = scene->point_instancers[id];
     if (!instancer.valid) {
@@ -195,14 +193,30 @@ void RenderSceneConverter::Impl::ResolvePointInstancers(RenderScene* scene) {
                    instancer.prototype_paths[proto_i]);
       }
     }
-    if ((config_.point_instancer.build_instance_draws ||
-         config_.point_instancer.duplicate_meshes) &&
-        !AppendPointInstanceDraws(static_cast<int32_t>(id), &instancer, scene,
+  }
+  if (scene->point_instancers.empty() ||
+      !(config_.point_instancer.build_instance_draws ||
+        config_.point_instancer.duplicate_meshes)) return;
+
+  // All prototype tables are now resident. This serial phase follows the
+  // conversion workers, so reconcile estimates once for the entire scene.
+  const size_t limit = OperationByteLimit();
+  budget_accounted_bytes_ = std::max(budget_accounted_bytes_, scene->memory_usage());
+  const size_t available = limit - std::min(limit, budget_accounted_bytes_);
+  const size_t capacity = scene->point_instance_draws.capacity();
+  const size_t max_draws = std::min<size_t>(
+      UINT32_MAX, capacity + available / sizeof(RenderPointInstanceDraw));
+  for (size_t id = 0; id < scene->point_instancers.size(); ++id) {
+    auto& instancer = scene->point_instancers[id];
+    if (!AppendPointInstanceDraws(static_cast<int32_t>(id), &instancer, scene,
                                   max_draws)) {
       AddConversionWarning(instancer.prim_path,
           "PointInstancer '" + instancer.prim_path +
           "': memory limit reached while expanding instance draws");
     }
   }
+  BudgetWouldExceed(SaturatingMul(scene->point_instance_draws.capacity() - capacity,
+                                  sizeof(RenderPointInstanceDraw)),
+                    "point-instance draws");
 }
 }}  // namespace lightusd::tydra

@@ -3,6 +3,7 @@
 #include "core/replacing-output-file.hh"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <system_error>
 
@@ -14,103 +15,148 @@
 #if defined(_WIN32)
 #include <process.h>
 #elif !defined(__wasi__)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 namespace lightusd {
 
-bool ReplacingOutputFile::OpenPath(const std::string &path,
-                                   std::ios::openmode mode,
-                                   std::ofstream *file) {
+namespace {
+std::FILE* OpenOutput(const std::string& path, bool exclusive) {
 #if defined(_WIN32)
-  file->open(ghc::filesystem::path(path).wstring().c_str(), mode);
+  return _wfopen(ghc::filesystem::path(path).wstring().c_str(),
+                 exclusive ? L"wbx" : L"wb");
 #else
-  file->open(path.c_str(), mode);
+  return std::fopen(path.c_str(), exclusive ? "wbx" : "wb");
 #endif
-  return static_cast<bool>(*file);
 }
+}  // namespace
 
 bool ReplacingOutputFile::Prepare(const std::string &filepath) {
   Discard();
-  if (!::lightusd::NativeIOEnabled() || filepath.empty()) return false;
+  if (!NativeIOEnabled() || filepath.empty() ||
+      filepath.find('\0') != std::string::npos) return false;
   destination_ = filepath;
-  write_path_ = filepath;
-  in_place_ = true;
-  removable_ = false;
-  pending_ = true;
+  static std::atomic<uint64_t> counter{0};
 #if !defined(__wasi__)
   namespace fs = ghc::filesystem;
-  // Replacing what these names point to would not reach the open stream.
-  const bool special = filepath.compare(0, 5, "/dev/") == 0 ||
-                       filepath.compare(0, 6, "/proc/") == 0;
   std::error_code ec;
-  const fs::file_status status = fs::status(fs::path(filepath), ec);
-  const bool exists = fs::exists(status);
-  if (special || (exists && !fs::is_regular_file(status))) return true;
-  removable_ = true;
   fs::path target(filepath);
+  const auto status = fs::status(target, ec);
+  if (ec && ec != std::errc::no_such_file_or_directory) return false;
+  const bool exists = fs::exists(status);
+  // Descriptor aliases must still reach the open stream when redirected
+  // to a regular file. Ordinary paths under /dev (e.g. /dev/shm) stage.
+  const auto parent = target.parent_path().string();
+  const bool stream = filepath == "/dev/stdout" || filepath == "/dev/stderr" ||
+                      parent == "/dev/fd" || parent == "/proc/self/fd";
+  if (stream || (exists && !fs::is_regular_file(status))) {
+    file_ = OpenOutput(filepath, false);
+    return file_ != nullptr;
+  }
   if (fs::is_symlink(fs::symlink_status(target, ec))) {
-    if (!exists) return true;  // dangling link: create what it names
-    target = fs::canonical(target, ec);
-    if (ec) return true;
+    if (exists) {
+      target = fs::canonical(target, ec);
+    } else {
+      const auto link = fs::read_symlink(target, ec);
+      if (ec) return false;
+      target = target.parent_path() / link;
+      // Only create a missing leaf, never replace another link in a chain.
+      if (fs::is_symlink(fs::symlink_status(target, ec))) return false;
+      if (ec == std::errc::no_such_file_or_directory) ec.clear();
+    }
+    if (ec) return false;
+    destination_ = target.string();
   }
   if (exists) {
-    // Renaming over a write-protected file would succeed.
-    std::ofstream probe;
-    if (!OpenPath(target.string(), std::ios::out | std::ios::app, &probe)) {
-      pending_ = false;
-      return false;
-    }
+    // Renaming over a write-protected file would otherwise succeed.
+#ifdef _WIN32
+    auto* probe = _wfopen(target.wstring().c_str(), L"ab");
+#else
+    auto* probe = std::fopen(destination_.c_str(), "ab");
+#endif
+    if (!probe || std::fclose(probe) != 0) return false;
   }
-  static std::atomic<uint64_t> counter{0};
 #ifdef _WIN32
   const uint64_t process = static_cast<uint64_t>(_getpid());
 #else
   const uint64_t process = static_cast<uint64_t>(getpid());
 #endif
-  fs::path temporary = target;
-  // The name stays valid when the destination's own name is near the limit.
-  temporary.replace_filename(".lightusd-" + std::to_string(process) + "-" +
-                             std::to_string(counter++) + ".tmp");
-  {
-    std::ofstream create;
-    if (!OpenPath(temporary.string(), std::ios::out | std::ios::binary, &create))
-      return true;  // read-only directory
-  }
-  if (exists) fs::permissions(temporary, status.permissions(), ec);
-  destination_ = target.string();
-  write_path_ = temporary.string();
-  in_place_ = false;
+  const std::string prefix = (target.parent_path() / ".lightusd-").string();
+#else
+  const uint64_t process = 0;
+  const std::string prefix = filepath.substr(0, filepath.rfind('/') + 1) +
+                             ".lightusd-";
 #endif
-  return true;
+  for (unsigned attempt = 0; attempt < 64; ++attempt) {
+    const auto temporary = prefix + std::to_string(process) + "-" +
+                           std::to_string(counter++) + ".tmp";
+    if (temporary == destination_) continue;
+    file_ = OpenOutput(temporary, true);
+    if (!file_) {
+      if (errno == EEXIST) continue;
+      return false;
+    }
+    write_path_ = temporary;
+#if !defined(__wasi__)
+    if (exists) {
+#ifdef _WIN32
+      fs::permissions(fs::path(temporary), status.permissions(), ec);
+      const bool failed = bool(ec);
+#else
+      const bool failed = ::fchmod(::fileno(file_),
+          static_cast<mode_t>(status.permissions()) & 0777) != 0;
+#endif
+      if (failed) {
+        Discard();
+        return false;
+      }
+    }
+#endif
+    return true;
+  }
+  return false;
 }
 
 bool ReplacingOutputFile::Commit(std::string *err) {
-  if (!pending_) return false;
-  pending_ = false;
-  if (in_place_) return true;
-#if !defined(__wasi__)
-  std::error_code ec;
-  ghc::filesystem::rename(ghc::filesystem::path(write_path_),
-                          ghc::filesystem::path(destination_), ec);
-  if (ec) {
-    if (err) *err = "Failed to replace " + destination_ + ": " + ec.message();
-    std::error_code ignored;
-    ghc::filesystem::remove(ghc::filesystem::path(write_path_), ignored);
+  if (!file_) return false;
+  const bool failed = std::ferror(file_) != 0;
+  const int closed = std::fclose(file_);
+  file_ = nullptr;
+  if (failed || closed != 0) {
+    if (err) *err = "Failed to write " + destination_;
+    Discard();
     return false;
   }
+  if (write_path_.empty()) return true;
+  std::error_code ec;
+#if defined(__wasi__)
+  if (std::rename(write_path_.c_str(), destination_.c_str()) != 0)
+    ec = std::error_code(errno, std::generic_category());
+#else
+  ghc::filesystem::rename(ghc::filesystem::path(write_path_),
+                          ghc::filesystem::path(destination_), ec);
 #endif
+  if (ec) {
+    if (err) *err = "Failed to replace " + destination_ + ": " + ec.message();
+    Discard();
+    return false;
+  }
+  write_path_.clear();
   return true;
 }
 
 void ReplacingOutputFile::Discard() {
-  if (!pending_) return;
-  pending_ = false;
-#if !defined(__wasi__)
+  if (file_) std::fclose(file_);
+  file_ = nullptr;
+  if (write_path_.empty()) return;
+#if defined(__wasi__)
+  std::remove(write_path_.c_str());
+#else
   std::error_code ignored;
-  if (!in_place_ || removable_)
-    ghc::filesystem::remove(ghc::filesystem::path(write_path_), ignored);
+  ghc::filesystem::remove(ghc::filesystem::path(write_path_), ignored);
 #endif
+  write_path_.clear();
 }
 
 }  // namespace lightusd

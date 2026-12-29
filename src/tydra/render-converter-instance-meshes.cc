@@ -52,18 +52,25 @@ float NormalMatrix(const Matrix4& m, float out[9]) {
 
 // Reverses the winding of the clone's triangles. The authored topology stays
 // shared with the source; `left_handed` says how it is wound.
-void FlipWinding(RenderMesh* mesh) {
+bool FlipWinding(RenderMesh* mesh) {
   mesh->left_handed = !mesh->left_handed;
   UInt32Chunked* arrays[] = {&mesh->triangulated_indices,
                              &mesh->triangulated_face_vertex_indices};
   for (UInt32Chunked* corners : arrays) {
-    for (size_t i = 0; i + 2 < corners->size(); i += 3) {
-      const uint32_t second = (*corners)[i + 1];
-      corners->mutable_at(i + 1) = (*corners)[i + 2];
-      corners->mutable_at(i + 2) = second;
+    // Allocate explicitly: mutable_at on shared storage aborts if detaching
+    // fails. The exact allocation also matches the preflight charge.
+    UInt32Chunked flipped;
+    if (!flipped.reserve_exact(corners->size())) return false;
+    size_t i = 0;
+    for (; i + 2 < corners->size(); i += 3) {
+      flipped.push_back((*corners)[i]);
+      flipped.push_back((*corners)[i + 2]);
+      flipped.push_back((*corners)[i + 1]);
     }
+    for (; i < corners->size(); ++i) flipped.push_back((*corners)[i]);
+    *corners = std::move(flipped);
   }
-  if (!mesh->tangents_triangulated) return;
+  if (!mesh->tangents_triangulated) return true;
   // These follow the triangle corners swapped above.
   for (size_t i = 0; i + 11 < mesh->tangents.size(); i += 12) {
     for (size_t c = 0; c < 4; ++c) {
@@ -72,11 +79,12 @@ void FlipWinding(RenderMesh* mesh) {
       mesh->tangents.mutable_at(i + 8 + c) = second;
     }
   }
+  return true;
 }
 
 bool CloneMeshForPointInstance(const RenderMesh& src,
                                const RenderPointInstanceDraw& draw,
-                               RenderMesh* dst) {
+                               const std::string& path, RenderMesh* dst) {
   if (!dst) return false;
   // A plain copy shares the arrays copy-on-write and cannot miss a field. Only
   // the skin is by pointer, and the joint remap writes to it per mesh.
@@ -86,13 +94,12 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
   dst->normals = FloatChunked();
   dst->tangents = FloatChunked();
   dst->name = src.name + "_pointInstance_" + std::to_string(draw.instance_index);
-  dst->prim_path = src.prim_path + ".pointInstance[" +
-                   std::to_string(draw.instance_index) + "]";
+  dst->prim_path = path;
   float normal_matrix[9];
   const bool mirrored = NormalMatrix(draw.transform, normal_matrix) < 0.0f;
   const float side = mirrored ? -1.0f : 1.0f;
 
-  dst->points.reserve_exact(src.points.size());
+  if (!dst->points.reserve_exact(src.points.size())) return false;
   for (size_t i = 0; i + 2 < src.points.size(); i += 3) {
     const Float3 p = TransformPoint(draw.transform, src.points[i],
                                     src.points[i + 1], src.points[i + 2]);
@@ -101,7 +108,7 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
     dst->points.push_back(p.z);
   }
 
-  dst->normals.reserve_exact(src.normals.size());
+  if (!dst->normals.reserve_exact(src.normals.size())) return false;
   for (size_t i = 0; i + 2 < src.normals.size(); i += 3) {
     // The cofactors carry the determinant's sign; divide it out again.
     const Float3 n = TransformDirection(
@@ -115,7 +122,7 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
   const Matrix4& m = draw.transform;
   const float linear[9] = {m.m[0], m.m[1], m.m[2], m.m[4], m.m[5],
                            m.m[6], m.m[8], m.m[9], m.m[10]};
-  dst->tangents.reserve_exact(src.tangents.size());
+  if (!dst->tangents.reserve_exact(src.tangents.size())) return false;
   for (size_t i = 0; i + 3 < src.tangents.size(); i += 4) {
     const Float3 t = TransformDirection(linear, src.tangents[i],
                                         src.tangents[i + 1], src.tangents[i + 2]);
@@ -124,7 +131,7 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
     dst->tangents.push_back(t.z);
     dst->tangents.push_back(side * src.tangents[i + 3]);
   }
-  if (mirrored) FlipWinding(dst);
+  if (mirrored && !FlipWinding(dst)) return false;
 
   // Limit-surface patches: Bezier control points transform like points.
   for (size_t i = 0; i + 2 < dst->subd_bezier.size(); i += 3) {
@@ -152,6 +159,39 @@ bool CloneMeshForPointInstance(const RenderMesh& src,
 
 }  // namespace
 
+size_t PointInstanceCloneBytes(const RenderMesh& mesh, bool mirrored) {
+  size_t bytes = sizeof(RenderMesh);
+  auto charge = [&](const auto& values) {
+    bytes = SaturatingAdd(bytes, SaturatingMul(values.size(), sizeof(values[0])));
+  };
+  charge(mesh.points);
+  charge(mesh.normals);
+  charge(mesh.tangents);
+  if (mirrored) {
+    charge(mesh.triangulated_indices);
+    charge(mesh.triangulated_face_vertex_indices);
+  }
+  charge(mesh.face_triangle_offsets);
+  charge(mesh.subdivision_face_source);
+  charge(mesh.sanitize_face_remap);
+  charge(mesh.hole_faces);
+  charge(mesh.subd_bezier);
+  charge(mesh.subd_patches);
+  charge(mesh.subd_transition);
+  charge(mesh.primvars);
+  charge(mesh.material_subsets);
+  charge(mesh.blend_shapes);
+  for (const auto& shape : mesh.blend_shapes) {
+    charge(shape.point_indices);
+    charge(shape.inbetweens);
+  }
+  if (mesh.skin) {
+    bytes = SaturatingAdd(bytes, sizeof(RenderMesh::SkinBinding));
+    charge(mesh.skin->mesh_joint_order);
+  }
+  return bytes;
+}
+
 bool RefreshPointInstanceExpandedMeshes(
     RenderScene* scene, const std::vector<size_t>& changed_meshes,
     std::vector<std::string>* refreshed_paths) {
@@ -172,7 +212,8 @@ bool RefreshPointInstanceExpandedMeshes(
     }
     if (!affected) continue;
     RenderMesh replacement;
-    if (!CloneMeshForPointInstance(scene->meshes[source], draw, &replacement)) {
+    if (!CloneMeshForPointInstance(scene->meshes[source], draw,
+                                   scene->meshes[expanded].prim_path, &replacement)) {
       ok = false;
       continue;
     }
@@ -185,36 +226,31 @@ bool RefreshPointInstanceExpandedMeshes(
 void RenderSceneConverter::Impl::DuplicatePointInstanceMeshes(RenderScene* scene) {
   if (!scene) return;
   const size_t draw_count = scene->point_instance_draws.size();
+  if (!draw_count) return;
+  budget_accounted_bytes_ = std::max(budget_accounted_bytes_, scene->memory_usage());
   for (size_t draw_id = 0; draw_id < draw_count; ++draw_id) {
     RenderPointInstanceDraw& draw = scene->point_instance_draws[draw_id];
     if (draw.expanded_mesh_id >= 0) continue;
     const RenderMesh* src = scene->get_mesh(draw.mesh_id);
     if (!src) continue;
 
-    // Each clone adds transformed points/normals/tangents and copies the plain
-    // vectors (chunked topology is shared copy-on-write); charge that against
-    // the cumulative budget.
-    size_t clone_estimate =
-        SaturatingMul(src->point_count(), 3 * sizeof(float) +
-                                              3 * sizeof(float) +
-                                              4 * sizeof(float));
-    clone_estimate = SaturatingAdd(
-        clone_estimate,
-        SaturatingMul(src->face_triangle_offsets.size() +
-                          src->subdivision_face_source.size() +
-                          src->sanitize_face_remap.size() +
-                          src->subd_bezier.size(),
-                      sizeof(uint32_t)));
-    clone_estimate = SaturatingAdd(
-        clone_estimate, SaturatingMul(src->subd_patches.size(),
-                                      sizeof(RenderMesh::SubdPatch)));
+    const auto* owner = scene->get_point_instancer(draw.point_instancer_id);
+    if (!owner || draw_id < owner->draw_start) continue;
+    const std::string path = src->prim_path + ".pointInstance[" +
+        owner->prim_path + "," + std::to_string(draw.instance_index) + "," +
+        std::to_string(draw_id - owner->draw_start) + "]";
+    float normal_matrix[9];
+    const bool mirrored = NormalMatrix(draw.transform, normal_matrix) < 0.0f;
+    const size_t clone_estimate = SaturatingAdd(
+        PointInstanceCloneBytes(*src, mirrored), SaturatingMul(2, path.size()));
     if (BudgetWouldExceed(clone_estimate, "point-instance duplication")) {
       break;
     }
 
     RenderMesh expanded;
-    if (!CloneMeshForPointInstance(*src, draw, &expanded)) {
-      continue;
+    if (!CloneMeshForPointInstance(*src, draw, path, &expanded)) {
+      AddWarning("Failed to allocate point-instance mesh " + path);
+      break;
     }
     const int32_t mesh_id = static_cast<int32_t>(scene->meshes.size());
     scene->mesh_by_path[expanded.prim_path] = mesh_id;
