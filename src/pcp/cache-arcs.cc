@@ -537,7 +537,7 @@ void Cache::Impl::ExpandArcsStep(const std::shared_ptr<ExpandCall> &c) {
     // variant selections) are prohibited opinions — expand nothing.
     if (src.suppress_site_specs || src.arcs_expanded) return;
 
-    const std::vector<SpecRef> *specs = &Specs(src.stack_idx, src.site);
+    const SpecList *specs = &Specs(src.stack_idx, src.site);
     // Stamp the copy just pushed (local vector, no sharing): the structure
     // walk and the fill then answer "has specs?" without re-probing.
     out->back().spec_state.v =
@@ -749,7 +749,7 @@ void Cache::Impl::ExpandSpecArcsStep(const std::shared_ptr<ExpandCall> &c,
 }
 
 void Cache::Impl::ExpandMergedTailStep(const std::shared_ptr<ExpandCall> &c,
-                                       const std::vector<SpecRef> *specs) {
+                                       const SpecList *specs) {
       if (c->before_references) c->before_references(c->before_references_data);
       // Cross-layer-merged references / payloads / specializes, processed once
       // in LIVRPS order (all inherits already emitted above, before variants).

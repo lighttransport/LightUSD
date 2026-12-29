@@ -224,9 +224,9 @@ bool Cache::Impl::ComposedRelocApplicable(const Src &ps,
     return ComposedBaseApplicable(ps, arrival) && !IsChainedArrival(ps, arrival);
   }
 
-NamespaceMapping Cache::Impl::ArcOnlyMapping(const Src &ps) const {
-    NamespaceMapping arc_only = Mapping(ps.map_idx);
-    const StackRelocates &rel = layer_stacks[ps.stack_idx].relocates;
+NamespaceMapping Cache::Impl::ArcOnlyMapping(uint32_t stack_idx, uint32_t map_idx) const {
+    NamespaceMapping arc_only = Mapping(map_idx);
+    const StackRelocates &rel = layer_stacks[stack_idx].relocates;
     std::vector<NamespaceMapping::Pair> kept;
     for (const auto &pr : arc_only.pairs) {
       if (rel.src_to_dst.count(pr.first)) continue;  // relocate rename

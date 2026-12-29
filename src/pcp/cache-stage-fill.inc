@@ -9,7 +9,7 @@
   // SrcCache values live in a deque and remain address-stable across inserts.
   // Retain the resolved source pointer directly instead of copying every path
   // and hashing it again during the opinion pass.
-  std::vector<std::pair<uint32_t, const std::vector<Src>*>> fill_;
+  std::vector<FillRecord> fill_;
 
   static bool IsPreviewProperty(const std::string &name) ;
 
@@ -38,12 +38,12 @@
     size_t layers = 0;
     double ms = 0;
   };
-  LayerReleasePlan PlanLayerRelease(size_t opinion_batch, int nt);
+  LayerReleasePlan PlanLayerRelease(size_t opinion_batch, int nt,
+                                    const std::vector<OpinionRows> &batches);
 #endif
   // OPINION-FILL PASS: compose each slot's opinions from its (already cached)
   // sources. Slots are disjoint PrimSpec objects, sources_cache is only read, and
   // add_prim is done -- so distinct slots fill concurrently. Byte-identical to
   // the serial ComposeInto: the same ComposeOpinions runs on the same (slot,
   // srcs) pairs; only the order across independent slots changes.
-  void FillOpinions(Layer *out,
-                    const std::vector<const std::vector<Src> *>& shared_srcs) ;
+  void FillOpinions(Layer *out, size_t opinion_batch, std::vector<OpinionRows> &batches);

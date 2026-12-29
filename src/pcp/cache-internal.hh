@@ -17,6 +17,8 @@
 #include "core/logger.hh"                 // lightusd::logging LIGHTUSD_LOG_*
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -76,37 +78,52 @@ struct SpecRef {
   LayerOffset layer_offset;
 };
 
-// Per-layer-stack memo of FindSpecs(site) results (the compose hot path:
-// Specs() is the single largest self-cost during BuildStage). Replaces a
-// std::unordered_map keyed by a (stack, site) struct: an open-addressed
-// hash->value-index table (cache-friendly, no per-entry node alloc) over
-// STABLE value storage (a deque, so a returned `const vector<SpecRef>&`
-// stays valid across later inserts — required, callers and Src::specs_ hold
-// it). A fast 8-byte-chunked mix hash replaces std::hash's per-byte path.
+// Immutable views stay pinned through worker adoption, recursive cache growth
+// and transfer to the opinion filler. Each list occupies one contiguous run.
+struct SpecList {
+  const SpecRef *data = nullptr;
+  size_t count = 0;
+  bool empty() const { return !count; }
+  size_t size() const { return count; }
+  const SpecRef &operator[](size_t i) const { return data[i]; }
+  const SpecRef &front() const { return *data; }
+  const SpecRef *begin() const { return data; }
+  const SpecRef *end() const { return count ? data + count : data; }
+  auto rbegin() const { return std::make_reverse_iterator(end()); }
+  auto rend() const { return std::make_reverse_iterator(begin()); }
+};
+
+struct SpecStore {
+  static constexpr size_t kBlock = 32;
+  using Block = std::array<SpecRef, kBlock>;
+  lightusd::detail::RowPool<Block, 1, true> blocks;
+  lightusd::detail::RowPool<SpecList, 32, true> lists;
+  std::vector<std::unique_ptr<SpecRef[]>> large;
+  size_t used = kBlock;
+  size_t large_bytes = 0;
+
+  const SpecList &append(const std::vector<SpecRef> &refs);
+  size_t bytes() const;
+};
+
+// Only positive hits are indexed. The first spec owns the exact lookup path
+// until layer invalidation, so the row ID also identifies the key. Discard
+// the index before any layer can be released during opinion fill.
 struct StackSpecCache {
   static uint64_t HashSite(const char *p, size_t n) {
     return lu_site_hash(p, n);
   }
-
   lightusd::detail::OffsetIndex slots_;
-  std::deque<std::string> keys_;              // keys_[i] backs vals_[i]
-  std::deque<std::vector<SpecRef>> vals_;     // stable value storage
-
-  std::vector<SpecRef> *find(const std::string &site, uint64_t h);
-
-  std::vector<SpecRef> &insert(const std::string &site, uint64_t h,
-                               std::vector<SpecRef> &&v) ;
-
-  void clear() ;
-
-  // Keep resolved spec vectors address-stable for opinion fill while dropping
-  // their now-unused lookup keys/index. This cache becomes empty and reusable.
-  std::deque<std::vector<SpecRef>> take_values();
-
-  // Read-only access for merging a worker's cache into the main cache.
-  size_t entry_count() const { return keys_.size(); }
-  const std::deque<std::string> &keys() const { return keys_; }
-  const std::deque<std::vector<SpecRef>> &vals() const { return vals_; }
+  SpecStore values;
+  std::vector<SpecRef> scratch;
+  const std::string &key(uint32_t row) const {
+    return values.lists[row].front().spec->path().str();
+  }
+  const SpecList *find(const std::string &site, uint64_t h) const;
+  const SpecList &insert(uint64_t h, const std::vector<SpecRef> &refs);
+  void clear();
+  SpecStore take_values();
+  size_t entry_count() const { return values.lists.size(); }
 };
 
 // Exact-safe negative lookup filter for Specs().
@@ -200,7 +217,7 @@ struct PathHashFilter {
 // copy/move (and this reset) never runs — so a cross-Impl vector move must
 // null specs_ explicitly (see MergeSources).
 struct SpecsMemo {
-  mutable const std::vector<SpecRef> *p = nullptr;
+  mutable const SpecList *p = nullptr;
   SpecsMemo() = default;
   SpecsMemo(const SpecsMemo &) {}
   SpecsMemo &operator=(const SpecsMemo &) {
@@ -307,6 +324,8 @@ struct Src {
   bool inert_dropped = false;
   // Known emptiness of Specs(stack_idx, site); see SpecState.
   SpecState spec_state;
+  // Saturating count on the first source, written only after the final walk.
+  mutable uint8_t fill_uses = 0;
   // Memoized Specs(stack_idx, site) result for this exact (stack_idx, site), so
   // the 2-3 read-side lookups per composed prim (ComposeChildNames,
   // IsInstanceable, instance-key, ComposeOpinions) skip re-hashing `site`.
@@ -360,6 +379,34 @@ struct Src {
     return *ctx_;
   }
   std::shared_ptr<SrcContext> ctx_;
+};
+
+// After the namespace walk, an ordinary positive opinion needs only the
+// resolved spec list, its mapping and its arc context. Its site is already
+// owned by the first spec. Rows are immutable until their batch drains.
+struct Opinion {
+  const SpecList *specs;
+  std::shared_ptr<const SrcContext> context;
+  uint32_t stack_idx, map_idx;
+  ArcType arc_kind;
+  bool ancestral;
+  explicit Opinion(const Src &s)
+      : specs(s.specs_.p), context(s.context()), stack_idx(s.stack_idx),
+        map_idx(s.map_idx), arc_kind(s.arc_kind), ancestral(s.ancestral) {}
+};
+using OpinionRows = lightusd::detail::RowPool<Opinion, 256>;
+
+struct FillRecord {
+  uint32_t prim;
+  // A nonzero count selects the batch-local row range. An empty opinion
+  // still runs the finalization pass using a zero-length source vector.
+  uint32_t count = 0;
+  union {
+    const std::vector<Src> *sources;
+    uint32_t start;
+  };
+  FillRecord(uint32_t index, const std::vector<Src> *srcs)
+      : prim(index), sources(srcs) {}
 };
 
 // SourcesForSite keeps a parent reference while recursively inserting

@@ -711,7 +711,7 @@ void Cache::Impl::ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a,
             !seen_node.emplace(node.first, node.second).second) return;
         const std::string implied_site =
             Mapping(ancestor_map_idx).ReverseApply(root_implied_site);
-        const std::vector<SpecRef>& implied_specs = Specs(as, implied_site);
+        const SpecList& implied_specs = Specs(as, implied_site);
         std::vector<Src> implied_targets;
         const std::string implied_destination = Mapping(src.map_idx).Apply(src.site);
         const std::string expressing_parent = Mapping(ancestor_map_idx).Apply(

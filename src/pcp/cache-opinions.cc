@@ -63,7 +63,7 @@ std::vector<PrimStackEntry> Cache::GetPrimStack(const Path& path,
     return vd.property_names();
   };
   // Locate the spec authoring `vd` among `specs` and spell its site suffix.
-  auto locate_option = [&](const std::vector<SpecRef>& specs,
+  auto locate_option = [&](const SpecList& specs,
                            const PrimVariantData* vd, std::string* layer,
                            std::string* suffix) -> bool {
     auto walk = [&](auto&& self, const std::vector<PrimVariantSetData>& sets,
@@ -109,7 +109,7 @@ std::vector<PrimStackEntry> Cache::GetPrimStack(const Path& path,
   // source of its own).
   auto emit_applied = [&](const std::string& key, uint32_t stack_idx,
                           const std::string& site,
-                          const std::vector<SpecRef>& specs) {
+                          const SpecList& specs) {
     const auto rec = impl_->applied_variants_.find(key);
     if (rec == impl_->applied_variants_.end()) return;
     const std::string host = impl_->SpellSitePath(stack_idx, site);
@@ -172,7 +172,7 @@ std::vector<PrimStackEntry> Cache::GetPrimStack(const Path& path,
     std::string key;
     uint32_t stack_idx;
     std::string site;
-    const std::vector<SpecRef>* specs;
+    const SpecList* specs;
     size_t arc_depth;
   };
   std::vector<PendingHost> pending;  // in host order
@@ -264,7 +264,7 @@ std::vector<PrimStackEntry> Cache::GetPrimStack(const Path& path,
     if (source.suppress_site_specs) continue;
     const LayerStack& st = impl_->layer_stacks[source.stack_idx];
     const bool variant_content = st.variant_owner_stack != 0xFFFFFFFFu;
-    const std::vector<SpecRef>& specs = impl_->SpecsFor(source);
+    const SpecList& specs = impl_->SpecsFor(source);
     for (const auto& spec : specs) {
       PrimStackEntry item;
       // A variant-content layer is synthetic: pxr attributes the site to the
@@ -445,7 +445,8 @@ std::vector<PropertyOpinion> Cache::GetPropertyStack(
   return out;
 }
 
-void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
+void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out,
+                                  const OpinionRows *rows, size_t start, size_t count) {
     // Composed specifier (pxr _GetPrimSpecifierImpl): NOT plain strength
     // order. A defining specifier always beats `over`, and a `class` due to a
     // DIRECT (non-ancestral) inherit is weaker than any other defining
@@ -507,11 +508,15 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
     std::vector<std::unique_ptr<PrimSpec>> rebased_specs;
 
     // Pass 1 (strong->weak): compose opinions.
-    for (const Src &s : srcs) {
+    const size_t n = rows ? count : srcs.size();
+    for (size_t index = 0; index < n; ++index) {
+      const Opinion *row = rows ? &(*rows)[start + index] : nullptr;
+      const Src *source = row ? nullptr : &srcs[index];
       // Variant source: graft the selected variant's inline opinions
       // (properties + relationships) with fill-absent semantics. Variant child
       // prims are not yet modeled (PrimVariantData has no child storage).
-      if (s.variant) {
+      if (source && source->variant) {
+        const Src &s = *source;
         // Prim-state opinions from the selected option (authored, so a
         // weaker source's default cannot flip them back). Fill-absent like
         // every other authored opinion: a STRONGER source's authored active
@@ -587,11 +592,17 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
         continue;
       }
 
-      if (s.suppress_site_specs) continue;  // relocation-source opinions
-      const std::vector<SpecRef> &local_specs = SpecsFor(s);
+      if (source && source->suppress_site_specs) continue;
+      const SpecList &local_specs = row ? *row->specs : SpecsFor(*source);
+      const uint32_t stack_idx = row ? row->stack_idx : source->stack_idx;
+      const uint32_t map_idx = row ? row->map_idx : source->map_idx;
+      const ArcType arc_kind = row ? row->arc_kind : source->arc_kind;
+      const bool ancestral = row ? row->ancestral : source->ancestral;
+      const auto &context = row ? row->context : source->context();
+      const auto &site = row ? local_specs.front().spec->path().str() : source->site;
       std::vector<SpecRef> clip_specs;
       std::vector<std::unique_ptr<PrimSpec>> inherited_clips;
-      const LayerStack& stack = layer_stacks[s.stack_idx];
+      const LayerStack& stack = layer_stacks[stack_idx];
       if (stack.has_value_clips) {
         // Interleave inherited clips at their authoring layer's strength,
         // rather than copying the composed parent's clips after all child
@@ -606,7 +617,7 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
           }
           if (!stack.layer_has_value_clips[li] ||
               (child && child->meta().clips().is_dictionary())) continue;
-          std::string ancestor = s.site;
+          std::string ancestor = site;
           while (true) {
             const size_t slash = ancestor.rfind('/');
             if (slash == std::string::npos || slash == 0) break;
@@ -647,7 +658,7 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
                 const auto path = set.as_dictionary().find("primPath");
                 if (path && path->as_string()) {
                   set.as_dictionary().set("primPath", Value::MakeStringLike(
-                      std::string(*path->as_string()) + s.site.substr(ancestor.size()),
+                      std::string(*path->as_string()) + site.substr(ancestor.size()),
                       TypeId::String));
                 }
               }
@@ -666,7 +677,8 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
           }
         }
       }
-      const std::vector<SpecRef>& specs = stack.has_value_clips ? clip_specs : local_specs;
+      const SpecList specs = stack.has_value_clips
+          ? SpecList{clip_specs.data(), clip_specs.size()} : local_specs;
       if (specs.empty()) continue;
 
       // Clip-set edits are scoped to a prim-index node's layer stack. An
@@ -711,17 +723,17 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
       // in via arcs BENEATH it (pxr: "relocates only affect target paths brought
       // in from the reference, not paths authored locally in this layer",
       // BasicRelocateToAnimInterfaceAsNewRootPrim). Every source `s` here is a
-      // site-own opinion of `s.stack_idx`, so strip that stack's own relocate
+      // site-own opinion of `stack_idx`, so strip that stack's own relocate
       // renames from its target-remap map (ancestor stacks' relocates, carried
       // through the arc, are kept). Falls back to the full map when the stack
       // authored no relocates.
       // Relocates are uncommon, while this loop runs for every composed prim
       // source. Do not copy the source mapping (and its pair vector) merely to
       // discover that there is nothing to strip.
-      const NamespaceMapping *s_target_map = &Mapping(s.map_idx);
+      const NamespaceMapping *s_target_map = &Mapping(map_idx);
       NamespaceMapping arc_only_storage;
-      if (!layer_stacks[s.stack_idx].relocates.empty()) {
-        arc_only_storage = ArcOnlyMapping(s);
+      if (!layer_stacks[stack_idx].relocates.empty()) {
+        arc_only_storage = ArcOnlyMapping(stack_idx, map_idx);
         s_target_map = &arc_only_storage;
       }
 
@@ -737,7 +749,7 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
           } else if (cur == PrimSpecifier::Class) {
             resolved_specifier = PrimSpecifier::Class;
             // A direct-inherit class is tentative: keep scanning for a def.
-            if (s.arc_kind != ArcType::Inherit || s.ancestral) {
+            if (arc_kind != ArcType::Inherit || ancestral) {
               specifier_done = true;
             }
           }
@@ -771,7 +783,7 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
         // asset's internal targets (e.g. material:binding, .connect) resolve to
         // their flattened paths. Identity for local opinions. The time offset
       // composes the arc's offset with the spec layer's sublayer offset.
-      const LayerOffset spec_off = s.offset().Compose(sr.layer_offset);
+      const LayerOffset spec_off = (context ? context->offset : LayerOffset{}).Compose(sr.layer_offset);
       const bool remap_opinion_targets = !s_target_map->pairs.empty();
       if (!remap_opinion_targets) {
         // Most local opinions do not cross an arc or relocation. Avoid
@@ -788,11 +800,11 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
               // behavior). VARIANT arcs are namespace-preserving — targets in
               // a variant body are authored in the HOST's namespace (outside
               // the holder/content prefix by construction), so map leniently.
-              if (s.arc_kind == ArcType::Variant) {
-                return Mapping(s.map_idx).Apply(p);
+              if (arc_kind == ArcType::Variant) {
+                return Mapping(map_idx).Apply(p);
               }
               std::string r = s_target_map->ApplyTarget(p);
-              if (!r.empty() || s.arc_kind != ArcType::Inherit || !s.arc_chain())
+              if (!r.empty() || arc_kind != ArcType::Inherit || !context || !context->arc_chain)
                 return r;
               // A connection/relationship target authored in an inherited local
               // CLASS that points OUTSIDE the class namespace (at a SIBLING
@@ -804,10 +816,10 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
               // express the target. pxr: ErrorInvalidInstanceTargetPath's
               // SymBrow.sculpt.amount.connect -> sibling {L,R}Brow.InnUD.
               const std::string inst_root =
-                  Path(Mapping(s.map_idx).Apply(s.site)).parent().str();
+                  Path(Mapping(map_idx).Apply(site)).parent().str();
               const std::string prim =
                   p.substr(0, p.find_first_of(".["));  // strip .prop / [target]
-              for (auto it = s.arc_chain()->rbegin(); it != s.arc_chain()->rend();
+              for (auto it = context->arc_chain->rbegin(); it != context->arc_chain->rend();
                    ++it) {
                 const NamespaceMapping &cm = Mapping(it->second);
                 if (!cm.crosses_arc) continue;
@@ -926,7 +938,7 @@ auto Cache::Impl::SelectArcEdit(const PrimMetadata &m, ArcSel f) -> const ArcLis
   }
 
 auto Cache::Impl::MergeArcField(
-      const std::vector<SpecRef> &specs, ArcSel f) const -> std::vector<std::pair<std::string, std::string>> {
+      const SpecList &specs, ArcSel f) const -> std::vector<std::pair<std::string, std::string>> {
     std::vector<std::pair<std::string, std::string>> result;
     // Reference identity includes the asset anchored at its authoring layer.
     // Retain the authored text/tag for expansion and payload policy callbacks.
@@ -1041,7 +1053,7 @@ auto Cache::Impl::ComposedActive(const std::vector<Src> &srcs) -> bool {
         continue;
       }
       if (s.suppress_site_specs) continue;  // relocation-source opinions
-      const std::vector<SpecRef> &specs = SpecsFor(s);
+      const SpecList &specs = SpecsFor(s);
       for (const SpecRef &sr : specs) {
         if (sr.spec->meta().active_authored) return sr.spec->meta().active;
       }
@@ -1133,7 +1145,7 @@ auto Cache::Impl::ComposeChildNames(const std::vector<Src> &srcs) -> std::vector
         rebuild_seen();
       }
       for (const std::string& name : additions) first_seen(name);
-      const std::vector<SpecRef> &specs = SpecsFor(s);
+      const SpecList &specs = SpecsFor(s);
       for (auto rit = specs.rbegin(); rit != specs.rend(); ++rit) {
         const PrimSpec *spec = rit->spec;
         const Layer *layer = rit->layer;
@@ -1225,7 +1237,7 @@ auto Cache::Impl::ComputePrimIndex_locked(const Path &prim_path,
       n.site_path_idx = InternPath(s.site);
       n.map_to_root = Mapping(s.map_idx);
       n.offset = s.offset();
-      const std::vector<SpecRef> &specs = SpecsFor(s);
+      const SpecList &specs = SpecsFor(s);
       if (!specs.empty()) {
         n.flags |= NodeFlags::HasSpecs;
         for (const SpecRef &sr : specs) {
@@ -1294,7 +1306,7 @@ auto Cache::Impl::ComposePreviewOpinions(const std::vector<Src> &srcs, PrimSpec 
         continue;
       }
       if (s.suppress_site_specs) continue;
-      const std::vector<SpecRef> &specs = SpecsFor(s);
+      const SpecList &specs = SpecsFor(s);
       for (const SpecRef &source : specs) {
         const PrimSpec *spec = source.spec;
         if (!spec) continue;
@@ -1361,14 +1373,14 @@ auto Cache::Impl::BuildPreviewLayer(const Layer &structure) -> Layer {
     size_t selected_bounds = 0;
     constexpr size_t kMaxPreviewBounds = 20000;
     for (const auto &record : fill_) {
-      if (record.first >= count || !record.second) continue;
+      if (record.prim >= count || !record.sources) continue;
       const PreviewEndpoint endpoint =
-          ClassifyPreviewEndpoint(*record.second);
+          ClassifyPreviewEndpoint(*record.sources);
       if (endpoint == PreviewEndpointNone) continue;
       if (endpoint == PreviewEndpointBound &&
           selected_bounds >= kMaxPreviewBounds) continue;
       if (endpoint == PreviewEndpointBound) ++selected_bounds;
-      uint32_t index = record.first;
+      uint32_t index = record.prim;
       while (index != UINT32_MAX && !selected[index]) {
         selected[index] = 1;
         index = parent[index];
@@ -1380,7 +1392,7 @@ auto Cache::Impl::BuildPreviewLayer(const Layer &structure) -> Layer {
     std::vector<std::pair<uint32_t, const std::vector<Src>*>> preview_fill;
     preview_fill.reserve(fill_.size());
     for (const auto &record : fill_) {
-      const uint32_t old_index = record.first;
+      const uint32_t old_index = record.prim;
       if (old_index >= count || !selected[old_index]) continue;
       const PrimSpec *source = structure.prim(old_index);
       if (!source) continue;
@@ -1388,7 +1400,7 @@ auto Cache::Impl::BuildPreviewLayer(const Layer &structure) -> Layer {
       prim.set_path(source->path());
       const uint32_t new_index = preview.add_prim(std::move(prim));
       remap[old_index] = new_index;
-      preview_fill.push_back({new_index, record.second});
+      preview_fill.push_back({new_index, record.sources});
     }
     for (uint32_t old_index = 0; old_index < count; ++old_index) {
       const uint32_t new_index = remap[old_index];
@@ -1420,7 +1432,8 @@ auto Cache::Impl::BuildPreviewLayer(const Layer &structure) -> Layer {
 // layers of its layer stack, so every layer of every stack a record's sources
 // use counts as read by that record. Root-stack layers (possibly the caller's)
 // are never released.
-auto Cache::Impl::PlanLayerRelease(size_t opinion_batch, int nt) -> LayerReleasePlan {
+auto Cache::Impl::PlanLayerRelease(size_t opinion_batch, int nt,
+    const std::vector<OpinionRows> &batches) -> LayerReleasePlan {
   const auto t0 = std::chrono::steady_clock::now();
   LayerReleasePlan plan;
   const size_t nstacks = layer_stacks.size();
@@ -1436,9 +1449,13 @@ auto Cache::Impl::PlanLayerRelease(size_t opinion_batch, int nt) -> LayerRelease
         std::vector<uint32_t> &mine = last[t];
         const size_t lo = n * t / workers, hi = n * (t + 1) / workers;
         for (size_t i = lo; i < hi; ++i) {
-          const std::vector<Src> *srcs = fill_[i].second;
-          if (!srcs) continue;
-          for (const Src &s : *srcs)
+          const auto &record = fill_[i];
+          for (size_t j = 0; j < record.count; ++j) {
+            const auto &row = batches[i / opinion_batch][record.start + j];
+            mine[row.stack_idx] = static_cast<uint32_t>(i);
+          }
+          if (record.count || !record.sources) continue;
+          for (const Src &s : *record.sources)
             if (s.stack_idx < nstacks) mine[s.stack_idx] = static_cast<uint32_t>(i);
         }
       });
@@ -1490,7 +1507,7 @@ auto Cache::Impl::PlanLayerRelease(size_t opinion_batch, int nt) -> LayerRelease
 
 auto Cache::Impl::FillOpinions(
     Layer *out,
-    const std::vector<const std::vector<Src> *>& shared_srcs) -> void {
+    size_t opinion_batch, std::vector<OpinionRows> &batches) -> void {
     // The serial structure pass has parsed every referenced layer, so the full
     // set of property names is now interned. Freeze the name table: the parallel
     // fill below does heavy find() (and intern() that all HIT) on it, and the
@@ -1498,74 +1515,24 @@ auto Cache::Impl::FillOpinions(
     // Frozen, those go lock-free. A genuinely new name would unfreeze and fall
     // back to locking.
     GetPropNameTable().freeze();
-    // With release_build_sources, free each slot's composition sources the
-    // moment its opinions are composed, so the transient compose state (~600
-    // MB of Src vectors on reference scene) drains as the output fills in instead of
-    // coexisting in full with the finished stage. The structure walk is done,
-    // so nothing resolves sources again during the fill, and the caller drops
-    // sources_cache right after it (those emptied entries must never be read
-    // back as "no sources"). A vector shared by several slots (one source path
-    // placed at two output paths) is left for the final drop.
     const bool release = options.release_build_sources;
-    auto release_shared = [&] {
-      if (!release) return;
-      const size_t n = shared_srcs.size();
-      if (shared_srcs.empty()) {
-        if (options.enable_timing)
-          LIGHTUSD_LOG_I("[next_fill] shared_vectors=0 shared_release=0ms");
-        return;
-      }
-      const auto start = std::chrono::steady_clock::now();
-#if defined(LIGHTUSD_ENABLE_THREAD)
-      int nt = options.num_threads;
-      if (nt < 0)
-        nt = std::min<int>(static_cast<int>(std::thread::hardware_concurrency()),
-                           kMaxExecutionThreads);
-      nt = std::max(1, std::min(nt, kMaxExecutionThreads));
-      if (nt > 1 && n >= 2048) {
-        const size_t workers = std::min<size_t>(static_cast<size_t>(nt), n);
-        std::vector<std::thread> pool;
-        pool.reserve(workers);
-        for (size_t t = 0; t < workers; ++t) {
-          const size_t lo = n * t / workers;
-          const size_t hi = n * (t + 1) / workers;
-          pool.emplace_back([&, lo, hi] {
-            for (size_t i = lo; i < hi; ++i)
-              std::vector<Src>().swap(
-                  *const_cast<std::vector<Src> *>(shared_srcs[i]));
-          });
-        }
-        for (std::thread &th : pool) th.join();
-      } else
-#endif
-      {
-        for (const std::vector<Src> *srcs : shared_srcs)
-          std::vector<Src>().swap(*const_cast<std::vector<Src> *>(srcs));
-      }
-      if (options.enable_timing) {
-        const double elapsed = std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - start)
-                                   .count();
-        LIGHTUSD_LOG_I("[next_fill] shared_vectors=" +
-                       UIntToStr(n) + " shared_release=" +
-                       FormatMilliseconds(elapsed) + "ms");
-      }
-    };
     auto do_range = [&](size_t b, size_t e) {
+      const size_t batch = b / opinion_batch;
+      const std::vector<Src> empty;
       for (size_t i = b; i < e; ++i) {
-        const std::vector<Src> *srcs = fill_[i].second;
+        const auto &record = fill_[i];
+        PrimSpec *ps = out->prim_mutable(record.prim);
+        if (record.count) {
+          if (ps) ComposeOpinions(empty, ps, &batches[batch], record.start, record.count);
+          continue;
+        }
+        const auto *srcs = record.sources;
         if (!srcs) continue;
-        if (PrimSpec *ps = out->prim_mutable(fill_[i].first)) {
-          ComposeOpinions(*srcs, ps);
-        }
-        if (release &&
-            !std::binary_search(shared_srcs.begin(), shared_srcs.end(), srcs,
-                                std::less<const std::vector<Src> *>{})) {
-          // sources_cache owns the vector (address-stable deque storage);
-          // fill_ only borrows it read-only for the structure pass.
+        if (ps) ComposeOpinions(*srcs, ps);
+        if (release && !srcs->empty() && srcs->front().fill_uses != 2)
           std::vector<Src>().swap(*const_cast<std::vector<Src> *>(srcs));
-        }
       }
+      if (!batches.empty()) batches[batch] = {};
     };
 #if defined(LIGHTUSD_ENABLE_THREAD)
     int nt = options.num_threads;
@@ -1578,19 +1545,13 @@ auto Cache::Impl::FillOpinions(
       // Namespace order clusters heavy mesh/material prims. Static contiguous
       // partitions leave workers idle when one district contains most of the
       // authored properties, so claim modest batches dynamically instead.
-      const size_t opinion_batch = options.opinion_batch_size != 0
-                                       ? options.opinion_batch_size
-                                       : std::max<size_t>(
-                                             1, fill_.size() /
-                                                    (static_cast<size_t>(nt) *
-                                                     static_cast<size_t>(32)));
       std::atomic<size_t> next{0};
       // release_layers_during_fill: a source layer's prims are freed once
       // every batch up to the last record reading it is done.
       LayerReleasePlan plan;
       if (release && options.release_layers_during_fill &&
           (!batch_scope_ || batch_scope_->releasable_layers))
-        plan = PlanLayerRelease(opinion_batch, nt);
+        plan = PlanLayerRelease(opinion_batch, nt, batches);
       const size_t nbatches = (fill_.size() + opinion_batch - 1) / opinion_batch;
       std::unique_ptr<std::atomic<uint8_t>[]> batch_done;
       std::mutex watermark_mu;
@@ -1640,14 +1601,13 @@ auto Cache::Impl::FillOpinions(
                                             std::memory_order_relaxed);
             if (b >= fill_.size()) break;
             do_range(b, std::min(fill_.size(), b + opinion_batch));
-            store.vals.clear();
+            store.vals = {};
             finish_batch(b / opinion_batch);
           }
           SpecReadOnlyTLS() = nullptr;
         });
       }
       for (std::thread &th : pool) th.join();
-      release_shared();
       if (batch_done && trimmer_) trimmer_->Request();
       if (options.enable_timing && !plan.by_batch.empty())
         LIGHTUSD_LOG_I("[next_fill] layers_released=" +
@@ -1657,8 +1617,8 @@ auto Cache::Impl::FillOpinions(
       return;
     }
 #endif
-    do_range(0, fill_.size());
-    release_shared();
+    for (size_t b = 0; b < fill_.size(); b += opinion_batch)
+      do_range(b, std::min(fill_.size(), b + opinion_batch));
   }
 
 }} // namespace lightusd::pcp

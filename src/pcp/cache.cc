@@ -177,13 +177,8 @@ Cache::MemoryStats Cache::GetMemoryStats() const {
   });
   for (const StackSpecCache &specs : impl_->spec_cache_by_stack_) {
     add_transient(specs.slots_.bytes());
-    for (const std::string &key : specs.keys_) {
-      add_transient(safe::saturating_add(sizeof(key), key.capacity()));
-    }
-    for (const std::vector<SpecRef> &refs : specs.vals_) {
-      add_transient(sizeof(refs));
-      add_transient(safe::saturating_mul(refs.capacity(), sizeof(SpecRef)));
-    }
+    add_transient(specs.values.bytes());
+    add_transient(safe::saturating_mul(specs.scratch.capacity(), sizeof(SpecRef)));
   }
   for (const PathHashFilter &filter : impl_->path_filter_by_stack_) {
     add_transient(safe::saturating_mul(filter.words.capacity(), sizeof(uint64_t)));
@@ -224,7 +219,7 @@ void Cache::TrimTransientCaches() {
   impl_->path_intern.clear();
   impl_->nm_pool_.clear();
   impl_->nm_pool_.push_back(NamespaceMapping{});
-  std::vector<std::pair<uint32_t, const std::vector<Src>*>>().swap(impl_->fill_);
+  std::vector<FillRecord>().swap(impl_->fill_);
 }
 
 const PrimSpec *Cache::ComposePrim(const Path &prim_path, std::string *warn,

@@ -775,16 +775,20 @@ static void test_spec_cache_fill_ownership() {
   const uint64_t hash = cache.HashSite(site.data(), site.size());
   std::vector<pcp::cache_detail::SpecRef> refs(1);
   refs.front().layer_identifier = &identifier;
-  const auto *memo = &cache.insert(site, hash, std::move(refs));
+  PrimSpec prim("P");
+  prim.set_path(Path(site));
+  refs.front().spec = &prim;
+  const auto *memo = &cache.insert(hash, refs);
   auto fill_owner = cache.take_values();
-  assert(&fill_owner.front() == memo);
+  assert(&fill_owner.lists[0] == memo);
   assert(memo->front().layer_id() == identifier);
-  assert(cache.keys_.empty() && cache.slots_.empty());
+  assert(cache.entry_count() == 0 && cache.slots_.empty());
   assert(!cache.find(site, hash));
   // A cache lookup after the transfer must use fresh storage and cannot
   // overwrite a vector still borrowed by the previous fill.
   std::vector<pcp::cache_detail::SpecRef> replacement(2);
-  const auto *new_memo = &cache.insert(site, hash, std::move(replacement));
+  replacement.front().spec = &prim;
+  const auto *new_memo = &cache.insert(hash, replacement);
   assert(new_memo != memo);
   cache.clear();
   assert(memo->size() == 1 && &memo->front().layer_id() == &identifier);
@@ -852,7 +856,8 @@ static void test_provenance_after_stack_growth() {
 static void test_opinion_source_compaction_memos() {
   std::cout << "test_opinion_source_compaction_memos..." << std::endl;
   using pcp::cache_detail::Src;
-  std::vector<pcp::cache_detail::SpecRef> empty, authored(1);
+  pcp::cache_detail::SpecRef ref;
+  pcp::cache_detail::SpecList empty, authored{&ref, 1};
   PrimVariantData variant;
   std::vector<Src> sources(6);
   for (Src &source : sources) source.specs_.p = &empty;
@@ -916,12 +921,19 @@ static void test_compact_fill_matches_retained_sources() {
   const auto empty_b = MakeAsset("Scope", 0, 0);
   const auto authored = MakeAsset("Mesh", 2, 1);
   std::string expected;
-  for (bool release : {false, true}) {
+  // Compare retained state with individual rows, partial final batches,
+  // multi-block batches and one serial batch spanning the whole scene.
+  for (size_t batch : {0u, 1u, 17u, 65536u, 513u}) {
+    const bool release = batch != 0;
     AssetResolver resolver;
     resolver.SetCustomResolver(
         [](const std::string &asset, const std::string &) { return asset; });
     pcp::CompositionOptions options;
-    options.num_threads = 8;
+    options.num_threads = batch == 65536 ? 1 : 8;
+    options.opinion_batch_size = batch;
+    // Run destructive layer retirement last. A child that only has a packed
+    // source must keep its layer alive through its own batch.
+    options.release_layers_during_fill = batch == 513;
     options.release_build_sources = release;
     options.instance_flatten_mode = pcp::InstanceFlattenMode::Holder;
     auto cache = pcp::Cache::Open(resolver, root, "root", options);
@@ -937,6 +949,9 @@ static void test_compact_fill_matches_retained_sources() {
     const PrimSpec *child = stage.GetRootLayer()->prim_at_path("/World/R3/C0");
     assert(child && child->property_value("cp"));
     assert(cache->IsInstance(Path("/World/R4")));
+#if defined(LIGHTUSD_ENABLE_THREAD)
+    if (options.release_layers_during_fill) assert(authored->prim_count() == 0);
+#endif
     const std::string text = WriteLayerToString(*stage.GetRootLayer());
     if (!release) expected = text;
     else assert(text == expected);

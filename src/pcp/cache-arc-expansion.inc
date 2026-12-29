@@ -269,7 +269,7 @@
   void ExpandSpecArcsStep(const std::shared_ptr<ExpandCall> &c,
                           const SpecRef *sr);
   void ExpandMergedTailStep(const std::shared_ptr<ExpandCall> &c,
-                            const std::vector<SpecRef> *specs);
+                            const SpecList *specs);
   void ApplyVariantOptionStep(const std::shared_ptr<VariantCall> &v);
   std::shared_ptr<VariantCall> MakeVariantCall(
       const Src &src, const ExpansionFrame *frame, const std::string &set_name,
@@ -401,7 +401,10 @@
                                const StackRelocates::Arrival &arrival);
 
   // ps.map_idx with this stack's relocate-rename pairs dropped (arc pairs only).
-  NamespaceMapping ArcOnlyMapping(const Src &ps) const;
+  NamespaceMapping ArcOnlyMapping(uint32_t stack_idx, uint32_t map_idx) const;
+  NamespaceMapping ArcOnlyMapping(const Src &ps) const {
+    return ArcOnlyMapping(ps.stack_idx, ps.map_idx);
+  }
 
   // Reverse the relocating stack's relocates repeatedly: if `path` lies under a
   // relocate DESTINATION, map it back to that relocate's SOURCE. Iterating this

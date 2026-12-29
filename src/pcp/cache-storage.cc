@@ -45,28 +45,28 @@ Cache::Impl::~Impl() {
 namespace lightusd {  namespace pcp {
 
 auto Cache::Impl::Specs(uint32_t stack_idx,
-                                    const std::string &site) const -> const std::vector<SpecRef> & {
+                                    const std::string &site) const -> const SpecList & {
     if (SpecReadOnlyStore *ro = SpecReadOnlyTLS()) {
       // Parallel structure walk: same result, no shared-state mutation.
       const uint64_t h = StackSpecCache::HashSite(site.data(), site.size());
       if (stack_idx < spec_cache_by_stack_.size()) {
-        if (std::vector<SpecRef> *v = spec_cache_by_stack_[stack_idx].find(site, h))
+        if (const SpecList *v = spec_cache_by_stack_[stack_idx].find(site, h))
           return *v;
       }
       if (stack_idx < path_filter_by_stack_.size() &&
           !path_filter_by_stack_[stack_idx].MightContain(h)) {
         return empty_specs_;
       }
-      std::vector<SpecRef> refs = FindSpecs(layer_stacks[stack_idx], site);
+      auto &refs = ro->scratch;
+      FindSpecs(layer_stacks[stack_idx], refs, site);
       if (refs.empty()) return empty_specs_;
-      ro->vals.push_back(std::move(refs));
-      return ro->vals.back();
+      return ro->vals.append(refs);
     }
     if (stack_idx >= spec_cache_by_stack_.size())
       spec_cache_by_stack_.resize(stack_idx + 1);
     auto &m = spec_cache_by_stack_[stack_idx];
     const uint64_t h = StackSpecCache::HashSite(site.data(), site.size());
-    if (std::vector<SpecRef> *v = m.find(site, h)) return *v;
+    if (const SpecList *v = m.find(site, h)) return *v;
     // Not memoized. Before walking every layer, let the per-stack path filter
     // answer the common "this stack authors nothing at this site" case with one
     // bit probe. FindSpecs() alone accounts for 10.7-14.1 s of ExpandArcs on a
@@ -101,14 +101,15 @@ auto Cache::Impl::Specs(uint32_t stack_idx,
       ++prof_path_filter_skips_;
       return empty_specs_;
     }
-    std::vector<SpecRef> refs = FindSpecs(layer_stacks[stack_idx], site);
+    auto &refs = m.scratch;
+    FindSpecs(layer_stacks[stack_idx], refs, site);
     if (refs.empty()) {
       // Negative result: share one empty vector instead of caching a key copy
       // per site. Callers only read the result, and a memo pointing here stays
       // valid for the lifetime of this Impl.
       return empty_specs_;
     }
-    return m.insert(site, h, std::move(refs));
+    return m.insert(h, refs);
   }
 
 auto Cache::Impl::BuildPathHashFilter(uint32_t stack_idx) const -> void {
@@ -147,12 +148,12 @@ auto Cache::Impl::BuildPathHashFilter(uint32_t stack_idx) const -> void {
     ++prof_path_filter_built_;
   }
 
-auto Cache::Impl::SpecsFor(const Src &s) const -> const std::vector<SpecRef> & {
+auto Cache::Impl::SpecsFor(const Src &s) const -> const SpecList & {
     if (s.specs_.p) return *s.specs_.p;
     // Known-empty (stamped by ExpandArcs when the source was expanded, or by a
     // previous resolution here): no site hash, no probe.
     if (s.spec_state.v == SpecState::kNone) return empty_specs_;
-    const std::vector<SpecRef> &r = Specs(s.stack_idx, s.site);
+    const SpecList &r = Specs(s.stack_idx, s.site);
     // A parallel-warm worker (an Impl seeded with source_seed_cache) also
     // reads Srcs that live in the MAIN Impl's cache. A memo written there
     // would point into this worker's spec cache, which is discarded after the
@@ -165,9 +166,9 @@ auto Cache::Impl::SpecsFor(const Src &s) const -> const std::vector<SpecRef> & {
     return r;
   }
 
-auto Cache::Impl::FindSpecs(const LayerStack &st,
-                                 const std::string &site) const -> std::vector<SpecRef> {
-    std::vector<SpecRef> refs;
+auto Cache::Impl::FindSpecs(const LayerStack &st, std::vector<SpecRef> &refs,
+                            const std::string &site) const -> void {
+    refs.clear();
     for (size_t i = 0; i < st.layers.size(); ++i) {
       const auto &lp = st.layers[i];
       // The string overload looks the path up directly; building a Path here
@@ -182,7 +183,6 @@ auto Cache::Impl::FindSpecs(const LayerStack &st,
         refs.push_back(std::move(r));
       }
     }
-    return refs;
   }
 
 
@@ -899,14 +899,13 @@ auto Cache::Impl::MergeSources(Impl &w, size_t seed_stack_count, size_t seed_poo
             const StackSpecCache &wcache = w.spec_cache_by_stack_[ws];
             const LayerStack &wst = w.layer_stacks[ws];
             const LayerStack &mst = layer_stacks[pairs[i].second];
-            const auto &wkeys = wcache.keys();
-            const auto &wvals = wcache.vals();
-            for (size_t k = 0; k < wkeys.size(); ++k) {
-              const std::string &site = wkeys[k];
-              const std::vector<SpecRef> &refs = wvals[k];
+            auto &remapped = mcache.scratch;
+            for (size_t k = 0; k < wcache.entry_count(); ++k) {
+              const std::string &site = wcache.key(static_cast<uint32_t>(k));
+              const SpecList &refs = wcache.values.lists[k];
               const uint64_t h = StackSpecCache::HashSite(site.data(), site.size());
               if (mcache.find(site, h)) continue;
-              std::vector<SpecRef> remapped;
+              remapped.clear();
               remapped.reserve(refs.size());
               for (const SpecRef &sr : refs) {
                 SpecRef r = sr;
@@ -923,7 +922,7 @@ auto Cache::Impl::MergeSources(Impl &w, size_t seed_stack_count, size_t seed_poo
                 }
                 remapped.push_back(std::move(r));
               }
-              mcache.insert(site, h, std::move(remapped));
+              mcache.insert(h, remapped);
             }
           }
         };
@@ -960,13 +959,15 @@ auto Cache::Impl::MergeSources(Impl &w, size_t seed_stack_count, size_t seed_poo
           // moves (and, bypassing the path filter, enlarges) the walk's work.
           if (T > 1 && s.stack_idx < spec_cache_by_stack_.size()) {
             StackSpecCache &sc = spec_cache_by_stack_[s.stack_idx];
-            if (std::vector<SpecRef> *v = sc.find(
+            if (const SpecList *v = sc.find(
                     s.site, StackSpecCache::HashSite(s.site.data(), s.site.size()))) {
               s.specs_.p = v;
               s.spec_state.v = v->empty() ? SpecState::kNone : SpecState::kSome;
             } else if (s.spec_state.v == SpecState::kUnknown &&
                        s.stack_idx < layer_stacks.size() &&
-                       FindSpecs(layer_stacks[s.stack_idx], s.site).empty()) {
+                       std::none_of(layer_stacks[s.stack_idx].layers.begin(),
+                                    layer_stacks[s.stack_idx].layers.end(),
+                                    [&](const auto &l) { return l->prim_at_path(s.site); })) {
               // Negative results are not cached; the layers' path lookups
               // are read-only, so resolve them here (in parallel) and stamp
               // the known-empty state SpecsFor would store.
@@ -1062,39 +1063,61 @@ auto Cache::Impl::MergeSources(Impl &w, size_t seed_stack_count, size_t seed_poo
 
 namespace lightusd {  namespace pcp {
 
-auto cache_detail::StackSpecCache::find(const std::string &site, uint64_t h)
-    -> std::vector<SpecRef> * {
-  const auto row = slots_.find(
-      h, [](const void *owner, uint32_t i, const void *key) -> int {
-        return static_cast<const StackSpecCache *>(owner)->keys_[i] ==
-               *static_cast<const std::string *>(key);
-      }, this, &site);
-  return row == UINT32_MAX ? nullptr : &vals_[row];
+auto cache_detail::SpecStore::append(const std::vector<SpecRef> &refs)
+    -> const SpecList & {
+  if (refs.empty()) std::terminate();  // Negative hits use empty_specs_.
+  SpecRef *dst;
+  if (refs.size() > kBlock) {
+    large.emplace_back(new SpecRef[refs.size()]);
+    large_bytes += refs.size() * sizeof(SpecRef);
+    dst = large.back().get();
+  } else {
+    if (refs.size() > kBlock - used) {
+      blocks.emplace_back();
+      used = 0;
+    }
+    dst = blocks[blocks.size() - 1].data() + used;
+    used += refs.size();
+  }
+  std::copy(refs.begin(), refs.end(), dst);
+  lists.emplace_back(SpecList{dst, refs.size()});
+  return lists[lists.size() - 1];
 }
 
-auto cache_detail::StackSpecCache::insert(const std::string &site, uint64_t h,
-                               std::vector<SpecRef> &&v) -> std::vector<SpecRef> & {
-    const uint32_t vi = static_cast<uint32_t>(vals_.size());
-    keys_.emplace_back(site);
-    vals_.emplace_back(std::move(v));
-    slots_.assign(h, vi);
-    return vals_[vi];
-  }
+size_t cache_detail::SpecStore::bytes() const {
+  return lists.bytes() + blocks.bytes() + large_bytes +
+         large.capacity() * sizeof(large[0]);
+}
 
-auto cache_detail::StackSpecCache::clear() -> void {
-    slots_.clear();
-    keys_.clear();
-    vals_.clear();
-  }
+auto cache_detail::StackSpecCache::find(const std::string &site, uint64_t h) const
+    -> const SpecList * {
+  const auto row = slots_.find(
+      h, [](const void *owner, uint32_t i, const void *key) -> int {
+        return static_cast<const StackSpecCache *>(owner)->key(i) ==
+               *static_cast<const std::string *>(key);
+      }, this, &site);
+  return row == UINT32_MAX ? nullptr : &values.lists[row];
+}
 
-auto cache_detail::StackSpecCache::take_values()
-    -> std::deque<std::vector<SpecRef>> {
-    std::deque<std::vector<SpecRef>> values;
-    values.swap(vals_);
-    slots_ = {};
-    std::deque<std::string>().swap(keys_);
-    return values;
-  }
+auto cache_detail::StackSpecCache::insert(uint64_t h,
+    const std::vector<SpecRef> &refs) -> const SpecList & {
+  const auto row = static_cast<uint32_t>(entry_count());
+  const auto &result = values.append(refs);
+  slots_.assign(h, row);
+  return result;
+}
+
+void cache_detail::StackSpecCache::clear() {
+  slots_.clear();
+  scratch.clear();
+  values = {};
+}
+
+auto cache_detail::StackSpecCache::take_values() -> SpecStore {
+  slots_ = {};
+  std::vector<SpecRef>().swap(scratch);
+  return std::exchange(values, SpecStore{});
+}
 
 namespace cache_detail {
 size_t CompactOpinionSources(std::vector<Src> &sources) {

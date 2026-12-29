@@ -11,7 +11,9 @@
   // has fixed every prim's index/parent/child-order. Writes only into `out`
   // (and interns property names into the shared, locked PropNameTable), so
   // distinct slots fill concurrently without interfering.
-  void ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out);
+  void ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out,
+                       const OpinionRows *rows = nullptr, size_t start = 0,
+                       size_t count = 0);
 
   // Resolved `active` for a prim's sources: strongest authored opinion wins
   // (fill-absent, mirroring ComposeOpinions' metadata merge — a selected

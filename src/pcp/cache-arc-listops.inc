@@ -18,4 +18,4 @@
   // authoring-layer-id) pairs so relative reference/payload asset paths can be
   // anchored to the layer that authored them.
   std::vector<std::pair<std::string, std::string>> MergeArcField(
-      const std::vector<SpecRef> &specs, ArcSel f) const ;
+      const SpecList &specs, ArcSel f) const ;

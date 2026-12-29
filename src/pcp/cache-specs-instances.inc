@@ -18,7 +18,7 @@
   // (stack_idx, site) struct key deep-copied the site string into the key on
   // every call — hits included.) Stable element addresses: the per-stack caches
   // live in a deque (growing it never relocates an in-use cache) and
-  // StackSpecCache stores its values in a deque (append never moves), so a
+  // StackSpecCache stores its values in pinned blocks (append never moves), so a
   // recursive insert during expansion never dangles an outer reference.
   // Results depend only on layer contents, which change solely on
   // InvalidateLayer -> the cache is cleared there (Invalidate(prim) leaves
@@ -38,21 +38,22 @@
   // Shared empty result for sites with no authored spec. Most composed prims
   // do not exist in most contributing layers, and caching a negative result
   // would store one key copy per (stack, site) for nothing.
-  mutable std::vector<SpecRef> empty_specs_;
+  mutable SpecList empty_specs_;
 
   // Read-only spec resolution for threads of the parallel structure walk:
   // while a thread has a store installed, Specs() never inserts into the
   // shared caches or builds a filter (a miss is resolved into the store) and
   // SpecsFor() writes no memo.
   struct SpecReadOnlyStore {
-    std::deque<std::vector<SpecRef>> vals;
+    SpecStore vals;
+    std::vector<SpecRef> scratch;
   };
   static SpecReadOnlyStore *&SpecReadOnlyTLS() {
     static thread_local SpecReadOnlyStore *store = nullptr;
     return store;
   }
 
-  const std::vector<SpecRef> &Specs(uint32_t stack_idx,
+  const SpecList &Specs(uint32_t stack_idx,
                                     const std::string &site) const ;
   // Build (or disable) the per-stack path filter from `layer_stacks[stack_idx]`.
   void BuildPathHashFilter(uint32_t stack_idx) const ;
@@ -63,14 +64,14 @@
   // only the first pays the site-string hash. The memo self-resets on any Src
   // copy/move (see SpecsMemo in cache.cc), so child-build/worker-seed/merge
   // copies can never carry a stale or cross-Impl pointer.
-  const std::vector<SpecRef> &SpecsFor(const Src &s) const ;
+  const SpecList &SpecsFor(const Src &s) const ;
   // pxr-style spelling of a site in `stack`'s namespace for diagnostics:
   // a variant-content site `/__self__/child` becomes `/Owner{set=name}child`
   // (owner resolved through nested variant-content stacks). Non-variant
   // stacks return `site` unchanged. Iterative; a malformed owner chain stops
   // at the depth limit.
   std::string SpellSitePath(uint32_t stack, const std::string &site) const;
-  std::vector<SpecRef> FindSpecs(const LayerStack &st,
+  void FindSpecs(const LayerStack &st, std::vector<SpecRef> &refs,
                                  const std::string &site) const ;
 
 

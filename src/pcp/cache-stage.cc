@@ -226,10 +226,9 @@ struct InstanceIndexLookup {
 class Cache::Impl::DeferredFiller final : public PrimFiller {
  public:
   Impl *impl = nullptr;
-  std::vector<std::deque<std::vector<SpecRef>>> fill_specs;
+  std::vector<SpecStore> fill_specs;
   SourceRows fill_sources;
   std::vector<const std::vector<Src> *> srcs;     // by prim index
-  std::vector<const std::vector<Src> *> shared;   // sorted; kept after a fill
   bool release = false;
   struct Fixup {
     bool prototype = false;
@@ -243,7 +242,7 @@ class Cache::Impl::DeferredFiller final : public PrimFiller {
     const std::vector<Src> *s = index < srcs.size() ? srcs[index] : nullptr;
     if (s) {
       impl->ComposeOpinions(*s, ps);
-      if (release && !std::binary_search(shared.begin(), shared.end(), s))
+      if (release && !s->empty() && s->front().fill_uses != 2)
         std::vector<Src>().swap(*const_cast<std::vector<Src> *>(s));
     }
     auto it = fixups.find(index);
@@ -392,23 +391,37 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
     // not their lookup keys: keep those vectors address-stable while freeing
     // the large path-key/hash index before it overlaps the finished stage.
     // Prime every spec memo before discarding its lookup index. The fill
-    // reads only these resolved vectors; keeping their deque storage in a
-    // separate owner lets the large path keys and hash tables die first.
+    // reads only these resolved vectors; keeping their pinned blocks in a
+    // separate owner lets the hash tables die first.
     // Declare this owner before fill_sources so source memos die first too.
     // Runs once the walk has committed every prim: right before the parallel
     // walk materializes its PrimSpecs (so the freed sources do not overlap
     // them), else at the start of the fill.
-    std::vector<std::deque<std::vector<SpecRef>>> fill_specs;
+    std::vector<SpecStore> fill_specs;
     SourceRows fill_sources;
-    std::vector<const std::vector<Src> *> shared_fill_sources;
+    std::vector<OpinionRows> batches;
+    size_t opinion_batch = 1;
     bool fill_prepared = false;
     auto prepare_fill = [&]() {
       if (fill_prepared) return;
       fill_prepared = true;
+      int workers = 1;
+#if defined(LIGHTUSD_ENABLE_THREAD)
+      workers = options.num_threads < 0
+          ? static_cast<int>(std::thread::hardware_concurrency()) : options.num_threads;
+      workers = std::max(1, std::min(workers, kMaxExecutionThreads));
+#endif
+      opinion_batch = options.opinion_batch_size
+          ? std::min(options.opinion_batch_size, std::max<size_t>(1, fill_.size()))
+          : std::max<size_t>(1, fill_.size() / (size_t(workers) * 32));
       if (options.release_build_sources) {
         for (const auto &record : fill_) {
-          if (!record.second) continue;
-          for (const Src &source : *record.second) {
+          if (!record.sources) continue;
+          if (!record.sources->empty()) {
+            auto &uses = record.sources->front().fill_uses;
+            if (uses < 2) ++uses;
+          }
+          for (const Src &source : *record.sources) {
             if (!source.variant && !source.suppress_site_specs) SpecsFor(source);
           }
         }
@@ -418,179 +431,58 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
         }
         fill_sources = sources_cache.take_values();
 
-        // Namespace, activation and instance keys are final. ComposeOpinions
-        // skips empty/suppressed sources, so their strings and vector capacity
-        // need not overlap the output's property storage. Retire lookup keys
-        // first: some keys borrowed the first Src's site, which can move here.
-        const auto compact_start = std::chrono::steady_clock::now();
-        size_t discarded = 0, vector_bytes_released = 0;
-        // Records may share one source vector; compact each distinct vector
-        // once (a second pass over a compacted vector removes nothing, so the
-        // result and the counts are unchanged). Distinct vectors are
-        // independent, so the drop -- ~90M Src destructors on a full-LOD
-        // stage, each a string free and shared_ptr releases -- runs in
-        // parallel.
-        std::vector<std::vector<Src> *> compact_targets;
-        compact_targets.reserve(fill_.size());
-        for (const auto &record : fill_) {
-          if (record.second)
-            compact_targets.push_back(const_cast<std::vector<Src> *>(record.second));
-        }
-        const auto pointer_sort_start = options.enable_timing
-                                           ? std::chrono::steady_clock::now()
-                                           : std::chrono::steady_clock::time_point{};
-        const size_t sort_n = compact_targets.size();
-        int sort_threads = options.num_threads;
-#if defined(LIGHTUSD_ENABLE_THREAD)
-        if (sort_threads < 0)
-          sort_threads = static_cast<int>(std::thread::hardware_concurrency());
-#else
-        sort_threads = 1;
-#endif
-        sort_threads = std::max(1, std::min(sort_threads, 32));
-        size_t sort_runs = 1;
-        while (sort_runs * 2 <= static_cast<size_t>(sort_threads) &&
-               sort_runs * 2 <= sort_n / 65536)
-          sort_runs *= 2;
-        const auto ptr_less = std::less<const std::vector<Src> *>{};
-#if defined(LIGHTUSD_ENABLE_THREAD)
-        if (sort_runs >= 2) {
-          std::vector<size_t> bounds(sort_runs + 1);
-          for (size_t t = 0; t <= sort_runs; ++t)
-            bounds[t] = sort_n * t / sort_runs;
-          auto sort_chunk = [&](size_t t) {
-            std::sort(compact_targets.begin() + bounds[t],
-                      compact_targets.begin() + bounds[t + 1], ptr_less);
-          };
-          std::vector<std::thread> pool;
-          pool.reserve(sort_runs - 1);
-          for (size_t t = 1; t < sort_runs; ++t)
-            pool.emplace_back([&, t] { sort_chunk(t); });
-          sort_chunk(0);
-          for (std::thread &th : pool) th.join();
-
-          std::vector<std::vector<Src> *> scratch(sort_n);
-          std::vector<size_t> next_bounds;
-          auto *src = &compact_targets;
-          auto *dst = &scratch;
-          while (sort_runs > 1) {
-            const size_t merged_runs = (sort_runs + 1) / 2;
-            next_bounds.resize(merged_runs + 1);
-            for (size_t t = 0; t < merged_runs; ++t)
-              next_bounds[t] = bounds[2 * t];
-            next_bounds[merged_runs] = sort_n;
-            auto merge_pair = [&](size_t t) {
-              const size_t lo = bounds[2 * t];
-              const size_t mid = bounds[std::min(2 * t + 1, sort_runs)];
-              const size_t hi = bounds[std::min(2 * t + 2, sort_runs)];
-              if (mid == hi) {
-                std::copy(src->begin() + lo, src->begin() + hi,
-                          dst->begin() + lo);
-              } else {
-                std::merge(src->begin() + lo, src->begin() + mid,
-                           src->begin() + mid, src->begin() + hi,
-                           dst->begin() + lo, ptr_less);
+        // A shared vector stays read-only until the final owner dies. Unique
+        // vectors can be retired independently without sorting their addresses.
+        // Preview and deferred consumers still use the full source interface.
+        const bool seal = !preview_callback && !options.defer_opinion_fill;
+        const size_t n = fill_.empty() ? 0 : 1 + (fill_.size() - 1) / opinion_batch;
+        if (seal) batches.resize(n);
+        auto compact = [&](size_t lo, size_t hi) {
+          for (size_t k = lo; k < hi; ++k) {
+            const size_t end = std::min(fill_.size(), (k + 1) * opinion_batch);
+            for (size_t i = k * opinion_batch; i < end; ++i) {
+              auto &record = fill_[i];
+              if (!record.sources || record.sources->empty() ||
+                  record.sources->front().fill_uses != 1) continue;
+              auto &sources = *const_cast<std::vector<Src> *>(record.sources);
+              // A site without a spec can still introduce ancestor clips.
+              if (std::any_of(sources.begin(), sources.end(), [&](const Src &s) {
+                    return layer_stacks[s.stack_idx].has_value_clips;
+                  })) continue;
+              if (!seal || sources.size() > UINT32_MAX - batches[k].size() ||
+                  std::any_of(sources.begin(), sources.end(), [](const Src &s) {
+                    return s.variant || (!s.suppress_site_specs &&
+                        s.spec_state.v != SpecState::kNone && !s.specs_.p);
+                  })) {
+                CompactOpinionSources(sources);
+                continue;
               }
-            };
-            pool.clear();
-            pool.reserve(merged_runs > 0 ? merged_runs - 1 : 0);
-            for (size_t t = 1; t < merged_runs; ++t)
-              pool.emplace_back([&, t] { merge_pair(t); });
-            merge_pair(0);
-            for (std::thread &th : pool) th.join();
-            std::swap(src, dst);
-            bounds.swap(next_bounds);
-            sort_runs = merged_runs;
-          }
-          if (src != &compact_targets) compact_targets.swap(scratch);
-        } else
-#endif
-        {
-          std::sort(compact_targets.begin(), compact_targets.end(), ptr_less);
-        }
-        size_t unique_targets = 0;
-        for (size_t i = 0; i < compact_targets.size();) {
-          size_t j = i + 1;
-          while (j < compact_targets.size() &&
-                 compact_targets[j] == compact_targets[i])
-            ++j;
-          if (j - i > 1) shared_fill_sources.push_back(compact_targets[i]);
-          compact_targets[unique_targets++] = compact_targets[i];
-          i = j;
-        }
-        compact_targets.resize(unique_targets);
-        const double pointer_sort_ms = options.enable_timing
-            ? std::chrono::duration<double, std::milli>(
-                  std::chrono::steady_clock::now() - pointer_sort_start).count()
-            : 0.0;
-        const size_t compact_target_count = compact_targets.size();
-        auto compact_range = [&](size_t lo, size_t hi, size_t *removed_out,
-                                 size_t *bytes_out) {
-          size_t removed_sum = 0, bytes_sum = 0;
-          for (size_t i = lo; i < hi; ++i) {
-            std::vector<Src> &sources = *compact_targets[i];
-            const size_t before_capacity = sources.capacity();
-            // A source without a child spec may still contribute ancestor
-            // clips at this strength. Keep it until opinion composition.
-            const bool inherited_clips = std::any_of(
-                sources.begin(), sources.end(), [&](const Src& source) {
-                  return layer_stacks[source.stack_idx].has_value_clips;
-                });
-            if (inherited_clips) continue;
-            const size_t removed = CompactOpinionSources(sources);
-            if (removed) {
-              removed_sum += removed;
-              if (before_capacity > sources.capacity())
-                bytes_sum += (before_capacity - sources.capacity()) * sizeof(Src);
+              auto &rows = batches[k];
+              const auto start = static_cast<uint32_t>(rows.size());
+              for (const Src &s : sources) {
+                if (!s.suppress_site_specs && s.specs_.p && !s.specs_.p->empty())
+                  rows.emplace_back(s);
+              }
+              record.count = static_cast<uint32_t>(rows.size() - start);
+              if (record.count) record.start = start;
+              std::vector<Src>().swap(sources);
             }
           }
-          *removed_out = removed_sum;
-          *bytes_out = bytes_sum;
         };
 #if defined(LIGHTUSD_ENABLE_THREAD)
-        int compact_threads = options.num_threads;
-        if (compact_threads < 0)
-          compact_threads = static_cast<int>(std::thread::hardware_concurrency());
-        compact_threads = std::max(1, std::min(compact_threads, kMaxExecutionThreads));
-        if (compact_threads > 1 && compact_targets.size() >= 65536) {
-          const size_t nt = static_cast<size_t>(compact_threads);
-          std::vector<size_t> rem(nt, 0), bytes(nt, 0);
+        if (workers > 1 && fill_.size() >= 65536) {
           std::vector<std::thread> pool;
-          pool.reserve(nt);
-          const size_t n = compact_targets.size();
-          for (size_t t = 0; t < nt; ++t) {
-            pool.emplace_back([&, t] {
-              compact_range(n * t / nt, n * (t + 1) / nt, &rem[t], &bytes[t]);
-            });
-          }
-          for (std::thread &th : pool) th.join();
-          for (size_t t = 0; t < nt; ++t) {
-            discarded = safe::saturating_add(discarded, rem[t]);
-            vector_bytes_released =
-                safe::saturating_add(vector_bytes_released, bytes[t]);
-          }
+          const size_t nt = std::min(n, static_cast<size_t>(workers));
+          for (size_t t = 0; t < nt; ++t)
+            pool.emplace_back(compact, n * t / nt, n * (t + 1) / nt);
+          for (auto &thread : pool) thread.join();
         } else
 #endif
-        {
-          compact_range(0, compact_targets.size(), &discarded,
-                        &vector_bytes_released);
-        }
-        std::vector<std::vector<Src> *>().swap(compact_targets);
-        // ~10 M inert sources were just freed; return their pages before the
-        // PrimSpecs and opinions are built on top (allocators otherwise keep
-        // them for seconds, through the composition peak).
+        compact(0, n);
+        if (seal && std::all_of(fill_.begin(), fill_.end(),
+                                [](const FillRecord &r) { return r.count != 0; }))
+          fill_sources = {};
         if (trimmer_) trimmer_->Request();
-        if (options.enable_timing) {
-          const double compact_ms =
-              std::chrono::duration<double, std::milli>(
-                  std::chrono::steady_clock::now() - compact_start).count();
-          LIGHTUSD_LOG_I("[next_fill] discarded_sources=" + UIntToStr(discarded) +
-              " source_vector_bytes_released=" + UIntToStr(vector_bytes_released) +
-              " compact_targets=" + UIntToStr(compact_target_count) +
-              " shared_vectors=" + UIntToStr(shared_fill_sources.size()) +
-              " pointer_sort=" + FormatMilliseconds(pointer_sort_ms) + "ms" +
-              " compact=" + FormatMilliseconds(compact_ms) + "ms");
-        }
       }
     };
     fill_.clear();
@@ -680,29 +572,20 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
         deferred->fill_specs = std::move(fill_specs);
         deferred->fill_sources = std::move(fill_sources);
         deferred->srcs.assign(out->prim_count(), nullptr);
-        std::vector<const std::vector<Src> *> seen;
-        seen.reserve(fill_.size());
         for (const auto &record : fill_) {
-          if (record.first < deferred->srcs.size())
-            deferred->srcs[record.first] = record.second;
-          if (record.second) seen.push_back(record.second);
-        }
-        std::sort(seen.begin(), seen.end());
-        for (size_t i = 1; i < seen.size(); ++i) {
-          if (seen[i] == seen[i - 1] && (deferred->shared.empty() ||
-                                         deferred->shared.back() != seen[i]))
-            deferred->shared.push_back(seen[i]);
+          if (record.prim < deferred->srcs.size())
+            deferred->srcs[record.prim] = record.sources;
         }
       } else
 #endif
-      FillOpinions(out.get(), shared_fill_sources);
-      std::vector<std::pair<uint32_t, const std::vector<Src>*>>().swap(fill_);
+      FillOpinions(out.get(), opinion_batch, batches);
+      std::vector<FillRecord>().swap(fill_);
       // Drop any newly resolved entries as before. The transferred vectors
       // (including shared ones that FillOpinions could not drain) die here.
       if (options.release_build_sources) sources_cache.clear();
       // (Destruction order of the two owners, as when they were locals here.)
       SourceRows().swap(fill_sources);
-      std::vector<std::deque<std::vector<SpecRef>>>().swap(fill_specs);
+      std::vector<SpecStore>().swap(fill_specs);
     }
     const FaultCounters fault_fill1 = ReadFaultCounters(options.host_services);
     const auto fill_t1 = std::chrono::steady_clock::now();

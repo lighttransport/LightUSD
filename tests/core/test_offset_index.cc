@@ -63,15 +63,34 @@ static void TestBuilder() {
 
 static void TestStackCache() {
   pcp::cache_detail::StackSpecCache cache;
-  auto* first = &cache.insert("first", 7, {});
-  for (int i = 0; i < 256; ++i) cache.insert(std::to_string(i), 7, {});
-  assert(cache.find("first", 7) == first);
-  assert(!cache.find("absent", 7));
+  using namespace pcp::cache_detail;
+  std::deque<PrimSpec> prims;
+  auto insert = [&](const std::string &path, size_t count) {
+    prims.emplace_back("P");
+    prims.back().set_path(Path(path));
+    std::vector<SpecRef> refs(count);
+    for (size_t i = 0; i < count; ++i) {
+      refs[i].spec = &prims.back();
+      refs[i].layer_offset.offset = static_cast<double>(i);
+    }
+    return &cache.insert(7, refs);  // Force collisions across every block.
+  };
+  const auto *first = insert("/First", 1);
+  const auto *full = insert("/Full", SpecStore::kBlock);
+  const auto *large = insert("/Large", SpecStore::kBlock + 1);
+  for (int i = 0; i < 256; ++i) insert("/P" + std::to_string(i), 3);
+  assert(cache.find("/First", 7) == first);
+  assert(cache.find("/Full", 7) == full);
+  assert(cache.find("/Large", 7) == large);
+  assert(!cache.find("/Absent", 7));
   auto pinned = cache.take_values();
-  assert(&pinned.front() == first);
-  assert(!cache.find("first", 7));
-  assert(cache.slots_.bytes() == 0);
-  cache.insert("again", 7, {});
+  assert(&pinned.lists[0] == first);
+  assert(!cache.find("/First", 7));
+  assert(cache.slots_.bytes() == 0 && cache.values.bytes() == 0);
+  insert("/Again", 1);
+  assert(full->rbegin()->layer_offset.offset == SpecStore::kBlock - 1);
+  assert((*large)[SpecStore::kBlock].layer_offset.offset == SpecStore::kBlock);
+  assert(first->front().spec == &prims.front());
   assert(cache.entry_count() == 1);
 }
 

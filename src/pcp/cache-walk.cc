@@ -549,7 +549,7 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
                                   std::make_move_iterator(rec.items.end()))
                 .swap(rec.items);
           }
-          store.vals.clear();
+          store.vals = {};
           pause.Leave();
           rec.done.store(true, std::memory_order_seq_cst);
           if (commit_waiting.load(std::memory_order_seq_cst)) {
