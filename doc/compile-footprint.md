@@ -124,10 +124,10 @@ product and the Three.js application are outside this distribution.
 
 | MinSizeRel, no LTO | WASM32 | Memory64 |
 | --- | ---: | ---: |
-| Intermediate object text and data | 8,946,268 | 9,476,278 |
-| Four linked WASM binaries | 4,151,845 | 4,638,355 |
-| Six JS entry points plus WASM | 4,788,037 | 5,289,809 |
-| JS and WASM individually gzipped | 1,809,667 | 1,886,997 |
+| Intermediate object text and data | 8,913,607 | 9,442,182 |
+| Four linked WASM binaries | 4,130,046 | 4,614,002 |
+| Six JS entry points plus WASM | 4,766,238 | 5,265,456 |
+| JS and WASM individually gzipped | 1,799,817 | 1,878,035 |
 
 The core and validator JS entry points import the Tydra factory. Each call
 gets a fresh heap and its own C11 handle table. The entry points select
@@ -150,8 +150,8 @@ The C11 offset index stores a 32-bit tag and a 32-bit row. Layer builders,
 ordered sibling lookups, time-sample deduplication, PCP batch spines, instance
 flattening and stack spec caches compare the original key on a tag match.
 Owners must erase changing keys before mutation and rebuild after reordering
-rows. Reallocating a prim vector preserves its row numbers. PCP keeps resolved
-spec vectors in a deque so source references survive index growth and retirement.
+rows. Reallocating a prim vector preserves its row numbers. PCP pins resolved
+spec lists in blocks so source references survive index growth and retirement.
 
 Compared with `69b1687a9`, the same MinSizeRel targets measured the following
 changes with `scripts/compile-footprint.py`.
@@ -271,3 +271,106 @@ The serial stage saves about 7.1%. Peak RSS changed by less than 1% in
 either mode. These timings depend on host load and parallelism. For a
 smaller serialized test, tile C alone produced 162,533,652 bytes of
 flattened USDA with identical baseline serial and updated parallel output.
+
+### PCP opinion storage
+
+Within each layer stack, a positive lookup now points to a stable row in
+the C11 row store. Its first spec supplies the exact path for collision
+checks. Lists of up to 32 specs fit in a single block. Longer lists have
+dedicated storage. The lookup index can be destroyed before opinion fill.
+
+When composition releases build sources, the first source tracks whether
+one or multiple output prims use the list. This eliminates the pointer
+sort and merge buffers. Ordinary unique lists become batch-local rows
+with 32-bit stack and mapping IDs. Workers discard their rows after each
+batch. Shared lists, variants, inherited clips, preview and deferred fills
+keep the source representation they need. The mutable namespace walk still
+uses source vectors.
+
+Against `83732d6c0`, five alternating Linux Clang MinSizeRel runs per
+configuration gave these medians, excluding output writing. The first
+runs overlapped other validation work. Small time differences may reflect
+host load.
+
+| Scene and mode | Before ms | After ms | Before peak KiB | After peak KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Caldera serial | 3,279 | 3,088 | 274,156 | 271,992 |
+| Caldera automatic | 1,014 | 924 | 282,184 | 278,700 |
+| Moana Bay Cedar serial | 2,398 | 2,463 | 397,304 | 395,040 |
+| Moana Bay Cedar automatic | 1,640 | 1,702 | 351,552 | 355,912 |
+
+The retained stage estimates were unchanged. Both scenes produced identical
+flattened files across the baseline, native serial and automatic modes,
+WASM32 and Memory64. Bay Cedar has 31,255 prims and 624,028 properties.
+Its serial stage estimates were 152,898,860 bytes native, 122,307,567 bytes
+on WASM32 and 152,036,030 bytes on Memory64. Node reported 332,857,344
+and 429,719,552 bytes of linear memory respectively.
+
+| Target | PCP object bytes before | PCP object bytes after | All compact WASM bytes after | Including JS |
+| --- | ---: | ---: | ---: | ---: |
+| Native | 1,202,432 | 1,189,394 | — | — |
+| WASM32 | 769,222 | 761,130 | 4,150,449 | 4,786,641 |
+| Memory64 | 806,537 | 797,911 | 4,636,986 | 5,288,440 |
+
+Object bytes sum text and data for the PCP target before linking. The
+compact distributions saved 1,396 and 1,369 bytes respectively after linking.
+
+### Crate text tables and list encoding
+
+The serial writer and each worker use the same pair of C11 offset indexes.
+The first maps token text to a token row, checking the full text on tag
+collisions. The second maps a local token row to a string row. String
+events borrow the token bytes until ordered commit. Local rows acquire
+their phase base when emitted, so worker IDs remain independent of commit
+order. The prepared plan keeps its existing event format.
+
+One list encoder now handles references, payloads, inheritance, specializes,
+tokens and strings. The encoder and worker ID remapper share the Crate run
+order. The compact MinSizeRel link also merges similar functions and folds
+duplicate code with Binaryen. Function reordering was tested separately.
+It reduced raw size but increased gzip size, so it is omitted.
+
+| Measurement in bytes | Before writer changes | After writer changes | With compact link passes |
+| --- | ---: | ---: | ---: |
+| Native writer objects | 385,233 | 374,167 | — |
+| WASM32 writer objects | 317,810 | 310,571 | 310,571 |
+| Memory64 writer objects | 332,292 | 324,729 | 324,729 |
+| WASM32 including JS | 4,786,641 | 4,784,888 | 4,780,782 |
+| Memory64 including JS | 5,288,440 | 5,286,059 | 5,281,291 |
+| WASM32 including JS, gzip | 1,809,468 | 1,809,045 | 1,806,403 |
+| Memory64 including JS, gzip | 1,886,751 | 1,886,433 | 1,883,255 |
+
+The baseline includes the PCP changes above. Object totals cover
+`crate-writer*.cc` only. Distribution totals cover all compact modules for
+one ABI. Rewriting the flattened public scenes produced byte-identical USDC
+files before and after these changes.
+
+## Linked function sizes and shared sorting
+
+For a local profiling build, add `-DCMAKE_EXE_LINKER_FLAGS=--emit-symbol-map`
+to the compact Emscripten configuration. Keep the matching JS symbol map
+beside the linked binary and out of the distribution. With WABT installed,
+run this command with `out` set to the output directory.
+
+```sh
+python3 scripts/compile-footprint.py "$out" \
+  --wasm-functions "$out/lightusd_tydra.wasm" > "$out/functions.json"
+```
+
+Rows are sorted by encoded body length. Unmapped functions have a null name.
+Inlining and function merging affect attribution. Body totals exclude data,
+section headers and other module overhead.
+
+| Bytes | Before shared sorting | After |
+| --- | ---: | ---: |
+| Native object text and data | 13,021,717 | 12,993,459 |
+| WASM32 Tydra function bodies | 3,148,659 | 3,132,602 |
+| Memory64 Tydra function bodies | 3,495,711 | 3,478,256 |
+| WASM32 compact distribution | 4,780,782 | 4,764,692 |
+| Memory64 compact distribution | 5,281,291 | 5,263,804 |
+
+Clip keys, PCP expression variables, skin influences, diagnostics and web
+primvars share one C11 sort. C++ callbacks compare and swap typed elements.
+Rotating runs keeps the merge stable without heap scratch space. Worst-case
+swap count is O(n log² n), so benchmark large or expensive rows before
+extending this to other sorts.

@@ -194,6 +194,12 @@ retirement, stale/wrong-class calls, explicit disposal, argument validation,
 numeric/Unicode JSON fidelity, and malformed validation options. Run it on both
 wasm32 and memory64 after changing the C dispatch or post-JS wrapper.
 
+`tests/core-tydra-feature.test.mjs` checks a scene whose source fits a 1 MiB
+limit but whose generated spheres exceed it. A failed full render load must
+return an error, release the staged scene and allow a retry with more memory.
+`tests/core-c-dispatch.test.mjs` also checks mesh-only loading, which defers
+the geometry budget check until the caller requests a view.
+
 `tests/core-mesh-budget-cache.test.mjs` compares scoped memory headroom to a
 fresh Stage scan after limit changes, asset updates, retained USDC export and
 forced heap growth. It also checks that owned mesh points survive growth.

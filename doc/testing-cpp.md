@@ -7196,3 +7196,116 @@ em++ -std=c++17 -Oz -msimd128 -fno-rtti -fno-exceptions -Isrc \
   -llightusd_core -llightusd_obj_import -llightusd_core_c -o "$d/bench_storage.js"
 tests/core/run-caldera-storage.sh "$CALDERA_ROOT" "$d/bench_storage.js"
 ```
+
+### PCP opinion storage and Moana regression
+
+`core_test_offset_index` forces hash collisions and checks pinned spec lists
+through block growth, oversized lists, cache retirement and reuse.
+`core_test_pcp_parallel` compares retained sources with packed opinion
+batches of 1, 17, 513 and 65,536 records, including layer retirement.
+The Lean and Rocq models in `tests/formal/ComponentBoundaries.*` cover
+block bounds, exclusive use and strongest authored scalar opinions.
+
+For a second public scene, use the USD edition of Disney's Moana Island
+scene. Set `MOANA_ROOT` to the extracted directory containing `usd`.
+Use a scratch directory with about 1.3 GB free for all four outputs.
+The example assumes the Node benchmarks above are available for both ABIs.
+
+```sh
+scene="$MOANA_ROOT/usd/elements/isBayCedarA1/element.usda"
+bench=build_ninja/src/bench_composed_storage
+out=$(mktemp -d)
+"$bench" "$scene" serial "$out/serial.usda"
+"$bench" "$scene" auto "$out/auto.usda"
+cmp "$out/serial.usda" "$out/auto.usda"
+for abi in 32 64; do
+  node "web/build_ninja/compact$abi/bench_storage.js" "$scene" serial "$out/$abi.usda"
+  cmp "$out/serial.usda" "$out/$abi.usda"
+done
+```
+
+Expect zero warning bytes and 310,945,025 bytes of flattened USDA for the
+tested scene. Record peak RSS in separate runs without writing USDA.
+See [PCP opinion storage](compile-footprint.md#pcp-opinion-storage) for
+the comparison with Caldera.
+
+### Crate text table and list regression
+
+`core_test_usdc_writer` writes 8,201 prims with shared token and string
+text. It compares the serial output to two writes through a four-thread
+writer and reloads both token and string list edits from the last partial
+chunk. The Lean and Rocq models in `tests/formal/ComponentBoundaries.*`
+check all 32 combinations of non-explicit flags plus explicit clear and
+explicit items in Crate wire order.
+
+For the public scenes above, save the flattened serial USDA from each scene
+as `caldera.usda` and `cedar.usda` in a scratch directory. Use absolute
+paths to the baseline and candidate executables in `BEFORE` and `AFTER`.
+
+```sh
+for scene in caldera cedar; do
+  "$BEFORE" --rewrite-layer -o "$scene-before.usdc" "$scene.usda"
+  "$AFTER" --rewrite-layer -o "$scene-after.usdc" "$scene.usda"
+  cmp "$scene-before.usdc" "$scene-after.usdc" || exit 1
+done
+```
+
+The tested Caldera output was 51,215,340 bytes and Bay Cedar was
+60,300,076 bytes. Both writers reported two preserved `targetChildren`
+metadata warnings when parsing Bay Cedar.
+
+### Stable ordering and large USDC conversion
+
+`core_test_stable_sort` compares the shared sort with `std::stable_sort`
+over repeated keys, interleaved runs and insertion threshold sizes. It also
+checks move-only ownership. The AOUSD and Tydra suites cover equal-time clip
+keys and equal skin weights at the influence cutoff. The ComponentBoundaries
+Lean and Rocq models check the merge rotation and split arithmetic.
+
+For a trusted large flattened USDC fixture, the core benchmark can set the
+input and cumulative Crate allocation limits together, in MiB.
+
+```sh
+build_ninja/ref-graph/bench_tydra_render --core-only --scene "$scene" \
+  --crate-memory-mib 2048 --threads 1 --iters 3 --json
+```
+
+The limit applies to loading. It does not cap process RSS. Omitting the flag
+keeps the library defaults. The thread count controls conversion only.
+Check the exit status before comparing timings or hashes. When the USDC
+reader exhausts its cumulative allocation budget during lazy decoding, load
+can succeed and conversion then returns `OperationStatus::ResourceLimit`.
+Reopen the source with a suitable bounded budget before retrying. Increasing
+only the converter limit cannot replenish an existing reader budget.
+
+On the flattened Caldera and Moana Bay Cedar fixtures the default budget
+previously produced partial scenes. Both now fail explicitly at that budget.
+With 2048 MiB the fixtures produced 28,702 and 31,175 meshes respectively.
+
+### Conversion failure under memory pressure
+
+`core_test_tydra` writes a small compressed USDC with 16,384 triangles.
+It checks that a successful open followed by failed lazy decoding rejects
+retained conversion, aborts a started stream exactly once, and preserves
+the previous revision on direct and prepared mesh updates. It also checks
+converter reuse after a fresh load, output chunk exhaustion, skipped
+meshes, and point-instance draw and clone limits. The Lean and Rocq
+ComponentBoundaries models check that a worker's resource failure takes
+precedence over decode errors independent of worker completion order.
+
+Treat a failed retained result as diagnostic data only. The scene may still
+contain completed resources and per-prim diagnostics. Streaming consumers
+must discard staged data on `AbortScene`. Explicitly skipped geometry and
+ordinary unsupported-prim warnings keep their existing behavior.
+
+For individual prim conversion, check the boolean return value before using
+the output. `GetLastIndividualStatus()` distinguishes a resource limit from
+an unsupported prim. `GetLastError()` describes a failed lazy read. Call
+`BeginOperation()` when starting an independent batch. An application that
+installs its own `ScopedChunkAllocationBudget` supplies the chunk budget for
+that scope. Otherwise the converter shares its configured budget across
+individual calls in the batch.
+
+`core_test_render_session_c` checks that a one-byte geometry limit returns
+`LIGHTUSD_ERR_RESOURCE_LIMIT` and a null scene for a single mesh. The same
+mesh can then be converted with the normal configuration.

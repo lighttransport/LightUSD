@@ -63,3 +63,61 @@ Proof.
   - split. apply Nat.mod_upper_bound. lia.
     rewrite Nat.mul_comm. symmetry. apply Nat.div_mod. lia.
 Qed.
+
+Lemma spec_span_fits (used len : nat) :
+  used <= 32 -> len <= 32 ->
+  let start := if le_dec len (32 - used) then used else 0 in
+  start + len <= 32 /\ (start = used \/ start = 0).
+Proof. intros H N. destruct (le_dec len (32 - used)); cbn; lia. Qed.
+
+Definition authored {A : Type} (x : option A) :=
+  match x with Some _ => true | None => false end.
+
+Lemma seal_opinions {A : Type} (xs : list (option A)) :
+  strongest (filter authored xs) = strongest xs.
+Proof.
+  induction xs as [|[x|] xs IH]. reflexivity. reflexivity. exact IH.
+Qed.
+
+Lemma fill_use_exclusive (visits : nat) :
+  Nat.min visits 2 = 1 <-> visits = 1.
+Proof. lia. Qed.
+
+(* USDC list header flags in worker replay order. *)
+Definition crate_runs (h : nat) :=
+  map (fun bit => Nat.eqb ((h / bit) mod 2) 1) [2; 4; 32; 64; 8; 16].
+
+Lemma crate_edit_runs (a pre post del ord : bool) :
+  crate_runs ((if a then 4 else 0) + (if pre then 32 else 0) +
+              (if post then 64 else 0) + (if del then 8 else 0) +
+              (if ord then 16 else 0)) = [false; a; pre; post; del; ord].
+Proof. destruct a, pre, post, del, ord; reflexivity. Qed.
+
+Lemma crate_explicit_runs (items : bool) :
+  crate_runs (if items then 3 else 1) =
+  [items; false; false; false; false; false].
+Proof. destruct items; reflexivity. Qed.
+
+(* Three reversals exchange the runs without changing order within either. *)
+Lemma merge_rotation {A : Type} (left right : list A) :
+  rev (rev left ++ rev right) = right ++ left.
+Proof. rewrite rev_app_distr, !rev_involutive. reflexivity. Qed.
+
+Lemma merge_split (a mid b : nat) (ha : a <= mid) (hb : mid <= b) :
+  let split := a + (b - mid) in
+  a <= split /\ split <= b /\ b - split = mid - a.
+Proof. cbn. lia. Qed.
+
+(* A worker reporting a resource failure takes precedence over decode
+   failures, independent of the order in which the workers finish. *)
+Inductive read_outcome := read_ok | read_invalid | read_limit.
+Definition merged_read (rows : list (bool * bool)) :=
+  if existsb fst rows then read_limit
+  else if existsb snd rows then read_invalid else read_ok.
+
+Lemma worker_limit_wins (before after : list (bool * bool)) (decode : bool) :
+  merged_read (before ++ (true, decode) :: after) = read_limit.
+Proof.
+  unfold merged_read. rewrite existsb_app. simpl.
+  destruct (existsb fst before); reflexivity.
+Qed.
