@@ -2105,8 +2105,9 @@ USDValidationResult ValidateLayerImpl(const Layer &layer,
     // active set to distinguish cycles from legitimate shared layer bodies.
     work.push_back(Action{ActionKind::LeaveLayer, action.layer, nullptr, false,
                           std::string()});
-    const std::vector<PrimSpec> &prims = action.layer->prims();
-    for (auto prim_it = prims.rbegin(); prim_it != prims.rend(); ++prim_it) {
+    const auto &prims = action.layer->prims();
+    for (size_t i = prims.size(); i-- > 0;) {
+      const PrimSpec* prim_it = &prims[i];
       const std::vector<PrimVariantSetData> &sets = prim_it->meta().variantSets();
       if (sets.empty()) continue;
       const std::string owner = MapVariantContentLocation(

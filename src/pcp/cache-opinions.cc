@@ -539,8 +539,13 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
           out->meta().setKindAuthored();
         }
         uint32_t host_anchor = 0;
-        for (const SpecRef &host : Specs(s.stack_idx, s.site)) {
-          host_anchor = host.spec->asset_anchor_id();
+        // Variant sources have no pinned host memo. During parallel and
+        // deferred fill the mutable spec caches may already be retired.
+        // Follow FindSpecs' layer order without repopulating those caches.
+        for (const auto &layer : layer_stacks[s.stack_idx].layers) {
+          const PrimSpec *host = layer->prim_at_path(s.site);
+          if (!host) continue;
+          host_anchor = host->asset_anchor_id();
           if (host_anchor != 0) break;
         }
         const bool rebase = adopt_anchor(
@@ -1626,13 +1631,19 @@ auto Cache::Impl::FillOpinions(
       pool.reserve(nt);
       for (int t = 0; t < nt; ++t) {
         pool.emplace_back([&]() {
+          // Keep any cold spec misses worker-local, including shared sources
+          // whose memo was reset while merging the namespace walk.
+          SpecReadOnlyStore store;
+          SpecReadOnlyTLS() = &store;
           for (;;) {
             const size_t b = next.fetch_add(opinion_batch,
                                             std::memory_order_relaxed);
             if (b >= fill_.size()) break;
             do_range(b, std::min(fill_.size(), b + opinion_batch));
+            store.vals.clear();
             finish_batch(b / opinion_batch);
           }
+          SpecReadOnlyTLS() = nullptr;
         });
       }
       for (std::thread &th : pool) th.join();

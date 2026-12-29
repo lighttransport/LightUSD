@@ -886,7 +886,9 @@ static void test_compact_fill_matches_retained_sources() {
   auto root = std::make_shared<Layer>();
   LayerBuilder builder(*root);
   builder.begin_prim("World", "Xform");
-  for (int i = 0; i < 128; ++i) {
+  // Cross the parallel opinion-fill threshold. Variant hosts must remain
+  // readable after prepare_fill retires the shared lookup tables.
+  for (int i = 0; i < 2100; ++i) {
     builder.begin_prim("R" + std::to_string(i), "");
     auto *prim = builder.current();
     prim->meta().references = {"@empty_a@</A>", "@empty_b@</A>",

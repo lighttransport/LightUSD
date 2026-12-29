@@ -2,17 +2,18 @@
 #pragma once
 
 #include "types/value.hh"
-#include "types/interpolation.hh"
+#include "types/time-sample.hh"
 #include "property-index.hh"
 
 class ValueBlockStorage {
 public:
-  ValueBlockStorage();
+  ValueBlockStorage() = default;
+  ValueBlockStorage(const ValueBlockStorage&);
+  ValueBlockStorage& operator=(const ValueBlockStorage&);
   ~ValueBlockStorage();
 
   /// Store a value and return its offset
-  uint32_t store(const Value& value);
-  uint32_t store(Value&& value);
+  uint32_t store(Value value);
   void reserve(size_t count);
 
   /// Get value at offset
@@ -35,7 +36,8 @@ public:
   void release_payloads();
 
 private:
-  std::vector<Value> values_;
+  lu_rows rows_{};
+  size_t count_ = 0;
 };
 
 /// TimeSampleBlock - stores time samples with value deduplication
@@ -128,12 +130,8 @@ private:
   // Property -> vector of (time, value_offset)
   std::unordered_map<uint32_t, std::vector<std::pair<double, uint32_t>>> samples_;
 
-  // Value storage
-  std::vector<Value> values_;
-
-  // Each distinct sample is normally the only value for its hash. Store
-  // offsets directly so the common case needs no vector or second allocation.
-  std::unordered_multimap<uint64_t, uint32_t> hash_to_offsets_;
+  ValueBlockStorage values_;
+  detail::OffsetIndex hash_to_offsets_;
 
   // Stats
   size_t dedup_count_ = 0;

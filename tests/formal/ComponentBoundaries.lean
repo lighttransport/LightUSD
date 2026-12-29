@@ -36,3 +36,30 @@ theorem shardBound (word : Nat) (h : word < 2^64) : word / 2^60 < 16 := by
   omega
 
 end LightUSD
+
+namespace LightUSD
+-- A backward shift is valid exactly when the hole lies on the probe
+-- prefix of the displaced row, including a wrap past slot zero.
+def probeDistance (cap home slot : Nat) :=
+  if home ≤ slot then slot - home else cap - home + slot
+
+theorem shiftCriterion (cap home hole row : Nat)
+    (h : home < cap) (p : hole < cap) (q : row < cap) :
+    probeDistance cap home hole < probeDistance cap home row ↔
+      (home ≤ hole ∧ hole < row) ∨
+      (row < home ∧ (home ≤ hole ∨ hole < row)) := by
+  unfold probeDistance
+  split <;> split <;> omega
+
+theorem growthLeavesHole (quarters count : Nat)
+    (pos : 0 < quarters) (fits : count ≤ quarters * 3) :
+    count < quarters * 4 := by omega
+end LightUSD
+
+namespace LightUSD
+-- Every in-bounds Value row selects an allocated block. Reconstructing
+-- its global offset rules out aliasing distinct rows at block boundaries.
+theorem valueBlockAddress (row blocks : Nat) (h : row < blocks * 1024) :
+    row / 1024 < blocks ∧ row % 1024 < 1024 ∧
+    (row / 1024) * 1024 + row % 1024 = row := by omega
+end LightUSD

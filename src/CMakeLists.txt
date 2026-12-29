@@ -738,6 +738,9 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_core.cc
     )
     target_link_libraries(test_lightusd_core PRIVATE lightusd_core)
+    add_executable(test_offset_index ../tests/core/test_offset_index.cc)
+    target_link_libraries(test_offset_index PRIVATE lightusd_core)
+    add_test(NAME core_test_offset_index COMMAND test_offset_index)
 
     add_executable(test_usdc_reader
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_usdc.cc
@@ -875,6 +878,8 @@ if(LIGHTUSD_BUILD_TESTS)
     )
     target_link_libraries(bench_lazy_mem PRIVATE lightusd_core)
 
+    add_executable(bench_composed_storage ../tests/core/bench_composed_storage.cc)
+    target_link_libraries(bench_composed_storage PRIVATE lightusd_core)
     add_executable(bench_pcp_compose
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/bench_pcp_compose.cc
     )
@@ -925,6 +930,12 @@ if(LIGHTUSD_BUILD_TESTS)
     target_include_directories(test_c11_leaves PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     set_target_properties(test_c11_leaves PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     add_test(NAME core_c11_leaves COMMAND test_c11_leaves)
+    # Exercise segmented WASM addressing on native CI as well.
+    add_executable(test_rows ../tests/core/test_rows.c c/rows.c c/offset-index.c)
+    target_include_directories(test_rows PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(test_rows PRIVATE LU_INDEX_BLOCK=131072)
+    set_target_properties(test_rows PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME core_c11_rows COMMAND test_rows)
     add_executable(test_storage ../tests/core/test_storage.c)
     target_link_libraries(test_storage PRIVATE lightusd_core_c)
     target_include_directories(test_storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -1622,9 +1633,9 @@ set_target_properties(lightusd_validation PROPERTIES EXPORT_NAME validation)
 install(TARGETS lightusd_core_c lightusd_core lightusd_c lightusd_validation lightusd_validation_c EXPORT LightUSDTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES core/host-services.hh core/native-io.hh DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/core)
-install(FILES c/lightusd-core-c.h c/storage.h c/value.h c/chunks.h c/descriptor.h
+install(FILES c/lightusd-core-c.h c/offset-index.h c/rows.h c/value-abi.h c/storage.h c/value.h c/chunks.h c/descriptor.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/core/c)
-install(FILES c/lightusd-core-c.h c/storage.h c/value.h c/chunks.h c/descriptor.h
+install(FILES c/lightusd-core-c.h c/offset-index.h c/rows.h c/value-abi.h c/storage.h c/value.h c/chunks.h c/descriptor.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/c)
 install(FILES c-api/lightusd-validation-c.h c-api/lightusd-validation-cpp.hh
               c-api/lightusd-c.h c-api/lightusd-cpp.hh

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "c/lightusd-core-c.h"
 #include "value.hh"
 #include "type-info.hh"
 #include <cstring>

@@ -9,6 +9,9 @@ set(LIGHTUSD_PIPELINE_SOURCES
     types/value-readers.cc
     types/value-dict.cc
     c/string-index.c
+    c/offset-index.c
+    c/rows.c
+    core/offset-index.cc
     c/usda-string.c
     writer/escape-string.cc
     core/string-index.cc

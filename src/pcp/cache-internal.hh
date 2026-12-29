@@ -5,6 +5,8 @@
 // Phase 1: sublayers + references.  Phase 2: ancestral opinions + deferred payloads.
 
 #pragma once
+#include "core/offset-index.hh"
+#include "core/row-pool.hh"
 #include "cache.hh"
 #include "execution.hh"
 
@@ -83,45 +85,14 @@ struct SpecRef {
 // it). A fast 8-byte-chunked mix hash replaces std::hash's per-byte path.
 struct StackSpecCache {
   static uint64_t HashSite(const char *p, size_t n) {
-    uint64_t h = 0xcbf29ce484222325ull;
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-      uint64_t k;
-      std::memcpy(&k, p + i, 8);
-      h = (h ^ k) * 0x100000001b3ull;
-      h = (h << 27) | (h >> 37);
-    }
-    for (; i < n; ++i) h = (h ^ static_cast<uint8_t>(p[i])) * 0x100000001b3ull;
-    h ^= h >> 33;
-    return h ? h : 1;  // reserve 0 for empty slot
+    return lu_site_hash(p, n);
   }
 
-  struct Slot {
-    uint64_t hash = 0;  // 0 = empty
-    uint32_t val_idx = 0;
-  };
-  std::vector<Slot> slots_;
+  lightusd::detail::OffsetIndex slots_;
   std::deque<std::string> keys_;              // keys_[i] backs vals_[i]
   std::deque<std::vector<SpecRef>> vals_;     // stable value storage
-  size_t count_ = 0;
 
-  std::vector<SpecRef> *find(const std::string &site, uint64_t h) {
-    if (slots_.empty()) return nullptr;
-    const size_t mask = slots_.size() - 1;
-    size_t i = static_cast<size_t>(h) & mask;
-    while (slots_[i].hash != 0) {
-      if (slots_[i].hash == h) {
-        const uint32_t vi = slots_[i].val_idx;
-        const std::string &k = keys_[vi];
-        if (k.size() == site.size() &&
-            std::memcmp(k.data(), site.data(), site.size()) == 0) {
-          return &vals_[vi];
-        }
-      }
-      i = (i + 1) & mask;
-    }
-    return nullptr;
-  }
+  std::vector<SpecRef> *find(const std::string &site, uint64_t h);
 
   std::vector<SpecRef> &insert(const std::string &site, uint64_t h,
                                std::vector<SpecRef> &&v) ;
@@ -133,12 +104,9 @@ struct StackSpecCache {
   std::deque<std::vector<SpecRef>> take_values();
 
   // Read-only access for merging a worker's cache into the main cache.
-  size_t entry_count() const { return count_; }
+  size_t entry_count() const { return keys_.size(); }
   const std::deque<std::string> &keys() const { return keys_; }
   const std::deque<std::vector<SpecRef>> &vals() const { return vals_; }
- private:
-  void place(uint64_t h, uint32_t vi) ;
-  void rehash() ;
 };
 
 // Exact-safe negative lookup filter for Specs().
@@ -394,22 +362,14 @@ struct Src {
   std::shared_ptr<SrcContext> ctx_;
 };
 
-// path -> expanded composition sources. The compose structure pass hammers
-// this (SourcesForPath: one find + one get-or-create per composed prim, plus
-// a parent read). Was std::unordered_map<string, vector<Src>>: node alloc,
-// pointer chase, per-byte std::hash. This is an open-addressed hash->index
-// table over STABLE value storage (a deque of vector<Src>): the loop in
-// SourcesForSite reads a parent slot's ref, then inserts the child slot, and
-// returns a slot ref to its caller — all of which must survive later inserts
-// (ExpandList re-enters recursively), so values live in a deque (append never
-// moves) and rehash rebuilds only the index slots. get_or_create default-
-// constructs an absent value exactly like unordered_map::operator[], which
-// the in-progress re-entry semantics rely on. Erase is invalidation-only
-// (never on the flatten hot path): tombstones keep probe chains valid; dead
-// deque entries are reclaimed on clear(). Default copy deep-copies (worker
-// seeding; Src's SpecsMemo resets on that element-wise copy).
+// SourcesForSite keeps a parent reference while recursively inserting
+// children. Stable row blocks pin those vectors, and rehashing only moves
+// index slots. Erase creates a tombstone until reuse or cache retirement.
 static_assert(std::is_nothrow_move_constructible<Src>::value,
               "std::vector<Src> growth must move, not copy");
+
+// References into the source pool outlive the cache during opinion fill.
+using SourceRows = lightusd::detail::RowPool<std::vector<Src>, 128, true>;
 
 struct SrcCache {
   static uint64_t Hash(const std::string &s) {
@@ -422,7 +382,7 @@ struct SrcCache {
   };
   std::vector<Slot> slots_;
   std::deque<std::string> keys_;           // keys_[i] backs vals_[i]
-  std::deque<std::vector<Src>> vals_;      // STABLE value storage
+  SourceRows vals_;      // STABLE value storage
   static constexpr uint8_t kLive = 1;
   static constexpr uint8_t kSiteKey = 2;
   std::vector<uint8_t> live_;              // live and optional first-Src key bits
@@ -436,7 +396,7 @@ struct SrcCache {
   // Transfer the address-stable vectors to the fill pass, dropping lookup
   // keys/indexes immediately. References into the vectors remain valid until
   // the returned owner is destroyed; this cache becomes empty and reusable.
-  std::deque<std::vector<Src>> take_values();
+  SourceRows take_values();
 
   // A resolved entry can reuse its first Src's identical site string during
   // the read-only namespace walk. Mutable access restores an owned key first.

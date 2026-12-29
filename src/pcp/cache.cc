@@ -165,19 +165,18 @@ Cache::MemoryStats Cache::GetMemoryStats() const {
   add_transient(safe::saturating_mul(sources.slots_.capacity(),
                                     sizeof(SrcCache::Slot)));
   add_transient(sources.live_.capacity());
+  add_transient(sources.vals_.bytes());
   for (const std::string &key : sources.keys_) {
     add_transient(safe::saturating_add(sizeof(key), key.capacity()));
   }
   sources.for_each([&](const std::string &, const std::vector<Src> &srcs) {
-    add_transient(sizeof(srcs));
     add_transient(safe::saturating_mul(srcs.capacity(), sizeof(Src)));
     for (const Src &source : srcs) {
       add_transient(source.site.capacity());
     }
   });
   for (const StackSpecCache &specs : impl_->spec_cache_by_stack_) {
-    add_transient(safe::saturating_mul(specs.slots_.capacity(),
-                                      sizeof(StackSpecCache::Slot)));
+    add_transient(specs.slots_.bytes());
     for (const std::string &key : specs.keys_) {
       add_transient(safe::saturating_add(sizeof(key), key.capacity()));
     }

@@ -7126,8 +7126,22 @@ hit. The web regression runner includes `core-direct-runtime.test.mjs` for
 single-runtime loading and `core-features.test.mjs` for the compatibility
 heaps. Run both pointer widths.
 
+Run `scripts/xctest.sh ctest --test-dir build_ninja -R '^core_test_offset_index$' --output-on-failure`
+for colliding keys, wraparound deletion, copy and move behavior, first and last
+duplicate path selection, PCP cache retirement and time-sample asset rebasing.
+The test forces distinct sites to have the same tag and checks that pinned
+spec vectors remain usable after the lookup table is freed.
+
+Run `scripts/xctest.sh ctest --test-dir build_ninja -R '^core_c11_rows$' --output-on-failure`
+for segmented allocation rollback and probe chains crossing block boundaries.
+This target selects the WASM index layout on native CI. The offset index test
+also covers copying and clearing nontrivial values spanning several blocks,
+aliased appends, and asset rebasing across block boundaries. For the raw
+allocation benchmark see [contiguous and segmented storage](compile-footprint.md#contiguous-and-segmented-storage).
+
 The standalone Lean and Rocq models check ordered scalar opinion selection
-across batch boundaries, nested input bounds, Crate shard indices and heap-qualified handles.
+across batch boundaries, nested input bounds, Crate shard indices, heap-qualified
+handles, circular probe distances, spare index capacity and value block addressing.
 They model those invariants independently of the C++ implementation.
 
 ```sh
@@ -7142,3 +7156,43 @@ flattening and typed-array ownership tests. The direct runtime test grows
 the C11 handle table, exhausts a slot generation, and verifies that a stale
 handle cannot destroy or read a replacement stream. It also checks that a
 copied summary survives ending its stream.
+
+### Composed Caldera storage benchmark
+
+Use the extracted [public Caldera USD dataset](https://github.com/Activision/caldera)
+with its directory structure intact. Set `CALDERA_ROOT` to the directory
+containing `map_source`. This optional test creates a temporary layer over
+Season 4 tiles C, D, E, H and L. It compares serial and automatic composition
+byte for byte and needs about 620 MB of temporary disk space. The dataset
+stays outside the repository.
+
+```sh
+cmake --build build_ninja --target bench_composed_storage
+tests/core/run-caldera-storage.sh "$CALDERA_ROOT" build_ninja/src/bench_composed_storage
+```
+
+For a standalone source build the executable lives directly under its build
+directory. In a root build use the executable path reported by Ninja. For
+timings without serialization, run `bench_composed_storage input.usda serial`
+or `bench_composed_storage input.usda auto`. The optional third argument is
+the flattened output path. The clock stops after `LoadUSDComposed`.
+`stage_bytes` is the stage's memory estimate, which excludes temporary PCP
+caches and can vary with allocation capacity. Measure process peak RSS
+separately without an output argument.
+
+The benchmark also supports a Node build linked against a compact Emscripten
+core archive. NODERAWFS gives the benchmark host filesystem access. Use it
+only for local datasets you trust. With an activated Emscripten environment
+and the compact target already built, pass the resulting JavaScript path to
+the same runner or invoke it directly
+with Node and a USD input. For Memory64 add `-sMEMORY64=1` and use the
+matching archive directory.
+
+```sh
+d=web/build_ninja/compact32
+em++ -std=c++17 -Oz -msimd128 -fno-rtti -fno-exceptions -Isrc \
+  -sNODERAWFS=1 -sENVIRONMENT=node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=8388608 \
+  tests/core/bench_composed_storage.cc -L"$d/lightusd_core_build" \
+  -llightusd_core -llightusd_obj_import -llightusd_core_c -o "$d/bench_storage.js"
+tests/core/run-caldera-storage.sh "$CALDERA_ROOT" "$d/bench_storage.js"
+```

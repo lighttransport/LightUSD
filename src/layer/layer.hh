@@ -2,11 +2,12 @@
 // Copyright 2024-Present Light Transport Entertainment Inc.
 //
 // LightUSD - Layer
-// Container for PrimSpecs with flat storage and path indexing
+// Container for PrimSpecs with segmented storage and path indexing
 
 #pragma once
 
 #include "prim-spec.hh"
+#include "core/row-pool.hh"
 #include <algorithm>
 #include <atomic>
 #include <string>
@@ -116,7 +117,7 @@ struct LayerMeta {
 
 /// Layer - owns all PrimSpecs for a USD file
 /// Design:
-/// - PrimSpecs stored in flat vector (cache-friendly)
+/// - PrimSpecs stored in indexed blocks of 256 rows
 /// - Path-to-index map for O(1) lookup
 /// - Root prims stored by index
 /// - Children stored as indices (no pointer chasing)
@@ -135,6 +136,8 @@ class PrimFiller {
   /// Whatever the filler composes from (e.g. the composition cache).
   std::shared_ptr<void> keepalive;
 };
+
+using PrimStorage = detail::RowPool<PrimSpec, 256>;
 
 class Layer {
 public:
@@ -296,8 +299,8 @@ public:
   /// restoring authored order from the pseudo-root's primChildren).
   void set_root_indices(std::vector<uint32_t>&& idx);
 
-  /// Get all prims (flat array)
-  const std::vector<PrimSpec>& prims() const;
+  /// Indexed range of prims. Storage can span disjoint blocks.
+  const PrimStorage& prims() const;
 
   /// Get prim count
   size_t prim_count() const;
@@ -343,46 +346,21 @@ private:
   // Build the deferred path index on first use (see set_lazy_path_index).
   void ensure_path_index() const;
 
-  std::vector<PrimSpec> prims_;
+  PrimStorage prims_;
   std::vector<uint32_t> root_indices_;
 
   // Prim path -> index in prims_: open addressing over 8-byte slots. The keys
   // are the prims' own paths, so an entry must be erased before its prim's path
   // changes.
-  class PathIndex {
+  friend class LayerBuilder;
+  class PathIndex : public detail::OffsetIndex {
    public:
     static constexpr uint32_t kNone = UINT32_MAX;
-    PathIndex() = default;
-    PathIndex(PathIndex&& other) noexcept { *this = std::move(other); }
-    PathIndex& operator=(PathIndex&& other) noexcept {
-      slots_ = std::move(other.slots_);
-      count_ = std::exchange(other.count_, 0);
-      used_ = std::exchange(other.used_, 0);
-      other.slots_.clear();
-      return *this;
-    }
-    bool empty() const { return count_ == 0; }
-    size_t bytes() const { return slots_.capacity() * sizeof(Slot); }
-    void clear();
-    void reserve(size_t count);
-    uint32_t find(const std::vector<PrimSpec>& prims,
+    uint32_t find(const PrimStorage& prims,
                   const std::string& path) const;
-    // Index prims[index] under its path, replacing an earlier entry for it.
-    void assign(const std::vector<PrimSpec>& prims, uint32_t index);
-    void erase(const std::vector<PrimSpec>& prims, const std::string& path);
-
-   private:
-    struct Slot {
-      uint32_t index;  // kNone: never used; kErased: skip
-      uint32_t tag;    // hash bits, to avoid most path comparisons
-    };
-    static constexpr uint32_t kErased = UINT32_MAX - 1;
-    size_t locate(const std::vector<PrimSpec>& prims, const std::string& path,
-                  size_t hash) const;
-    void rehash(const std::vector<PrimSpec>& prims, size_t count);
-    std::vector<Slot> slots_;  // size: 0 or a power of two
-    size_t count_ = 0;         // live entries
-    size_t used_ = 0;          // live + erased
+    void assign(const PrimStorage& prims, uint32_t index,
+                bool replace = true);
+    void erase(const PrimStorage& prims, const std::string& path);
   };
   PathIndex path_to_index_;
   LayerMeta meta_;
@@ -478,7 +456,7 @@ private:
   Layer& layer_;
   std::vector<uint32_t> prim_stack_;  // Stack of parent indices
   uint32_t current_index_ = UINT32_MAX;
-  std::unordered_map<std::string, uint32_t> path_index_;
+  Layer::PathIndex path_index_;
   size_t indexed_prim_count_ = 0;
   bool path_index_built_ = false;
   std::string path_prefix_;

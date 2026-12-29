@@ -3,6 +3,7 @@
 //
 // LightUSD C API implementation (core: stage/prim/attr/authoring).
 
+#include "c/lightusd-core-c.h"
 #include "core/native-io.hh"
 #include "schema/schema-registry.hh"
 #include "c-internal.hh"

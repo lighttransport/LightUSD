@@ -15,7 +15,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* enum lu_type_id and struct lu_type_info are declared in lightusd-core-c.h */
+/* enum lu_type_id and struct lu_type_info are declared in value-abi.h */
 
 static const lu_type_info kLUTypes[] = {
   {LU_TYPE_INVALID, NULL, NULL, 0, 0, LU_TYPE_INVALID, 0, 0},

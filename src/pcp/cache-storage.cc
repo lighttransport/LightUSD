@@ -1062,14 +1062,22 @@ auto Cache::Impl::MergeSources(Impl &w, size_t seed_stack_count, size_t seed_poo
 
 namespace lightusd {  namespace pcp {
 
+auto cache_detail::StackSpecCache::find(const std::string &site, uint64_t h)
+    -> std::vector<SpecRef> * {
+  const auto row = slots_.find(
+      h, [](const void *owner, uint32_t i, const void *key) -> int {
+        return static_cast<const StackSpecCache *>(owner)->keys_[i] ==
+               *static_cast<const std::string *>(key);
+      }, this, &site);
+  return row == UINT32_MAX ? nullptr : &vals_[row];
+}
+
 auto cache_detail::StackSpecCache::insert(const std::string &site, uint64_t h,
                                std::vector<SpecRef> &&v) -> std::vector<SpecRef> & {
-    if (slots_.empty() || (count_ + 1) * 2 > slots_.size()) rehash();
     const uint32_t vi = static_cast<uint32_t>(vals_.size());
     keys_.emplace_back(site);
     vals_.emplace_back(std::move(v));
-    place(h, vi);
-    ++count_;
+    slots_.assign(h, vi);
     return vals_[vi];
   }
 
@@ -1077,16 +1085,14 @@ auto cache_detail::StackSpecCache::clear() -> void {
     slots_.clear();
     keys_.clear();
     vals_.clear();
-    count_ = 0;
   }
 
 auto cache_detail::StackSpecCache::take_values()
     -> std::deque<std::vector<SpecRef>> {
     std::deque<std::vector<SpecRef>> values;
     values.swap(vals_);
-    std::vector<Slot>().swap(slots_);
+    slots_ = {};
     std::deque<std::string>().swap(keys_);
-    count_ = 0;
     return values;
   }
 
@@ -1123,34 +1129,17 @@ size_t CompactOpinionSources(std::vector<Src> &sources) {
   }
 }  // namespace cache_detail
 
-auto cache_detail::StackSpecCache::place(uint64_t h, uint32_t vi) -> void {
-    const size_t mask = slots_.size() - 1;
-    size_t i = static_cast<size_t>(h) & mask;
-    while (slots_[i].hash != 0) i = (i + 1) & mask;
-    slots_[i].hash = h;
-    slots_[i].val_idx = vi;
-  }
-
-auto cache_detail::StackSpecCache::rehash() -> void {
-    const size_t new_cap = slots_.empty() ? 16 : slots_.size() * 2;
-    std::vector<Slot> old = std::move(slots_);
-    slots_.assign(new_cap, Slot{});
-    for (const Slot &s : old) {
-      if (s.hash != 0) place(s.hash, s.val_idx);
-    }
-  }
-
 auto cache_detail::SrcCache::clear() -> void {  // full free (drops the path-string keys too)
     std::vector<Slot>().swap(slots_);
     std::deque<std::string>().swap(keys_);
-    std::deque<std::vector<Src>>().swap(vals_);
+    SourceRows().swap(vals_);
     std::vector<uint8_t>().swap(live_);
     count_ = 0;
     occupied_ = 0;
 }
 
-auto cache_detail::SrcCache::take_values() -> std::deque<std::vector<Src>> {
-    std::deque<std::vector<Src>> values;
+auto cache_detail::SrcCache::take_values() -> SourceRows {
+    SourceRows values;
     values.swap(vals_);
     clear();
     return values;

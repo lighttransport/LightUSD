@@ -35,3 +35,31 @@ Proof. intros H E. inversion E. contradiction. Qed.
 Lemma shard_bound (word : Z) :
   (0 <= word < 2^64 -> 0 <= word / 2^60 < 16)%Z.
 Proof. intros H. split. apply Z.div_pos; lia. apply Z.div_lt_upper_bound; lia. Qed.
+
+(* Backward shift across a circular probe cluster. *)
+Definition probe_distance (cap home slot : nat) :=
+  if le_dec home slot then slot - home else cap - home + slot.
+
+Lemma shift_criterion (cap home hole row : nat) :
+  home < cap -> hole < cap -> row < cap ->
+  (probe_distance cap home hole < probe_distance cap home row <->
+    (home <= hole /\ hole < row) \/
+    (row < home /\ (home <= hole \/ hole < row))).
+Proof.
+  unfold probe_distance. destruct (le_dec home hole), (le_dec home row); lia.
+Qed.
+
+Lemma growth_leaves_hole (quarters count : nat) :
+  0 < quarters -> count <= quarters * 3 -> count < quarters * 4.
+Proof. lia. Qed.
+
+Lemma value_block_address (row blocks : nat) :
+  row < blocks * 1024 ->
+  row / 1024 < blocks /\ row mod 1024 < 1024 /\
+  row / 1024 * 1024 + row mod 1024 = row.
+Proof.
+  intros H. split.
+  - pose proof (Nat.div_mod row 1024 ltac:(lia)). lia.
+  - split. apply Nat.mod_upper_bound. lia.
+    rewrite Nat.mul_comm. symmetry. apply Nat.div_mod. lia.
+Qed.

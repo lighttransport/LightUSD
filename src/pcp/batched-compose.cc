@@ -7,6 +7,7 @@
 #include "memory-trim.hh"
 
 #include "cache-internal.hh"
+#include "layer/prim-path-index.hh"
 #include "composition/composition.hh"
 #include "stage/stage.hh"
 
@@ -173,15 +174,17 @@ class BatchMerger {
       PrimSpec &p = *src.prim(uint32_t(i));
       const bool spine = batch.spine[i] != 0;
       if (batch.repeated[i]) {
-        auto it = spine_index_.find(p.path().str());
-        if (it != spine_index_.end()) {
-          map[i] = it->second;
+        const auto existing = lightusd::detail::FindPrimPath(
+            spine_index_, merged.prims(), p.path().str());
+        if (existing != UINT32_MAX) {
+          map[i] = existing;
           continue;
         }
       }
-      if (spine) spine_index_.emplace(p.path().str(), uint32_t(merged.prims().size()));
       p.clear_child_indices();
       const uint32_t idx = merged.add_prim(std::move(p));
+      if (spine)
+        lightusd::detail::IndexPrimPath(spine_index_, merged.prims(), idx, false);
       map[i] = idx;
       if (parent[i] == UINT32_MAX) merged.add_root(idx);
       else merged.set_parent(idx, map[parent[i]]);
@@ -208,7 +211,7 @@ class BatchMerger {
 
  private:
   ComposedBatch out_;
-  std::unordered_map<std::string, uint32_t> spine_index_;
+  lightusd::detail::OffsetIndex spine_index_;
   bool holder_links_ = false;
 };
 

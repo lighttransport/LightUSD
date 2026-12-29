@@ -2,7 +2,7 @@
 #ifndef LU_STORAGE_H
 #define LU_STORAGE_H
 
-#include "lightusd-core-c.h"
+#include "value-abi.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -4,6 +4,7 @@
 // LightUSD - PrimSpec Implementation
 
 #include "prim-spec.hh"
+#include "types/interpolation.hh"
 #include "layer.hh"
 #include "asset-anchor.hh"
 #include "int64-listop.hh"
@@ -12,6 +13,8 @@
 #include <algorithm>
 #include <cstring>
 #include <list>
+#include <new>
+#include <utility>
 #if defined(LIGHTUSD_ENABLE_THREAD)
 #include <mutex>
 #endif
@@ -692,51 +695,81 @@ TypeNameTable& GetTypeNameTable() {
 // ValueBlockStorage
 // ============================================================
 
-ValueBlockStorage::ValueBlockStorage() {
-  // Grow on demand: eager per-prim reservations cost KBs per prim regardless
-  // of property count, which is catastrophic on high-prim-count scenes.
+namespace {
+// 48 KiB per full block with the current Value ABI. Small pools grow
+// geometrically and never allocate a block directory.
+constexpr size_t kValueBlock = 1024;
+void MoveValues(void* dst, void* src, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    auto* old = reinterpret_cast<Value*>(
+        static_cast<unsigned char*>(src) + i * sizeof(Value));
+    new (static_cast<unsigned char*>(dst) + i * sizeof(Value)) Value(std::move(*old));
+    old->~Value();
+  }
+}
+}  // namespace
+
+ValueBlockStorage::ValueBlockStorage(const ValueBlockStorage& other) {
+  reserve(other.count_);
+  for (uint32_t i = 0; i < other.count_; ++i) store(*other.get(i));
 }
 
-ValueBlockStorage::~ValueBlockStorage() = default;
-
-void ValueBlockStorage::reserve(size_t count) { values_.reserve(count); }
-
-uint32_t ValueBlockStorage::store(const Value& value) {
-  uint32_t idx = static_cast<uint32_t>(values_.size());
-  values_.push_back(value);
-  return idx;
+ValueBlockStorage& ValueBlockStorage::operator=(const ValueBlockStorage& other) {
+  if (this != &other) {
+    ValueBlockStorage copy(other);
+    std::swap(rows_, copy.rows_);
+    std::swap(count_, copy.count_);
+  }
+  return *this;
 }
 
-uint32_t ValueBlockStorage::store(Value&& value) {
-  uint32_t idx = static_cast<uint32_t>(values_.size());
-  values_.push_back(std::move(value));
-  return idx;
+ValueBlockStorage::~ValueBlockStorage() {
+  clear();
+  lu_rows_destroy(&rows_, kValueBlock, &detail::RowAllocator);
+}
+
+void ValueBlockStorage::reserve(size_t count) {
+  if (count <= UINT32_MAX)
+    lu_rows_reserve(&rows_, count_, count, sizeof(Value), kValueBlock,
+                    MoveValues, &detail::RowAllocator);
+}
+
+uint32_t ValueBlockStorage::store(Value value) {
+  // Taking by value also protects a source row aliased by the caller.
+  if (count_ == UINT32_MAX) return UINT32_MAX;
+  if (count_ == rows_.capacity) {
+    reserve(count_ && count_ < kValueBlock ? std::min(count_ * 2, kValueBlock)
+                                            : count_ + 1);
+    if (count_ == rows_.capacity) return UINT32_MAX;
+  }
+  new (lu_row_at(&rows_, count_, sizeof(Value), kValueBlock)) Value(std::move(value));
+  return static_cast<uint32_t>(count_++);
 }
 
 const Value* ValueBlockStorage::get(uint32_t offset) const {
-  if (offset >= values_.size()) return nullptr;
-  return &values_[offset];
+  if (offset >= count_) return nullptr;
+  return static_cast<const Value*>(lu_row_at(&rows_, offset, sizeof(Value), kValueBlock));
 }
 
 Value* ValueBlockStorage::get(uint32_t offset) {
-  if (offset >= values_.size()) return nullptr;
-  return &values_[offset];
+  return const_cast<Value*>(std::as_const(*this).get(offset));
 }
 
 size_t ValueBlockStorage::memory_usage() const {
-  size_t size = safe::saturating_mul(values_.capacity(), sizeof(Value));
-  for (const auto& v : values_) {
-    size = safe::saturating_add(size, v.heap_memory_usage());
-  }
+  size_t size = lu_rows_bytes(&rows_, sizeof(Value), kValueBlock);
+  for (uint32_t i = 0; i < count_; ++i)
+    size = safe::saturating_add(size, get(i)->heap_memory_usage());
   return size;
 }
 
 void ValueBlockStorage::clear() {
-  values_.clear();
+  for (uint32_t i = 0; i < count_; ++i) get(i)->~Value();
+  count_ = 0;
 }
 
 void ValueBlockStorage::release_payloads() {
-  for (auto& v : values_) {
+  for (uint32_t i = 0; i < count_; ++i) {
+    auto& v = *get(i);
     // Keep AssetPath values: post-write asset collection reads them.
     if (v.type_id() == TypeId::AssetPath) continue;
     v = Value();
@@ -754,25 +787,18 @@ TimeSampleBlock::TimeSampleBlock() {
 TimeSampleBlock::~TimeSampleBlock() = default;
 
 uint32_t TimeSampleBlock::find_or_store(Value value) {
-  // Compute hash
-  uint64_t h = value.hash();
-
-  const auto candidates = hash_to_offsets_.equal_range(h);
-  for (auto it = candidates.first; it != candidates.second; ++it) {
-    const uint32_t offset = it->second;
-    if (values_[offset] == value) {
-      ++dedup_count_;
-      return offset;
-    }
+  const uint64_t h = value.hash();
+  const uint32_t found = hash_to_offsets_.find(
+      h, [](const void* owner, uint32_t row, const void* key) -> int {
+        return *static_cast<const ValueBlockStorage*>(owner)->get(row) ==
+               *static_cast<const Value*>(key);
+      }, &values_, &value);
+  if (found != UINT32_MAX) {
+    ++dedup_count_;
+    return found;
   }
-
-  // Store new value
-  uint32_t offset = static_cast<uint32_t>(values_.size());
-  values_.push_back(std::move(value));
-
-  // Add to hash table
-  hash_to_offsets_.emplace(h, offset);
-
+  const uint32_t offset = values_.store(std::move(value));
+  hash_to_offsets_.assign(h, offset);
   return offset;
 }
 
@@ -795,8 +821,7 @@ void TimeSampleBlock::insert_sample(PropNameId name_id, double time,
 
 uint32_t TimeSampleBlock::add(PropNameId name_id, double time, Value value) {
   // Store without deduplication (faster for unique values)
-  uint32_t offset = static_cast<uint32_t>(values_.size());
-  values_.push_back(std::move(value));
+  uint32_t offset = values_.store(std::move(value));
   insert_sample(name_id, time, offset);
   return offset;
 }
@@ -809,7 +834,7 @@ uint32_t TimeSampleBlock::add_dedup(PropNameId name_id, double time, Value value
     const auto property = samples_.find(name_id.id);
     if (property != samples_.end() && !property->second.empty()) {
       const uint32_t previous = property->second.back().second;
-      if (values_[previous].lazy_ref() == ref) {
+      if (values_.get(previous)->lazy_ref() == ref) {
         insert_sample(name_id, time, previous);
         ++dedup_count_;
         return previous;
@@ -830,8 +855,7 @@ const std::vector<std::pair<double, uint32_t>>* TimeSampleBlock::get(PropNameId 
 }
 
 const Value* TimeSampleBlock::value(uint32_t offset) const {
-  if (offset >= values_.size()) return nullptr;
-  return &values_[offset];
+  return values_.get(offset);
 }
 
 size_t TimeSampleBlock::remap_asset_paths(
@@ -843,7 +867,8 @@ size_t TimeSampleBlock::remap_asset_paths(
     const std::map<std::string, std::string>& remap, uint32_t asset_anchor_id) {
   if (remap.empty() && !asset_anchor_id) return 0;
   size_t count = 0;
-  for (Value& value : values_) {
+  for (uint32_t row = 0; row < values_.count(); ++row) {
+    auto& value = *values_.get(row);
     auto path = value.as_asset_path();
     if (!path) continue;
     const std::string* mapped =
@@ -854,7 +879,16 @@ size_t TimeSampleBlock::remap_asset_paths(
             : (asset_anchor_id ? ResolveAssetAnchorPath(*path, asset_anchor_id)
                                : std::string(*path));
     if (!mapped && rebased == *path) continue;
+    // Reindex only samples that participated in deduplication. In
+    // particular, never hash a lazy array while rebasing asset paths.
+    auto same_row = [](const void*, uint32_t row, const void* key) -> int {
+      return row == *static_cast<const uint32_t*>(key);
+    };
+    const auto hash = value.hash();
+    const bool indexed = hash_to_offsets_.find(hash, same_row, nullptr, &row) == row;
+    if (indexed) hash_to_offsets_.erase(hash, same_row, nullptr, &row);
     value = Value::MakeAssetPath(rebased);
+    if (indexed) hash_to_offsets_.assign(value.hash(), row);
     ++count;
   }
   return count;
@@ -919,23 +953,13 @@ size_t TimeSampleBlock::memory_usage() const {
     size = safe::saturating_add(size, bytes);
   };
 
-  // Values
-  add(safe::saturating_mul(values_.capacity(), sizeof(Value)));
-  for (const auto& v : values_) {
-    add(v.heap_memory_usage());
-  }
+  add(values_.memory_usage());
+  add(hash_to_offsets_.bytes());
 
   // Samples map
   for (const auto& kv : samples_) {
     add(safe::saturating_mul(kv.second.capacity(),
                              sizeof(std::pair<double, uint32_t>)));
-  }
-
-  // Hash-table buckets and a conservative allowance for each node's links.
-  if (!hash_to_offsets_.empty()) {
-    add(safe::saturating_mul(hash_to_offsets_.bucket_count(), sizeof(void*)));
-    add(safe::saturating_mul(hash_to_offsets_.size(),
-        sizeof(decltype(hash_to_offsets_)::value_type) + 2 * sizeof(void*)));
   }
 
   return size;
@@ -949,10 +973,10 @@ void TimeSampleBlock::clear() {
 }
 
 void TimeSampleBlock::release_payloads() {
-  for (auto& v : values_) v = Value();
+  for (uint32_t i = 0; i < values_.count(); ++i) *values_.get(i) = Value();
   // The dedup index only accelerates future add()s; a released store is
   // write-and-discard, so free it too.
-  hash_to_offsets_.clear();
+  hash_to_offsets_ = {};
 }
 
 TimeSampleBlock::Stats TimeSampleBlock::stats() const {
@@ -961,7 +985,7 @@ TimeSampleBlock::Stats TimeSampleBlock::stats() const {
   for (const auto& kv : samples_) {
     s.total_samples += kv.second.size();
   }
-  s.unique_values = values_.size();
+  s.unique_values = values_.count();
   s.dedup_count = dedup_count_;
   s.memory_bytes = memory_usage();
   return s;

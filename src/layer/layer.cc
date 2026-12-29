@@ -5,10 +5,12 @@
 
 #include "int64-listop.hh"
 #include "layer.hh"
+#include "prim-path-index.hh"
 #include "memory-trim.hh"
 #include "prim/identifier.hh"
 #include "core/safe-arithmetic.hh"
 #include <algorithm>
+#include <numeric>
 #include <unordered_set>
 #if defined(LIGHTUSD_ENABLE_THREAD)
 #include <mutex>
@@ -161,20 +163,14 @@ Layer& Layer::operator=(Layer&& other) noexcept {
 }
 
 void Layer::reserve(size_t count) {
+  if (count > UINT32_MAX || count > SIZE_MAX / sizeof(PrimSpec)) return;
   prims_.reserve(count);
   root_indices_.reserve(count / 4);  // Estimate ~25% are roots
 }
 
 void Layer::resize_prims(size_t count) {
-  if (count <= prims_.size()) return;
-  // A composed stage's prim array is GBs: default-constructing it serially
-  // also takes every first-touch page fault on one thread. Populate the
-  // reserved pages from several threads first (no object is touched).
-  if (count >= (size_t(1) << 20) && count > prims_.capacity()) {
-    prims_.reserve(count);
-    PopulatePagesParallel(prims_.data() + prims_.size(),
-                          (count - prims_.size()) * sizeof(PrimSpec));
-  }
+  if (count <= prims_.size() || count > UINT32_MAX ||
+      count > SIZE_MAX / sizeof(PrimSpec)) return;
   prims_.resize(count);
 }
 
@@ -281,10 +277,8 @@ bool Layer::splice_fragments(const std::vector<Layer*>& fragments,
     }
   }
 
-  // One exact-size allocation, every PrimSpec moved once (a per-fragment
-  // append with exact reserves reallocates the whole vector per fragment:
-  // quadratic).
-  std::vector<PrimSpec> out;
+  // Reserve the complete block directory before moving the fragments.
+  PrimStorage out;
   out.reserve(total);
   size_t f = 0;
   for (size_t i = 0; i <= nmain; ++i) {
@@ -302,76 +296,20 @@ bool Layer::splice_fragments(const std::vector<Layer*>& fragments,
   return true;
 }
 
-void Layer::PathIndex::clear() {
-  slots_.clear();
-  count_ = used_ = 0;
-}
-
-// The slot holding `path`, or the unused slot that ends its probe sequence.
-// slots_ is never empty here nor full.
-size_t Layer::PathIndex::locate(const std::vector<PrimSpec>& prims,
-                                const std::string& path, size_t hash) const {
-  const size_t mask = slots_.size() - 1;
-  const uint32_t tag = static_cast<uint32_t>(uint64_t(hash) >> 32);
-  for (size_t s = hash & mask;; s = (s + 1) & mask) {
-    const Slot& slot = slots_[s];
-    if (slot.index == kNone) return s;
-    if (slot.index != kErased && slot.tag == tag &&
-        prims[slot.index].path().str() == path) {
-      return s;
-    }
-  }
-}
-
-void Layer::PathIndex::rehash(const std::vector<PrimSpec>& prims,
-                              size_t count) {
-  size_t capacity = 16;
-  while (capacity / 4 * 3 < count) capacity *= 2;  // at most 3/4 full
-  std::vector<Slot> old = std::move(slots_);
-  slots_.assign(capacity, Slot{kNone, 0});
-  const std::hash<std::string> hasher;
-  for (const Slot& slot : old) {
-    if (slot.index == kNone || slot.index == kErased) continue;
-    size_t s = hasher(prims[slot.index].path().str()) & (capacity - 1);
-    while (slots_[s].index != kNone) s = (s + 1) & (capacity - 1);
-    slots_[s] = slot;
-  }
-  used_ = count_;
-}
-
-void Layer::PathIndex::reserve(size_t count) {
-  if (count_ == 0 && count > 0) {
-    slots_.clear();
-    rehash({}, count);
-  }
-}
-
-uint32_t Layer::PathIndex::find(const std::vector<PrimSpec>& prims,
+uint32_t Layer::PathIndex::find(const PrimStorage& prims,
                                 const std::string& path) const {
-  if (count_ == 0) return kNone;
-  return slots_[locate(prims, path, std::hash<std::string>()(path))].index;
+  return detail::FindPrimPath(*this, prims, path);
 }
 
-void Layer::PathIndex::assign(const std::vector<PrimSpec>& prims,
-                              uint32_t index) {
-  if (used_ + 1 > slots_.size() / 4 * 3) rehash(prims, (count_ + 1) * 2);
-  const std::string& path = prims[index].path().str();
-  const size_t hash = std::hash<std::string>()(path);
-  Slot& slot = slots_[locate(prims, path, hash)];
-  if (slot.index == kNone) {
-    ++count_;
-    ++used_;
-  }
-  slot = Slot{index, static_cast<uint32_t>(uint64_t(hash) >> 32)};
+void Layer::PathIndex::assign(const PrimStorage& prims,
+                              uint32_t index, bool replace) {
+  detail::IndexPrimPath(*this, prims, index, replace);
 }
 
-void Layer::PathIndex::erase(const std::vector<PrimSpec>& prims,
+void Layer::PathIndex::erase(const PrimStorage& prims,
                              const std::string& path) {
-  if (count_ == 0) return;
-  Slot& slot = slots_[locate(prims, path, std::hash<std::string>()(path))];
-  if (slot.index == kNone) return;
-  slot.index = kErased;
-  --count_;
+  OffsetIndex::erase(std::hash<std::string>{}(path), detail::MatchPrimPath,
+                     &prims, &path);
 }
 
 void Layer::build_path_index() {
@@ -399,10 +337,26 @@ void Layer::ensure_path_index() const {
 }
 
 void Layer::sort_prims_by_path() {
-  std::stable_sort(prims_.begin(), prims_.end(),
-                   [](const PrimSpec& a, const PrimSpec& b) {
-                     return a.path().str() < b.path().str();
-                   });
+  // Sort row numbers, then follow each permutation cycle once. The sort's
+  // scratch space scales with index width instead of sizeof(PrimSpec).
+  std::vector<uint32_t> order(prims_.size());
+  std::iota(order.begin(), order.end(), 0u);
+  std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+    return prims_[a].path().str() < prims_[b].path().str();
+  });
+  for (size_t i = 0; i < order.size(); ++i) {
+    if (order[i] == i) continue;
+    PrimSpec saved(std::move(prims_[i]));
+    size_t at = i;
+    while (order[at] != i) {
+      const auto next = order[at];
+      prims_[at] = std::move(prims_[next]);
+      order[at] = static_cast<uint32_t>(at);
+      at = next;
+    }
+    prims_[at] = std::move(saved);
+    order[at] = static_cast<uint32_t>(at);
+  }
 
   path_to_index_.clear();
   path_to_index_.reserve(prims_.size());
@@ -433,24 +387,30 @@ void Layer::sort_prims_by_path() {
 namespace {
 const std::vector<uint32_t>& OrderedIndices(
     const std::vector<uint32_t>& indices, const std::vector<std::string>& order,
-    const std::vector<PrimSpec>& prims, std::vector<uint32_t>* scratch) {
+    const PrimStorage& prims, std::vector<uint32_t>* scratch) {
   if (order.empty() || indices.empty() || !scratch) return indices;
   std::vector<std::string> names;
-  std::unordered_map<std::string, uint32_t> by_name;
+  detail::OffsetIndex by_name;
+  auto match = [](const void* owner, uint32_t row, const void* key) -> int {
+    return (*static_cast<const PrimStorage*>(owner))[row].name() ==
+           *static_cast<const std::string*>(key);
+  };
+  const std::hash<std::string> hash;
   names.reserve(indices.size());
   by_name.reserve(indices.size());
   for (uint32_t idx : indices) {
     if (idx < prims.size()) {
       names.push_back(prims[idx].name());
-      by_name.emplace(names.back(), idx);
+      by_name.assign(hash(names.back()), idx, match, &prims,
+                     &names.back(), false);
     }
   }
   ApplyStringListOrder(order, &names);
   scratch->clear();
   scratch->reserve(names.size());
   for (const std::string& name : names) {
-    const auto found = by_name.find(name);
-    if (found != by_name.end()) scratch->push_back(found->second);
+    const auto found = by_name.find(hash(name), match, &prims, &name);
+    if (found != UINT32_MAX) scratch->push_back(found);
   }
   return *scratch;
 }
@@ -644,7 +604,7 @@ bool Layer::rename_prim_at_path(const std::string& path,
 }
 
 void Layer::release_prims() {
-  std::vector<PrimSpec>().swap(prims_);
+  PrimStorage().swap(prims_);
   std::vector<uint32_t>().swap(root_indices_);
   path_to_index_ = PathIndex();
 }
@@ -775,7 +735,7 @@ size_t Layer::memory_usage() const {
 
     // Each shared variant content Layer is charged once, even if multiple
     // options reference it or an authored graph points back to an ancestor.
-    add(safe::saturating_mul(layer->prims_.capacity(), sizeof(PrimSpec)));
+    add(layer->prims_.bytes());
     for (const PrimSpec& prim : layer->prims_) {
       const size_t prim_bytes = prim.memory_usage();
       add(prim_bytes >= sizeof(PrimSpec) ? prim_bytes - sizeof(PrimSpec) : 0);
@@ -862,17 +822,13 @@ uint32_t LayerBuilder::FindExistingPrim(const std::string& path_str) {
     path_index_.clear();
     path_index_.reserve(layer_.prim_count());
     for (size_t i = 0; i < layer_.prim_count(); ++i) {
-      if (const PrimSpec* p = layer_.prim(static_cast<uint32_t>(i))) {
-        // emplace, not operator[]: on a duplicate path keep the FIRST, which
-        // is what the linear scan this replaces returned.
-        path_index_.emplace(p->path().str(), static_cast<uint32_t>(i));
-      }
+      // Keep the first duplicate, just like the original linear scan.
+      path_index_.assign(layer_.prims(), static_cast<uint32_t>(i), false);
     }
     indexed_prim_count_ = layer_.prim_count();
     path_index_built_ = true;
   }
-  auto it = path_index_.find(path_str);
-  return it == path_index_.end() ? UINT32_MAX : it->second;
+  return path_index_.find(layer_.prims(), path_str);
 }
 
 uint32_t LayerBuilder::begin_prim(const std::string& name, const std::string& type_name,
@@ -925,7 +881,7 @@ uint32_t LayerBuilder::begin_prim(const std::string& name, const std::string& ty
   }
 
   // Keep the lookup map in step with the layer.
-  path_index_.emplace(path_str, current_index_);
+  path_index_.assign(layer_.prims(), current_index_, false);
   indexed_prim_count_ = layer_.prim_count();
 
   // Push to stack
@@ -1038,7 +994,7 @@ const std::vector<uint32_t>& Layer::root_indices() const { return root_indices_;
 void Layer::set_root_indices(std::vector<uint32_t>&& idx) {
     root_indices_ = std::move(idx);
   }
-const std::vector<PrimSpec>& Layer::prims() const { return prims_; }
+const PrimStorage& Layer::prims() const { return prims_; }
 size_t Layer::prim_count() const { return prims_.size(); }
 const LayerMeta& Layer::meta() const { return meta_; }
 LayerMeta& Layer::meta() { return meta_; }

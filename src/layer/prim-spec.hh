@@ -11,7 +11,8 @@
 #include "property-index.hh"
 #include "intern-table.hh"
 #include "types/value.hh"
-#include "types/interpolation.hh"
+#include "types/time-sample.hh"
+#include "core/offset-index.hh"
 #include "prim/path.hh"
 #include <algorithm>
 #include <climits>

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "lightusd-core-c.h"
 #include "descriptor.h"
 #include "chunks.h"
 #include <math.h>

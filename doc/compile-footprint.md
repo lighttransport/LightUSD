@@ -124,10 +124,10 @@ product and the Three.js application are outside this distribution.
 
 | MinSizeRel, no LTO | WASM32 | Memory64 |
 | --- | ---: | ---: |
-| Intermediate object text and data | 8,957,663 | 9,487,347 |
-| Four linked WASM binaries | 4,150,859 | 4,636,913 |
-| Six JS entry points plus WASM | 4,787,051 | 5,288,367 |
-| JS and WASM individually gzipped | 1,808,504 | 1,886,021 |
+| Intermediate object text and data | 8,946,268 | 9,476,278 |
+| Four linked WASM binaries | 4,151,845 | 4,638,355 |
+| Six JS entry points plus WASM | 4,788,037 | 5,289,809 |
+| JS and WASM individually gzipped | 1,809,667 | 1,886,997 |
 
 The core and validator JS entry points import the Tydra factory. Each call
 gets a fresh heap and its own C11 handle table. The entry points select
@@ -143,3 +143,131 @@ conversion code. The C11 slot table, summary stream and allocation changes
 reduced the affected WASM32 binding objects from 38,515 to 36,004 bytes in
 this comparison. The compact build also omits archive members absent from
 the browser link maps. Recheck those exclusions when adding a web API.
+
+### Core storage and composition indexes
+
+The C11 offset index stores a 32-bit tag and a 32-bit row. Layer builders,
+ordered sibling lookups, time-sample deduplication, PCP batch spines, instance
+flattening and stack spec caches compare the original key on a tag match.
+Owners must erase changing keys before mutation and rebuild after reordering
+rows. Reallocating a prim vector preserves its row numbers. PCP keeps resolved
+spec vectors in a deque so source references survive index growth and retirement.
+
+Compared with `69b1687a9`, the same MinSizeRel targets measured the following
+changes with `scripts/compile-footprint.py`.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Native render C target object text and data, bytes | 13,054,586 | 13,045,821 |
+| Native objects depending on `c/lightusd-core-c.h` | 262 | 125 |
+| Native objects depending on `types/interpolation.hh` | 215 | 69 |
+| WASM32 compact object text and data, bytes | 8,957,663 | 8,946,268 |
+| Memory64 compact object text and data, bytes | 9,487,347 | 9,476,278 |
+
+The split isolates edits to C algorithms and interpolation from most users of
+the value layout and sample result types. The smaller headers `c/value-abi.h`
+and `types/time-sample.hh` still have broad dependencies. These counts measure
+header dependencies. Build duration also depends on PCH invalidation, compiler
+flags, caching and available cores.
+
+### Contiguous and segmented storage
+
+The C11 row store owns the allocation directory and payload blocks. C++ callers
+supply their existing allocation policy and construct, move and destroy live
+`Value` objects. The C API also supports `malloc` and `free` via `lu_row_heap`.
+A failed allocation reported by the allocator leaves the original rows intact.
+The row store reports payload capacity plus the directory for memory estimates.
+
+PrimSpec defaults and time samples use a contiguous allocation up to 1,024
+values. Once full, that allocation becomes the first block. Further growth adds
+48 KiB blocks with the current 48-byte Value layout. The pointer directory grows
+geometrically. The last block can have up to 1,023 unused rows. Callers should
+retain row numbers since small pools can still move during growth.
+
+Native indexes use flat slots. WebAssembly indexes above 131,072 slots use
+1 MiB blocks. These sizes are application choices. A [WebAssembly memory
+page](https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/Memory/grow)
+is 64 KiB. Blocks can occupy separate ranges of the same linear memory.
+Rehashing allocates the next table before retiring the old one, so chunking
+reduces individual allocation requests while both tables still contribute to
+the peak.
+
+Reproduce the synthetic WASM32 comparison with Emscripten and Node. Each run
+uses a fresh linear memory. The benchmark builds 1,500,000 fixed-size rows or
+index entries and checks the resulting scan or lookup. The tracked allocator
+counts requested bytes, excluding allocator overhead. The `linear` field
+measures the entire WebAssembly memory at the end of each phase.
+
+```sh
+mkdir -p web/build_ninja/rows
+for block in 0 131072; do
+  emcc -O2 -std=c11 -Isrc -DLU_INDEX_BLOCK="$block" \
+    src/c/rows.c src/c/offset-index.c tests/core/bench_rows.c \
+    -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node \
+    -o "web/build_ninja/rows/rows-$block.js"
+  node "web/build_ninja/rows/rows-$block.js" index
+done
+node web/build_ninja/rows/rows-131072.js flat
+node web/build_ninja/rows/rows-131072.js chunk
+```
+
+| WASM32 experiment | Flat | Segmented |
+| --- | ---: | ---: |
+| Largest row allocation, bytes | 100,663,296 | 49,152 |
+| Peak live row allocations, bytes | 150,994,944 | 72,015,872 |
+| Largest index allocation, bytes | 16,777,216 | 1,048,576 |
+| Peak live index allocations, bytes | 25,165,824 | 25,165,920 |
+
+These numbers isolate allocation behavior with fixed-width records. The
+payloads referenced by real values and the rest of the scene cost additional
+memory. The initial value-pool change added 272 bytes to compact WASM32 compared with the
+C++ vector-backed index and value pool in the preceding experiment.
+
+Across nine CPU-pinned WASM32 runs with alternating order and fresh Node
+processes, median row creation took 178.00 ms flat and 98.20 ms segmented.
+Scanning those rows took 7.33 ms and 7.93 ms respectively. Median index
+creation took 141.01 ms and 138.94 ms, and lookup took 194.01 ms and
+184.27 ms. Treat these as workload-specific measurements. Index timing in
+particular varies with host load and key distribution.
+
+### Segmented prim and PCP source storage
+
+`Layer::prims()` now returns a read-only `PrimStorage` range. Callers can use
+range-for, indexing, `size()` and `capacity()`. Code relying on a contiguous
+`std::vector<PrimSpec>` or pointer arithmetic across prims must switch to row
+indices. A small layer grows geometrically up to 256 rows. Each subsequent
+block holds another 256 prims. Sorting works on a permutation of row indices
+and moves prims in cycles. PCP allocates its source vectors in stable groups of
+128 from the first insertion, preserving references through retirement of the
+lookup index. A parallel walk reserves its committed row count. A serial walk
+grows on demand so excluded sites never reserve prim rows.
+
+The [Caldera regression](testing-cpp.md#composed-caldera-storage-benchmark)
+composes five public map tiles into 81,058 prims with 400,500 properties. Serial
+and automatic native composition and Node WASM32 and Memory64 produced
+byte-identical flattened USDA (305,541,876 bytes). The figures below measure
+the estimated live stage after composition, before serialization. The Node
+runs use a separate benchmark executable linked to the compact core archives.
+
+| Target | Stage bytes | WASM linear memory bytes |
+| --- | ---: | ---: |
+| Native serial | 150,712,698 | — |
+| WASM32 | 110,522,667 | 274,071,552 |
+| Memory64 | 149,868,218 | 329,383,936 |
+
+Five alternating runs per mode on Linux with Clang MinSizeRel gave these
+medians. The baseline includes the same parallel variant lookup fix, with
+vector-backed prims and deque-backed PCP sources. The benchmark excludes
+output writing from the timed runs.
+
+| Mode | Storage | Stage bytes | Peak RSS (KiB) | Load and compose (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Serial | Baseline | 162,290,042 | 275,600 | 3,159 |
+| Serial | Segmented | 150,712,698 | 275,016 | 3,141 |
+| Automatic | Baseline | 151,189,441 | 282,956 | 1,080 |
+| Automatic | Segmented | 150,812,753 | 281,800 | 923 |
+
+The serial stage saves about 7.1%. Peak RSS changed by less than 1% in
+either mode. These timings depend on host load and parallelism. For a
+smaller serialized test, tile C alone produced 162,533,652 bytes of
+flattened USDA with identical baseline serial and updated parallel output.

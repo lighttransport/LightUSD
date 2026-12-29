@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
 #include "cache-internal.hh"
+#include "layer/prim-path-index.hh"
 #include "phase-faults.hh"
 #include <iterator>
 #include <string_view>
@@ -198,7 +199,7 @@ struct InstanceIndexLookup {
                                       Cache::Impl::InstanceIndexEntry>;
   const Layer *out;
   const Recorded &recorded;
-  std::unordered_map<std::string, uint32_t> full;
+  lightusd::detail::OffsetIndex full;
   bool full_built = false;
   InstanceIndexLookup(const Layer *o, const Recorded &r) : out(o), recorded(r) {}
   // Returns UINT32_MAX when the path has no prim.
@@ -206,12 +207,12 @@ struct InstanceIndexLookup {
     auto it = recorded.find(path);
     if (it != recorded.end()) return it->second.idx;
     if (!full_built) {
+      full.reserve(out->prim_count());
       for (uint32_t i = 0; i < out->prim_count(); ++i)
-        if (const PrimSpec *p = out->prim(i)) full[p->path().str()] = i;
+        lightusd::detail::IndexPrimPath(full, out->prims(), i, true);
       full_built = true;
     }
-    auto fit = full.find(path);
-    return fit == full.end() ? UINT32_MAX : fit->second;
+    return lightusd::detail::FindPrimPath(full, out->prims(), path);
   }
 };
 }  // namespace
@@ -226,7 +227,7 @@ class Cache::Impl::DeferredFiller final : public PrimFiller {
  public:
   Impl *impl = nullptr;
   std::vector<std::deque<std::vector<SpecRef>>> fill_specs;
-  std::deque<std::vector<Src>> fill_sources;
+  SourceRows fill_sources;
   std::vector<const std::vector<Src> *> srcs;     // by prim index
   std::vector<const std::vector<Src> *> shared;   // sorted; kept after a fill
   bool release = false;
@@ -382,14 +383,9 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
       if (options.enable_timing)
         LIGHTUSD_LOG_I("[next_lookup] borrowed_keys=" + UIntToStr(borrowed));
     }
-    // Source warming has already discovered the namespace cardinality. Reserve
-    // the flattened prim vector once before the structure pass; repeated
-    // growth moves large PrimSpec objects and is especially expensive on the
-    // 300k+ node Scene C sub-scenes. Keep small scenes on Layer's normal growth
-    // path to avoid over-reserving for sparse compositions.
-    if (sources_cache.size() >= 8192) {
-      out->reserve(sources_cache.size());
-    }
+    // Warmed sources include filtered sites and instance members. Allocate
+    // prim blocks on demand during a serial walk. The parallel walk reserves
+    // its exact committed row count in MaterializeWalk.
     // Structure pass (serial): walk every root, fixing each prim's slot/parent/
     // child-order/instancing and recording its (slot, sources) for opinion fill.
     // Namespace resolution is complete. fill_ borrows the source vectors,
@@ -403,7 +399,7 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
     // walk materializes its PrimSpecs (so the freed sources do not overlap
     // them), else at the start of the fill.
     std::vector<std::deque<std::vector<SpecRef>>> fill_specs;
-    std::deque<std::vector<Src>> fill_sources;
+    SourceRows fill_sources;
     std::vector<const std::vector<Src> *> shared_fill_sources;
     bool fill_prepared = false;
     auto prepare_fill = [&]() {
@@ -605,8 +601,6 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
     if (warm_threads > 1 && sources_cache.size() >= 65536) {
       walked = ParallelStructureWalk(out.get(), root_names, warm_threads,
                                      prepare_fill, warn, err);
-      if (!walked && sources_cache.size() >= 8192)
-        out->reserve(sources_cache.size());
     }
 #endif
     if (!walked) {
@@ -707,7 +701,7 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
       // (including shared ones that FillOpinions could not drain) die here.
       if (options.release_build_sources) sources_cache.clear();
       // (Destruction order of the two owners, as when they were locals here.)
-      std::deque<std::vector<Src>>().swap(fill_sources);
+      SourceRows().swap(fill_sources);
       std::vector<std::deque<std::vector<SpecRef>>>().swap(fill_specs);
     }
     const FaultCounters fault_fill1 = ReadFaultCounters(options.host_services);

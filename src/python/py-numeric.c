@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "py-internal.h"
+#include "c/lightusd-core-c.h"
 
 typedef struct number_source {
   PyObject* sequence;

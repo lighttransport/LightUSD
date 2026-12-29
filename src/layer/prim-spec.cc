@@ -200,7 +200,7 @@ PrimSpec PrimSpec::Clone() const {
   c.props_ = props_;
 
   // Deep copy the value storage. A slot's value_offset is a position in the
-  // values_ vector, so copying the vector keeps every offset valid — no need to
+  // value pool, so copying in row order keeps every offset valid — no need to
   // re-add (the old code did both `c.props_ = props_` AND a re-add loop, which
   // duplicated every property). Lazy array Values copy as a shared_ptr bump
   // (no payload copy), so cloning a crate-backed prim stays cheap.
@@ -1834,7 +1834,7 @@ bool PropMeta::empty() const {
     return authored == 0 && unknownMeta.empty() && unknownFields.empty();
   }
 bool TimeSampleBlock::empty() const { return samples_.empty(); }
-size_t ValueBlockStorage::count() const { return values_.size(); }
+size_t ValueBlockStorage::count() const { return count_; }
 bool TypeNameId::is_valid() const { return id != UINT16_MAX; }
 bool ArcListOp::has_qualifiers() const {
     return authored && (!is_explicit || !added.empty() || !prepended.empty() ||

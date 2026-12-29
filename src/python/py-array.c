@@ -3,6 +3,7 @@
  */
 
 #include "py-internal.h"
+#include "c/lightusd-core-c.h"
 
 /* ============================================================
  * Small helpers
