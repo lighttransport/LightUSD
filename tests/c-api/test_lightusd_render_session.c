@@ -285,6 +285,11 @@ static void test_converter_controls(void) {
                                              &estimated_mesh_bytes) ==
          LIGHTUSD_OK);
   assert(estimated_mesh_bytes > 0);
+  lightusd_render_config capped = config;
+  capped.max_resident_bytes = 1;
+  assert(lightusd_render_convert_mesh(stage, quad, &capped, 0, &mesh_scene) ==
+         LIGHTUSD_ERR_RESOURCE_LIMIT);
+  assert(mesh_scene == NULL);
   assert(lightusd_render_convert_mesh(stage, quad, &config, 0,
                                       &mesh_scene) == LIGHTUSD_OK);
   assert(lightusd_render_count(mesh_scene, LIGHTUSD_RENDER_MESH) == 1);

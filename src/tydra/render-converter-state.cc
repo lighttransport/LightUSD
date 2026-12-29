@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Converter operation state and diagnostics (budget tracking, warnings,
 // last-error). Split from render-converter.cc for translation-unit size.
+#include "core/operation-failures.hh"
 #include "render-converter-state.hh"
 
 namespace lightusd {
@@ -15,11 +16,16 @@ bool ConversionState::BudgetWouldExceed(size_t estimate,
   // mutex, and it is non-recursive.
   ConverterStateLock lk(state_mu_);
 
-  if (budget_exceeded_) return true;  // latched: stay degraded for this run
+  if (budget_exceeded_) {
+    // A later individual call has a fresh error scope, but shares this cap.
+    OperationFailures::Record(OperationFailures::Allocation);
+    return true;
+  }
 
   const size_t operation_limit = OperationByteLimit();
   if (estimate > operation_limit ||
       budget_accounted_bytes_ > operation_limit - estimate) {
+    OperationFailures::Record(OperationFailures::Allocation);
     budget_exceeded_ = true;
     warnings_.push_back(std::string("Operation memory limit reached during ") +
                         phase + "; remaining geometry is skipped");

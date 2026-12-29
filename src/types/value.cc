@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "core/operation-failures.hh"
 #include "c/lightusd-core-c.h"
 #include "value.hh"
 #include "type-info.hh"
@@ -132,9 +133,16 @@ namespace {
 int DecodeLazy(const void* data, uint16_t type, uint32_t count, lu_value* out) {
   const auto& ref = *static_cast<const LazyArrayRef*>(data);
   Value decoded;
-  if (!ref.source || !ref.source->MaterializeArray(ref, &decoded) || decoded.is_lazy() || !decoded.is_array() || decoded.array_size() != count) return 0;
+  if (!ref.source || !ref.source->MaterializeArray(ref, &decoded) ||
+      decoded.is_lazy() || !decoded.is_array() || decoded.array_size() != count) {
+    OperationFailures::Record(OperationFailures::Decode);
+    return 0;
+  }
   decoded.retag_role(static_cast<TypeId>(type));
-  if (decoded.type_id() != static_cast<TypeId>(type)) return 0;
+  if (decoded.type_id() != static_cast<TypeId>(type)) {
+    OperationFailures::Record(OperationFailures::Decode);
+    return 0;
+  }
   lu_value_move(out, decoded.mutable_core()); return 1;
 }
 void DestroyLazy(void* p) { delete static_cast<LazyArrayRef*>(p); }

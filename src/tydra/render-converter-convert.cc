@@ -6,6 +6,7 @@
 #include "schema/usd-vol.hh"
 #include "schema/usd-geom-camera.hh"
 #include "render-converter-internal.hh"
+#include "render-converter-failures.hh"
 #include "render-extract.hh"
 #include "render-converter-prop-ids.hh"
 #include "render-converter-assembly.hh"
@@ -89,6 +90,8 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
   }
   auto chunk_budget = std::make_shared<ChunkAllocationBudget>(chunk_limit);
   ScopedChunkAllocationBudget chunk_budget_scope(chunk_budget);
+  OperationFailures failures;
+  OperationFailures::Scope failure_scope(failures);
 
   // Built with -fno-exceptions: the conversion helpers report failures via
   // return codes / the warnings_ list rather than throwing, so no try/catch.
@@ -291,6 +294,8 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
 
     task_arena.Run(mesh_count, [&](size_t mi) {
       ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+      OperationFailures::Scope worker_failures(failures);
+      if (failures.Has(OperationFailures::Decode)) return;
       if (mesh_budget_hit.load(std::memory_order_relaxed)) {
         mesh_ok[mi] = kMeshOverBudget;
         return;
@@ -323,6 +328,14 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       }
       mesh.compact();
     });
+
+    // A shared source budget may invalidate thousands of remaining meshes.
+    // Stop before allocating one misleading "missing mesh" warning per prim.
+    if (failures.Has(OperationFailures::Decode)) {
+      ConversionFailed(failures, result.status, result.error);
+      result.warnings = std::move(warnings_);
+      return result;
+    }
 
     // Serial merge in original prim order. Progress is reported here on the
     // calling thread as items complete (the previous scheduler reported
@@ -380,6 +393,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       std::vector<uint8_t> points_ok(n_points, 0);
       task_arena.Run(n_points, [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         points_ok[bi] = ConvertPoints(stage,
                                       extracted.points[bi].prim,
                                       &points_out[bi]) ? 1 : 0;
@@ -411,6 +425,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       std::vector<uint8_t> curves_ok(n_curves, 0);
       task_arena.Run(n_curves, [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         curves_ok[bi] =
             ConvertCurves(extracted.curves[bi].prim, &curves_out[bi]) ? 1 : 0;
       });
@@ -450,6 +465,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       std::vector<uint8_t> batch_ok(n, 0);
       task_arena.Run(n, [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         batch_ok[bi] = ConvertPointInstancer(
                            extracted.point_instancers[batch_start + bi].prim,
                            &batch_inst[bi]) ? 1 : 0;
@@ -509,6 +525,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       }
       auto convert_one = [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         MaterialLocalScope scope;
         const UsdPrim& mat_prim = extracted.materials[batch_start + bi].prim;
         batch_ok[bi] = ConvertMaterial(stage, mat_prim, &batch_material[bi],
@@ -637,6 +654,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       std::vector<uint8_t> batch_ok(n, 0);
       task_arena.Run(n, [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         batch_ok[bi] = ConvertLight(stage,
                            extracted.lights[batch_start + bi].prim,
                            &batch_light[bi]) ? 1 : 0;
@@ -687,6 +705,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       std::vector<uint8_t> batch_ok(n, 0);
       task_arena.Run(n, [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         batch_ok[bi] = ConvertCamera(
                            stage, extracted.cameras[batch_start + bi].prim,
                            &batch_camera[bi]) ? 1 : 0;
@@ -717,6 +736,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       std::vector<uint8_t> batch_ok(n, 0);
       task_arena.Run(n, [&](size_t bi) {
         ScopedChunkAllocationBudget worker_budget_scope(chunk_budget);
+        OperationFailures::Scope worker_failures(failures);
         batch_ok[bi] = ConvertSkeleton(
                            extracted.skeletons[batch_start + bi].prim,
                            &batch_skel[bi]) ? 1 : 0;
@@ -754,6 +774,10 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
     result.scene.conversion_diagnostics.insert(result.scene.conversion_diagnostics.end(),
         conversion_diagnostics_.begin(), conversion_diagnostics_.end());
     NormalizeConversionDiagnostics(&result.scene.conversion_diagnostics);
+    if (ConversionFailed(failures, result.status, result.error)) {
+      result.warnings = std::move(warnings_);
+      return result;
+    }
     if (config_.strict_conversion && !warnings_.empty()) {
       result.status = ::lightusd::OperationStatus::InvalidData;
       result.error = "strict render conversion rejected warnings: " + warnings_.front();

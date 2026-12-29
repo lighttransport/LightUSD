@@ -7,6 +7,7 @@
 #include "schema/usd-vol.hh"
 #include "schema/usd-geom-camera.hh"
 #include "render-converter-internal.hh"
+#include "render-converter-failures.hh"
 #include "render-extract.hh"
 #include "render-converter-prop-ids.hh"
 #include "render-converter-assembly.hh"
@@ -80,6 +81,8 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
   }
   auto chunk_budget = std::make_shared<ChunkAllocationBudget>(chunk_limit);
   ScopedChunkAllocationBudget chunk_budget_scope(chunk_budget);
+  OperationFailures failures;
+  OperationFailures::Scope failure_scope(failures);
   if (!sink) {
     result.status = ::lightusd::OperationStatus::InvalidArgument;
     result.error = "ConvertToSink: null scene sink";
@@ -373,6 +376,10 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
   conversion_diagnostics_.clear();
   NormalizeConversionDiagnostics(&catalog.conversion_diagnostics);
   result.conversion_diagnostics = catalog.conversion_diagnostics;
+  if (ConversionFailed(failures, result.status, result.error)) {
+    result.warnings = std::move(warnings_);
+    return result;
+  }
   if (config_.strict_conversion && !warnings_.empty()) {
     result.error = "strict render conversion rejected warnings: " + warnings_.front();
     result.warnings = std::move(warnings_);
@@ -393,6 +400,14 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
         conversion_diagnostics_.begin(), conversion_diagnostics_.end());
     conversion_diagnostics_.clear();
     NormalizeConversionDiagnostics(&result.conversion_diagnostics);
+  };
+  const auto failed = [&]() {
+    if (!ConversionFailed(failures, result.status, result.error))
+      return false;
+    capture_diagnostics();
+    sink->AbortScene();
+    result.warnings = std::move(warnings_);
+    return true;
   };
   const auto abort = [&](const std::string& error, bool cancelled) {
     capture_diagnostics();
@@ -424,6 +439,7 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
     bool converted = false;
     if (disposition == GeometryDisposition::Proxy) {
       converted = ConvertExtentProxy(prim, &mesh);
+      if (failed()) return result;
       if (!converted) {
         AddWarning("Skipping proxy without a valid extent: " +
                             prim.GetPath().str());
@@ -432,6 +448,7 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
     } else {
       converted = ConvertRenderableMesh(stage, prim, &mesh);
     }
+    if (failed()) return result;
     if (!converted || mesh.has_alloc_failure()) {
       AddConversionWarning(prim.GetPath().str(),
           "Failed to convert renderable mesh prim: " + prim.GetPath().str(),
@@ -452,6 +469,7 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
       binding_catalog.meshes.clear();
     }
     mesh.compact();
+    if (failed()) return result;
     if (!sink->AddMesh(static_cast<int32_t>(i), std::move(mesh))) {
       abort("scene sink rejected mesh", false);
       return result;
@@ -482,7 +500,9 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
       continue;
     }
     RenderPoints points;
-    if (ConvertPoints(stage, rec.prim, &points)) {
+    const bool converted = ConvertPoints(stage, rec.prim, &points);
+    if (failed()) return result;
+    if (converted) {
       if (points.has_alloc_failure()) {
         AddConversionWarning(rec.path, "Out of memory converting Points '" + rec.path +
                             "'; the prim was skipped", ConversionDisposition::Failed);
@@ -526,7 +546,9 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
       continue;
     }
     RenderCurves curves;
-    if (!ConvertCurves(extracted.curves[i].prim, &curves)) {
+    const bool converted = ConvertCurves(extracted.curves[i].prim, &curves);
+    if (failed()) return result;
+    if (!converted) {
       AddConversionWarning(extracted.curves[i].path,
           "Failed to convert curves prim: " + extracted.curves[i].path,
           ConversionDisposition::Failed);
@@ -563,6 +585,7 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
   RenderExtractResult::release_list(&extracted.cameras);
   extracted.release_storage();
 
+  if (failed()) return result;
   if (config_.strict_conversion && !warnings_.empty()) {
     sink->AbortScene();
     capture_diagnostics();

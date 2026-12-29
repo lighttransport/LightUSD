@@ -910,7 +910,11 @@ bool Build::mesh(
   // conversion budget to that same lifetime, independently of worker order.
   RenderSceneConverter cv;
   cv.SetTimeCode(opts.time_code);
-  if (!cv.ConvertRenderableMesh(stage, prim, &geometry)) return true;
+  if (!cv.ConvertRenderableMesh(stage, prim, &geometry)) {
+    if (cv.GetLastIndividualStatus() == OperationStatus::Unsupported) return true;
+    (out ? out->error : result.error) = cv.GetLastError();
+    return false;
+  }
   if (geometry.points.empty() || geometry.triangulated_indices.empty())
     return true;
   if (out)

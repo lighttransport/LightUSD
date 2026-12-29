@@ -286,6 +286,11 @@ bool RenderStream::beginOwned(std::string &&crate, const std::string& source_uri
     }
     if (!mesh_only_) {
       buildRenderScene_();
+      if (!render_scene_valid_) {
+        // Drop staged geometry while preserving the conversion error for JS.
+        end();
+        return false;
+      }
       source_primvars_.clear();
       buildAnalyticOutputs_();
       remapNodeMeshIds_();

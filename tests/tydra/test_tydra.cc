@@ -58,6 +58,7 @@
 #include "load-usd.hh"
 #include "c/mtlx/mtlx-internal.h"
 #include "reader/usda-reader.hh"
+#include "reader/usdc-reader.hh"
 #include "writer/usdc-writer.hh"
 #include "schema/geom-mesh.hh"
 #include "schema/geom-point-instancer.hh"
@@ -8953,6 +8954,113 @@ void TestRenderSessionResidentCap() {
   assert(session.GetSnapshot().scene->meshes[0].points.size() == 9);
 }
 
+void TestLazyConversionBudget() {
+  // The compressed topology fits the reader budget. Decoding the indices
+  // requires more than the remaining budget even before codec scratch space.
+  std::string text = R"(#usda 1.0
+def Mesh "Large" {
+  point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+  int[] faceVertexCounts = [)";
+  constexpr size_t faces = 16384;
+  for (size_t i = 0; i < faces; ++i) text += i ? ",3" : "3";
+  text += "]\n  int[] faceVertexIndices = [";
+  for (size_t i = 0; i < faces; ++i) text += i ? ",0,1,2" : "0,1,2";
+  text += "]\n}\n";
+  // Keep multiple mesh jobs ready so the threaded case uses the worker arena.
+  text += R"(def Cube "A" {}
+def Cube "B" {}
+def Cube "C" {}
+)";
+  auto authored = LoadUSDAFromString(text);
+  assert(authored.success);
+  std::vector<uint8_t> bytes;
+  assert(WriteUSDCToMemory(bytes, authored.stage).success);
+  USDCLoadOptions options;
+  options.crate_options.max_memory = 384 * 1024;
+  options.crate_options.lazy_arrays = true;
+  assert(bytes.size() < options.crate_options.max_memory);
+
+  for (int threads : {1, 4}) {
+    ConverterConfig config;
+    config.execution.max_threads = threads;
+    RenderSceneConverter converter(config);
+    auto loaded = LoadUSDCFromMemory(bytes.data(), bytes.size(), options);
+    assert(loaded.success);
+    auto result = converter.Convert(loaded.stage);
+    assert(!result.success && result.status == OperationStatus::ResourceLimit);
+    assert(result.error.find("USDC allocation budget") != std::string::npos);
+
+    class Sink : public RetainedStreamSink {
+     public:
+      bool EndScene() override { ended = true; return true; }
+      void AbortScene() override { ++aborts; }
+      bool ended = false;
+      int aborts = 0;
+    } sink;
+    auto single = LoadUSDCFromMemory(bytes.data(), bytes.size(), options);
+    assert(single.success);
+    RenderMesh mesh;
+    assert(!converter.ConvertRenderableMesh(single.stage,
+        single.stage.GetPrimAtPath("/Large"), &mesh));
+    assert(converter.GetLastIndividualStatus() == OperationStatus::ResourceLimit);
+    assert(converter.GetLastError().find("USDC allocation budget") != std::string::npos);
+    converter.BeginOperation();
+    RenderMesh retry;
+    assert(converter.ConvertRenderableMesh(authored.stage,
+        authored.stage.GetPrimAtPath("/Large"), &retry));
+    assert(converter.GetLastIndividualStatus() == OperationStatus::Ok);
+    assert(converter.GetLastError().empty());
+
+    auto stream = LoadUSDCFromMemory(bytes.data(), bytes.size(), options);
+    assert(stream.success);
+    auto failed = converter.ConvertToSink(stream.stage, &sink);
+    assert(!failed.success && failed.status == OperationStatus::ResourceLimit);
+    assert(sink.began && sink.aborts == 1 && !sink.ended && !failed.mesh_count);
+
+    auto fresh = LoadUSDCFromMemory(bytes.data(), bytes.size());
+    assert(fresh.success);
+    auto complete = converter.Convert(fresh.stage);
+    assert(complete.success && complete.scene.meshes.size() == 4);
+    const auto id = complete.scene.mesh_by_path.at("/Large");
+    assert(complete.scene.meshes[id].face_vertex_counts.size() == faces);
+
+    // Only the output chunks are constrained here. The catalog fits and the
+    // input has already been decoded.
+    config.execution.max_in_flight_bytes = 1;
+    Sink tiny;
+    auto rejected = RenderSceneConverter(config).ConvertToSink(fresh.stage, &tiny);
+    assert(!rejected.success && rejected.status == OperationStatus::ResourceLimit);
+    assert(tiny.began && tiny.aborts == 1 && !tiny.ended && !rejected.mesh_count);
+  }
+
+  RenderSession session;
+  RecordingSceneUpdateSink sink;
+  StageSnapshot first;
+  first.revision = 1;
+  first.stage.reset(new Stage(std::move(authored.stage)));
+  assert(session.Initialize(first, &sink));
+  StageChangeSet changes;
+  changes.base_revision = 1;
+  changes.new_revision = 2;
+  PrimChange change;
+  change.path = Path("/Large");
+  change.flags = StageChangeFlag::Topology;
+  change.properties.push_back("faceVertexIndices");
+  changes.prims.push_back(change);
+  for (bool prepare : {false, true}) {
+    auto limited = LoadUSDCFromMemory(bytes.data(), bytes.size(), options);
+    assert(limited.success);
+    StageSnapshot next;
+    next.revision = 2;
+    next.stage.reset(new Stage(std::move(limited.stage)));
+    PreparedRenderUpdate candidate;
+    auto update = prepare ? session.Prepare(next, changes, &candidate)
+                          : session.Apply(next, changes, &sink);
+    assert(!update && update.status == OperationStatus::ResourceLimit);
+    assert(session.revision() == 1 && sink.new_revision == 1);
+  }
+}
+
 void TestIncrementalRenderSessionDependencies() {
   std::cout << "Testing incremental RenderSession dependencies...\n";
 
@@ -11761,6 +11869,7 @@ void TestMemoryBudgetReportsSkippedMeshes() {
     }
   }
   assert(reported == 2);
+  assert(!result.success && result.status == OperationStatus::ResourceLimit);
 }
 
 void TestPointInstancerExpansion() {
@@ -11853,14 +11962,18 @@ def PointInstancer "I" {
   const size_t stride = sizeof(RenderPointInstanceDraw);
   limited.execution.max_in_flight_bytes =
       baseline.scene.memory_usage() - (draws.capacity() - 128) * stride;
-  const auto capped = ConvertText(repeated, limited);
+  auto loaded_repeated = LoadUSDAFromString(repeated);
+  assert(loaded_repeated.success);
+  const auto capped = RenderSceneConverter(limited).Convert(loaded_repeated.stage);
+  assert(!capped.success && capped.status == OperationStatus::ResourceLimit);
   assert(capped.scene.point_instance_draws.capacity() < draws.size());
   assert(HasMessage(capped.warnings, "expanding instance draws"));
 
   limited.point_instancer.duplicate_meshes = true;
   limited.execution.max_in_flight_bytes =
       baseline.scene.memory_usage() + 16 * sizeof(RenderMesh);
-  const auto partial = ConvertText(repeated, limited);
+  const auto partial = RenderSceneConverter(limited).Convert(loaded_repeated.stage);
+  assert(!partial.success && partial.status == OperationStatus::ResourceLimit);
   assert(partial.scene.meshes.size() > 1 && partial.scene.meshes.size() <= 17);
   assert(HasMessage(partial.warnings, "point-instance duplication"));
 
@@ -12262,6 +12375,7 @@ int main() {
   TestFindPrimsUnderInstances();
   TestPinnedCurveVaryingCounts();
   TestRenderConverterCurves();
+  TestLazyConversionBudget();
   TestConverterMemoryBudget();
   TestLightLinkCollectionRanges();
   TestUsdzEntryMatching();

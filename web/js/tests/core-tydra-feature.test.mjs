@@ -75,6 +75,22 @@ assert.equal(stream.getMesh(0).points.length / 3, 4);
 stream.end();
 assert.equal(stream.meshCount(), 0);
 assert.equal(stream.begin(encoder.encode('not USD')).success, false);
+// A small source can fit the stage limit while expanded geometry does not.
+const spheres = encoder.encode('#usda 1.0\n' + Array.from({length: 12},
+  (_, i) => `def Sphere "S${i}" {}\n`).join(''));
+stream.setMaxMemoryLimitMB(1);
+const limited = stream.begin(spheres);
+assert.equal(limited.success, false);
+assert.match(limited.error, /memory limit|allocate geometry/i);
+assert.equal(stream.meshCount(), 0);
+assert.equal(stream.nodeCount(), 0);
+const asyncLimited = await stream.beginAsync(spheres);
+assert.equal(asyncLimited.success, false);
+assert.equal(asyncLimited.error, limited.error);
+stream.setMaxMemoryLimitMB(64);
+const recovered = stream.begin(spheres);
+assert.equal(recovered.success, true, recovered.error);
+assert.equal(stream.meshCount(), 12);
 stream.delete();
 assert.equal(stream.isDeleted(), true);
 assert.throws(() => stream.meshCount(), /Invalid LightUSD receiver/);

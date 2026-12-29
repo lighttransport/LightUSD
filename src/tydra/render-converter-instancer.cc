@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "core/operation-failures.hh"
 #include "render-extract.hh"
 #include "render-converter-internal.hh"
 #include "render-converter-assembly.hh"
@@ -211,6 +212,7 @@ void RenderSceneConverter::Impl::ResolvePointInstancers(RenderScene* scene) {
     auto& instancer = scene->point_instancers[id];
     if (!AppendPointInstanceDraws(static_cast<int32_t>(id), &instancer, scene,
                                   max_draws)) {
+      OperationFailures::Record(OperationFailures::Allocation);
       AddConversionWarning(instancer.prim_path,
           "PointInstancer '" + instancer.prim_path +
           "': memory limit reached while expanding instance draws");

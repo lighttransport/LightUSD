@@ -4,6 +4,8 @@
 // Tydra - Render Scene Converter Implementation
 
 #include "render-converter-internal.hh"
+#include "render-converter-failures.hh"
+#include <optional>
 #include "render-extract.hh"
 #include <algorithm>
 #include <cmath>
@@ -50,74 +52,129 @@ GeometryInfo RenderSceneConverter::GetGeometryInfo(const UsdPrim& prim, Geometry
   return impl_->GetGeometryInfo(prim, kind, id);
 }
 
-void RenderSceneConverter::BeginOperation() { impl_->ResetOperationState(); }
+void RenderSceneConverter::BeginOperation() {
+  impl_->ResetOperationState();
+  impl_->individual_budget_.reset();
+  impl_->individual_status_ = OperationStatus::Ok;
+}
+
+OperationStatus RenderSceneConverter::GetLastIndividualStatus() const {
+  return impl_->individual_status_;
+}
+
+// Keep failure collection outside the individual conversion algorithms.
+// The same algorithms also run inside the scene drivers' worker scopes.
+class RenderSceneConverter::Impl::IndividualCall {
+ public:
+  explicit IndividualCall(Impl& impl) : impl_(impl), scope_(failures_) {
+    // Application-managed streaming can supply a shared chunk budget.
+    if (!ScopedChunkAllocationBudget::HasCurrent()) {
+      if (!impl_.individual_budget_) {
+        impl_.individual_budget_ =
+            std::make_shared<ChunkAllocationBudget>(impl_.OperationByteLimit());
+      }
+      chunks_.emplace(impl_.individual_budget_);
+    }
+    impl_.SetLastError({});
+  }
+
+  bool Finish(bool converted) {
+    ConverterStateLock lk(impl_.state_mu_);
+    if (ConversionFailed(failures_, impl_.individual_status_, impl_.last_error_))
+      return false;
+    impl_.individual_status_ = converted ? OperationStatus::Ok
+                                         : OperationStatus::Unsupported;
+    return converted;
+  }
+
+ private:
+  Impl& impl_;
+  OperationFailures failures_;
+  OperationFailures::Scope scope_;
+  std::optional<ScopedChunkAllocationBudget> chunks_;
+};
 
 bool RenderSceneConverter::ConvertExtentProxy(const UsdPrim& prim, RenderMesh* out) {
-  return impl_->ConvertExtentProxy(prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertExtentProxy(prim, out));
 }
 
 bool RenderSceneConverter::ConvertBoundsProxy(const UsdPrim& prim, const Float3& minimum,
                           const Float3& maximum, RenderMesh* out) {
-  return impl_->ConvertBoundsProxy(prim, minimum, maximum, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertBoundsProxy(prim, minimum, maximum, out));
 }
 
 bool RenderSceneConverter::ConvertRenderableMesh(const Stage& stage, const UsdPrim& prim,
                              RenderMesh* out) {
-  return impl_->ConvertRenderableMesh(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertRenderableMesh(stage, prim, out));
 }
 
 bool RenderSceneConverter::ConvertMesh(const Stage& stage, const UsdPrim& prim, RenderMesh* out) {
-  return impl_->ConvertMesh(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertMesh(stage, prim, out));
 }
 
 bool RenderSceneConverter::ConvertPoints(const Stage& stage, const UsdPrim& prim,
                      RenderPoints* out) {
-  return impl_->ConvertPoints(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertPoints(stage, prim, out));
 }
 
 bool RenderSceneConverter::ConvertCurves(const UsdPrim& prim, RenderCurves* out) {
-  return impl_->ConvertCurves(prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertCurves(prim, out));
 }
 
 bool RenderSceneConverter::ConvertPointInstancer(const UsdPrim& prim, RenderPointInstancer* out) {
-  return impl_->ConvertPointInstancer(prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertPointInstancer(prim, out));
 }
 
 bool RenderSceneConverter::ConvertMaterial(const ::lightusd::Stage& stage, const UsdPrim& prim, RenderMaterial* out) {
-  return impl_->ConvertMaterial(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertMaterial(stage, prim, out));
 }
 
 bool RenderSceneConverter::ConvertMaterial(const ::lightusd::Stage& stage,
                        const UsdPrim& prim, RenderMaterial* out,
                        RenderScene* scene) {
-  return impl_->ConvertMaterial(stage, prim, out, scene);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertMaterial(stage, prim, out, scene));
 }
 
 bool RenderSceneConverter::ConvertLight(const ::lightusd::Stage& stage,
                                        const UsdPrim& prim, RenderLight* out) {
-  return impl_->ConvertLight(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertLight(stage, prim, out));
 }
 
 bool RenderSceneConverter::ConvertCamera(const ::lightusd::Stage& stage,
                      const UsdPrim& prim, RenderCamera* out) {
-  return impl_->ConvertCamera(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertCamera(stage, prim, out));
 }
 
 bool RenderSceneConverter::ConvertSkeleton(const UsdPrim& prim, Skeleton* out) {
-  return impl_->ConvertSkeleton(prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertSkeleton(prim, out));
 }
 
 bool RenderSceneConverter::ConvertAnimation(const ::lightusd::Stage& stage,
                         const UsdPrim& prim, AnimationClip* out) {
-  return impl_->ConvertAnimation(stage, prim, out);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->ConvertAnimation(stage, prim, out));
 }
 
 bool RenderSceneConverter::TriangulateMesh(RenderMesh* mesh) {
-  return impl_->TriangulateMesh(mesh);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(impl_->TriangulateMesh(mesh));
 }
 
 bool RenderSceneConverter::ComputeVertexTangents(RenderMesh* mesh) {
-  return mesh && impl_->ComputeVertexTangents(mesh);
+  Impl::IndividualCall call(*impl_);
+  return call.Finish(mesh && impl_->ComputeVertexTangents(mesh));
 }
 
 bool RenderSceneConverter::LoadTexture(const std::string& asset_path, TextureImage* out) {

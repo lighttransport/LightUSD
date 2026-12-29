@@ -38,6 +38,7 @@ class ScopedChunkAllocationBudget {
   explicit ScopedChunkAllocationBudget(
       std::shared_ptr<ChunkAllocationBudget> budget);
   ~ScopedChunkAllocationBudget();
+  static bool HasCurrent();
   ScopedChunkAllocationBudget(const ScopedChunkAllocationBudget&) = delete;
   ScopedChunkAllocationBudget& operator=(const ScopedChunkAllocationBudget&) =
       delete;

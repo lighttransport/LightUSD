@@ -70,6 +70,10 @@ class RenderSceneConverter::Impl : public MeshConversion {
   // Texture loading
   bool LoadTexture(const std::string& asset_path, TextureImage* out);
 
+  class IndividualCall;
+  OperationStatus individual_status_ = OperationStatus::Ok;
+  std::shared_ptr<ChunkAllocationBudget> individual_budget_;
+
   // Get last error
   std::string GetLastError() const {
     ConverterStateLock lk(state_mu_);

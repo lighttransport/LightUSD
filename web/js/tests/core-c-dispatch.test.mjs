@@ -1631,11 +1631,19 @@ assert.throws(() => stream.setMaxMemoryLimitMB(0), /from 1 through 8192/);
 assert.throws(() => stream.getMaxMemoryLimitMB(1), /wrong argument count/);
 const largePoints = Array.from({length: 50000}, () => '(0,0,0)').join(',');
 const largeMeshUsd = encode(`#usda 1.0\ndef Mesh "Large" {\npoint3f[] points = [${largePoints}]\nint[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0,1,2]\n}`);
+// A full render stream requires completed scene conversion. Mesh-only
+// loading explicitly defers the same check to the geometry view request.
+const fullLoad = stream.begin(largeMeshUsd);
+assert.equal(fullLoad.success, false);
+assert.match(fullLoad.error, /memory limit|allocate geometry/i);
+assert.equal(stream.meshCount(), 0);
+stream.setMeshOnly(true);
 const largeLoad = stream.begin(largeMeshUsd);
 assert.equal(largeLoad.success, true, largeLoad.error || stream.error());
 const largeMeshView = stream.getMeshGeometryView(0);
 assert.match(largeMeshView.error, /materialization exceeds configured memory limit/);
 stream.end();
+stream.setMeshOnly(false);
 stream.setMaxMemoryLimitMB(1024);
 const assetBudgetStream = new module.RenderStream();
 assert.throws(() => assetBudgetStream.getMMapZeroCopy(), /not mmap-backed/);

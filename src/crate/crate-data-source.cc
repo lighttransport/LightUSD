@@ -3,6 +3,7 @@
 //
 // LightUSD - Crate data source implementation
 
+#include "core/operation-failures.hh"
 #include "crate-data-source.hh"
 
 #include "lazy-array.hh"
@@ -939,7 +940,9 @@ bool DecodeCrateArrayImpl(const uint8_t* base, size_t size, ValueRep rep,
   CrateAllocationBudget fallback(size, 0);
   if (!budget) budget = &fallback;
   auto charge = [&](uint64_t bytes) -> bool {
-    return budget->Charge(bytes) == nullptr;
+    if (!budget->Charge(bytes)) return true;
+    OperationFailures::Record(OperationFailures::CrateBudget);
+    return false;
   };
   auto charge_elements = [&](size_t count, size_t stride) -> bool {
     size_t bytes;

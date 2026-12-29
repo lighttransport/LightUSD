@@ -359,6 +359,14 @@ lightusd_status ToCStatus(::lightusd::OperationStatus status) {
   return LIGHTUSD_ERR_INTERNAL;
 }
 
+lightusd_status IndividualFailure(const td::RenderSceneConverter& converter,
+                                  const char* mismatch) {
+  const auto status = converter.GetLastIndividualStatus();
+  if (status == n::OperationStatus::Unsupported)
+    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH, mismatch);
+  return Fail(ToCStatus(status), converter.GetLastError());
+}
+
 lightusd_status BuildConverterConfig(const lightusd_stage* stage,
                                      const lightusd_render_config* cfg,
                                      td::ConverterConfig* config) {
@@ -1133,7 +1141,7 @@ lightusd_status lightusd_render_query_light(
   td::RenderLight light;
   if (!converter.ConvertLight(stage->ReadStage(),
                               lightusd_internal::FromC(prim), &light))
-    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH, "prim is not a renderable light");
+    return IndividualFailure(converter, "prim is not a renderable light");
 
   lightusd_render_light_query_info result{};
   result.struct_size = sizeof(result);
@@ -1241,8 +1249,7 @@ lightusd_status lightusd_render_convert_curves_ex(
   td::RenderSceneConverter converter(config);
   td::RenderCurves curves;
   if (!converter.ConvertCurves(lightusd_internal::FromC(prim), &curves))
-    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH,
-                "prim is not convertible as curves");
+    return IndividualFailure(converter, "prim is not convertible as curves");
   lightusd_render_scene* result =
       new (std::nothrow) lightusd_render_scene();
   if (!result) return Fail(LIGHTUSD_ERR_OUT_OF_MEMORY, "alloc failed");
@@ -1277,8 +1284,7 @@ lightusd_status lightusd_render_convert_mesh(
   td::RenderMesh mesh;
   const auto native_prim = lightusd_internal::FromC(prim);
   if (!converter.ConvertRenderableMesh(stage->ReadStage(), native_prim, &mesh)) {
-    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH,
-                "prim is not convertible as a renderable mesh");
+    return IndividualFailure(converter, "prim is not convertible as a renderable mesh");
   }
   lightusd_render_scene* result =
       new (std::nothrow) lightusd_render_scene();
@@ -1331,8 +1337,7 @@ lightusd_status lightusd_render_convert_mesh_proxy(
         td::Float3(bounds_max[0], bounds_max[1], bounds_max[2]), &mesh);
   }
   if (!converted)
-    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH,
-                "prim cannot produce the requested mesh proxy");
+    return IndividualFailure(converter, "prim cannot produce the requested mesh proxy");
   lightusd_render_scene* result =
       new (std::nothrow) lightusd_render_scene();
   if (!result) return Fail(LIGHTUSD_ERR_OUT_OF_MEMORY, "alloc failed");
@@ -1357,8 +1362,7 @@ lightusd_status lightusd_render_convert_instancer(
   td::RenderPointInstancer instancer;
   if (!converter.ConvertPointInstancer(lightusd_internal::FromC(prim),
                                        &instancer)) {
-    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH,
-                "prim is not convertible as a PointInstancer");
+    return IndividualFailure(converter, "prim is not convertible as a PointInstancer");
   }
   lightusd_render_scene* result =
       new (std::nothrow) lightusd_render_scene();
@@ -1387,8 +1391,7 @@ lightusd_status lightusd_render_convert_material(
   if (!converter.ConvertMaterial(stage->ReadStage(),
                                  lightusd_internal::FromC(prim), &material,
                                  &converted)) {
-    return Fail(LIGHTUSD_ERR_TYPE_MISMATCH,
-                "prim is not convertible as a material");
+    return IndividualFailure(converter, "prim is not convertible as a material");
   }
   lightusd_render_scene* result =
       new (std::nothrow) lightusd_render_scene();

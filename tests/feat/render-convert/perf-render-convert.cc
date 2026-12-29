@@ -22,6 +22,7 @@
 // Not a pass/fail timing gate: exits 0 unless conversion itself fails.
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -60,6 +61,7 @@ struct Options {
   int prims = 256;    // synthetic meshes when generating
   int iters = 3;
   int threads = 0;    // core-converter workers (0 = auto)
+  size_t crate_memory_mib = 0;  // use the default core load policy
   int legacy_threads = -2;  // legacy converter num_threads (-2 = default)
   bool json = false;
   bool legacy_only = false;
@@ -89,6 +91,16 @@ bool ParseOptions(int argc, char **argv, Options *opts) {
       const char *v = need_value();
       if (!v) return false;
       opts->threads = std::atoi(v);
+    } else if (arg == "--crate-memory-mib") {
+      const char *v = need_value();
+      if (!v) return false;
+      const char *end = v + std::char_traits<char>::length(v);
+      const auto parsed = std::from_chars(v, end, opts->crate_memory_mib);
+      if (parsed.ec != std::errc{} || parsed.ptr != end ||
+          !opts->crate_memory_mib || opts->crate_memory_mib > (SIZE_MAX >> 20)) {
+        std::fprintf(stderr, "expected a positive, representable MiB limit\n");
+        return false;
+      }
     } else if (arg == "--legacy-threads") {
       const char *v = need_value();
       if (!v) return false;
@@ -106,7 +118,7 @@ bool ParseOptions(int argc, char **argv, Options *opts) {
     } else if (arg == "--help" || arg == "-h") {
       std::printf(
           "Usage: %s [--prims N] [--iters N] [--threads N] [--json] "
-          "[--legacy-only] [--core-only] [--scene file.usda]\n",
+          "[--legacy-only] [--core-only] [--scene file.usd] [--crate-memory-mib N]\n",
           argv[0]);
       std::exit(0);
     } else {
@@ -462,11 +474,19 @@ uint64_t HashScene(const lightusd::tydra::RenderScene &scene) {
   return hsh.digest();
 }
 
-BenchResult Bench(const std::string &path, int iters, int threads) {
+BenchResult Bench(const std::string &path, int iters, int threads,
+                  size_t crate_memory_mib) {
   BenchResult res;
 
   lightusd::StageSession session;
-  if (!session.OpenFile(path)) {
+  lightusd::StageSessionOptions options;
+  if (crate_memory_mib) {
+    // The core loader clamps the Crate budget to the input limit.
+    const size_t bytes = crate_memory_mib << 20;
+    options.load.limits.max_input_bytes = bytes;
+    options.load.usdc_options.crate_options.max_memory = bytes;
+  }
+  if (!session.OpenFile(path, options)) {
     res.err = "core StageSession open failed: " + session.GetError();
     return res;
   }
@@ -491,7 +511,13 @@ BenchResult Bench(const std::string &path, int iters, int threads) {
       return res;
     }
     times.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
-    if (it == 0) ref_scene = std::move(result.scene);
+    if (it == 0) {
+      if (!result.warnings.empty()) {
+        std::fprintf(stderr, "core conversion produced %zu warnings, first is %s\n",
+                     result.warnings.size(), result.warnings.front().c_str());
+      }
+      ref_scene = std::move(result.scene);
+    }
   }
 
   res.ms = MedianMs(times);
@@ -586,7 +612,8 @@ int main(int argc, char **argv) {
 
 #if PERFRC_HAS_CORE
   if (want_core) {
-    BenchResult r = core_bench::Bench(scene_path, opts.iters, opts.threads);
+    BenchResult r = core_bench::Bench(scene_path, opts.iters, opts.threads,
+                                     opts.crate_memory_mib);
     if (!r.ok) {
       std::fprintf(stderr, "core: %s\n", r.err.c_str());
       all_ok = false;

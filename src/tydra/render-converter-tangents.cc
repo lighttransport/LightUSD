@@ -3,6 +3,7 @@
 //
 // Tydra - Mesh tangent conversion
 
+#include "core/operation-failures.hh"
 #include "render-converter-mesh.hh"
 #include "core/safe-arithmetic.hh"
 #include <cstring>
@@ -76,6 +77,7 @@ bool MeshConversion::ComputeVertexTangents(RenderMesh* mesh) {
   if (probe_overflow ||
       !ProbeAlloc(probe_bytes) ||
       ScratchWouldExceed(probe_bytes)) {
+    OperationFailures::Record(OperationFailures::Allocation);
     AddWarning("Out of memory computing tangents for mesh '" +
                         mesh->prim_path + "'; tangents skipped");
     return false;

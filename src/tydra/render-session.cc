@@ -2,6 +2,7 @@
 // Copyright 2024-Present Light Transport Entertainment Inc.
 
 #include "render-session.hh"
+#include "render-converter-failures.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -516,16 +517,21 @@ struct RenderSession::Impl {
     if (mesh_patch) {
       committed.reset(new (std::nothrow) RenderScene(*scene));
       if (committed) {
+        OperationFailures failures;
+        OperationFailures::Scope failure_scope(failures);
         converter.BeginOperation();
         for (size_t index : patched_meshes) {
           const std::string path = committed->meshes[index].prim_path;
           const ::lightusd::UsdPrim prim =
               snapshot.stage->GetPrimAtPath(path);
           RenderMesh replacement;
-          if (!converter.ConvertRenderableMesh(*snapshot.stage, prim,
-                                               &replacement)) {
+          const bool converted = converter.ConvertRenderableMesh(
+              *snapshot.stage, prim, &replacement);
+          if (!converted) {
             out.error = converter.GetLastError();
-            out.status = ::lightusd::OperationStatus::InvalidData;
+            out.status = converter.GetLastIndividualStatus();
+            if (out.status == OperationStatus::Unsupported)
+              out.status = OperationStatus::InvalidData;
             return out;
           }
           // Geometry-only changes retain the already resolved material table.
@@ -547,6 +553,7 @@ struct RenderSession::Impl {
           out.warnings.push_back(
               "RenderSession: could not refresh a point-instancer clone");
         }
+        if (ConversionFailed(failures, out.status, out.error)) return out;
         for (const std::string& path : refreshed_clones) {
           ::lightusd::PrimChange clone_change;
           clone_change.path = ::lightusd::Path(path);

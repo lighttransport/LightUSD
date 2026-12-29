@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
+#include "core/operation-failures.hh"
 #include "chunk-storage.hh"
 
 #include <cstdio>
@@ -21,6 +22,10 @@ ScopedChunkAllocationBudget::ScopedChunkAllocationBudget(
   current_budget = std::move(budget);
 }
 
+bool ScopedChunkAllocationBudget::HasCurrent() {
+  return current_budget != nullptr;
+}
+
 ScopedChunkAllocationBudget::~ScopedChunkAllocationBudget() {
   current_budget = std::move(previous_);
 }
@@ -39,14 +44,21 @@ ChunkAllocationBudget::ChunkAllocationBudget(size_t cap) : budget_(lu_budget_cre
 }
 ChunkAllocationBudget::~ChunkAllocationBudget() { lu_budget_release(budget_); }
 namespace detail {
+static bool CheckChunkAllocation(int ok) {
+  if (!ok) OperationFailures::Record(OperationFailures::Allocation);
+  return ok != 0;
+}
 bool ChunkStorage::reserve(size_t count) {
-  return lu_chunks_reserve(&state_, count, 0, current_budget ? current_budget->core() : nullptr) != 0;
+  return CheckChunkAllocation(
+      lu_chunks_reserve(&state_, count, 0, current_budget ? current_budget->core() : nullptr));
 }
 bool ChunkStorage::reserve_exact(size_t count) {
-  return lu_chunks_reserve(&state_, count, 1, current_budget ? current_budget->core() : nullptr) != 0;
+  return CheckChunkAllocation(
+      lu_chunks_reserve(&state_, count, 1, current_budget ? current_budget->core() : nullptr));
 }
 bool ChunkStorage::append(const void* data, size_t count) {
-  return lu_chunks_append(&state_, data, count, current_budget ? current_budget->core() : nullptr) != 0;
+  return CheckChunkAllocation(
+      lu_chunks_append(&state_, data, count, current_budget ? current_budget->core() : nullptr));
 }
 } // namespace detail
 } // namespace tydra

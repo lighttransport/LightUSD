@@ -113,6 +113,11 @@ class RenderSceneConverter {
   /// or their estimates add up to the memory limit.
   void BeginOperation();
 
+  /// Status of the last individual conversion. Unsupported indicates that
+  /// the prim could not be converted by the requested method. Discard the
+  /// output on failure. Whole-scene methods return their own status.
+  OperationStatus GetLastIndividualStatus() const;
+
   // Individual conversion methods (for custom pipelines)
   bool ConvertRenderableMesh(const Stage& stage, const UsdPrim& prim,
                              RenderMesh* out);
