@@ -3181,7 +3181,7 @@ void GLRenderer::appendMeshImpl(const DrawMeshCPU& sm, bool includeAux) {
   if (!includeAux) {
     // Surface-critical data is resident. Wire/source-face data is uploaded by
     // uploadMeshAux after the first useful frame.
-  } else if (!sm.wireframeIndices.empty()) {
+  } else if (!sm.wireframeIndices.empty() && sm.wireframeVertices.empty()) {
     glGenBuffers(1, &gm.wireEbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gm.wireEbo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,
@@ -3262,7 +3262,7 @@ void GLRenderer::uploadMeshAux(size_t meshIndex, const DrawMeshCPU& sm) {
   // dedicated instanced wire vertex shader. Skipping them here made payload
   // foliage and other progressively loaded instances permanently wireless.
   if (gm.wireEbo) return;
-  if (!sm.wireframeIndices.empty()) {
+  if (!sm.wireframeIndices.empty() && sm.wireframeVertices.empty()) {
     glGenBuffers(1, &gm.wireEbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gm.wireEbo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,

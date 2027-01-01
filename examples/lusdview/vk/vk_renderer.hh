@@ -885,6 +885,7 @@ class VulkanRenderer final : public Renderer {
   float maxSamplerAnisotropy_{1.0f};
   // VK_EXT_extended_dynamic_state: per-draw cull mode, so single-sided meshes
   // back-face-cull like the GL backend. Optional; false = no culling (legacy).
+  bool smoothLines_{false};
   bool dynCullSupported_{false};
   PFN_vkCmdSetCullModeEXT vkCmdSetCullMode_{nullptr};
   // shaderDrawParameters enables the instanced vertex shader's per-draw metadata
@@ -1068,6 +1069,7 @@ class VulkanRenderer final : public Renderer {
   VkDeviceMemory highlightLineMem_[kFramesInFlight]{};
   VkDeviceSize highlightLineCap_[kFramesInFlight]{};
   std::vector<HelperVertex> highlightLineCopy_;
+  uint32_t highlightWireFirst_{0}, highlightWireCount_{0};
   int highlightMeshIndex_{-1};
   bool highlightHasSubset_{false};
   bool highlightXray_{false};

@@ -181,7 +181,9 @@ json MCPServer::buildToolsList() const {
       "Re-read the root layer or one resolved path from get_scene_info's "
       "layer_dependencies, recompose the retained core Stage, and apply a "
       "transactional incremental renderer update. Omit path to reload the root.",
-      {{"path", strProp("resolved dependency-layer path (omit = root layer)")}}));
+      {{"watch", {{"type", "boolean"}, {"description", "Only toggle automatic scene reload"}}},
+       {"clear_overrides", {{"type", "boolean"}, {"description", "Discard material previews before reload"}}},
+       {"path", strProp("resolved dependency-layer path (omit = root layer)")}}));
   tools.push_back(tool(
       "timeline",
       "Control animation playback. op=get | play | pause | stop (reset to start) | "
@@ -209,6 +211,14 @@ json MCPServer::buildToolsList() const {
       "List live OpenPBR-capable render materials, including dual-authored "
       "PreviewSurface/OpenPBR materials and connection state.",
       json::object()));
+  tools.push_back(tool(
+      "preview_material",
+      "Inspect or preview USD PreviewSurface constants. values accepts base_color "
+      "(RGB), metalness and specular_roughness. make_constant detaches those maps.",
+      {{"material_id", {{"type", "integer"}}},
+       {"values", {{"type", "object"}}},
+       {"make_constant", {{"type", "boolean"}}}},
+      json::array({"material_id"})));
   tools.push_back(tool(
       "openpbr_material",
       "Get or live-edit a render material's complete OpenPBR constant block. "
@@ -459,6 +469,10 @@ void MCPServer::drain() {
         payload = host_->mcpRenderSettings(cmd->args, err);
       } else if (t == "list_openpbr_materials") {
         payload = host_->mcpListOpenPbrMaterials(cmd->args, err);
+      } else if (t == "preview_material") {
+        auto args = cmd->args;
+        args["preview_surface"] = true;
+        payload = host_->mcpOpenPbrMaterial(args, err);
       } else if (t == "openpbr_material") {
         payload = host_->mcpOpenPbrMaterial(cmd->args, err);
       } else if (t == "shader_reload") {

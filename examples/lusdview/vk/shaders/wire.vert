@@ -47,4 +47,6 @@ void main() {
                    aWeight, aInfluence, pos, nrm);
   }
   gl_Position = fr.viewProj * pc.model * vec4(pos, 1.0);
+  // Keep the near clipping boundary intact.
+  gl_Position.z -= min(pc.matAux.x, max(0.0, gl_Position.z));
 }

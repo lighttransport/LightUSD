@@ -254,6 +254,7 @@ struct HelperVertex {
 
 struct RendererCaps {
   const char* backend_name{""};
+  bool supportsWireRange{false};
   std::string gpu_name;
   std::string api_info;
   bool usesZeroToOneDepth{false};  // Vulkan clip space Z in [0,1]; GL in [-1,1]
@@ -331,6 +332,7 @@ struct RenderFrameParams {
   float depthScale{1.0f};  // Depth AOV: normalize camera distance by this (scene extent)
   float sceneMin[3]{0, 0, 0};     // Position AOV: scene bbox min
   float sceneExtent[3]{1, 1, 1};  // Position AOV: scene bbox size (max-min)
+  uint32_t highlightWireFirst{0}, highlightWireCount{0};
   int highlightMeshIndex{-1};  // draw a wireframe overlay on this mesh (-1 = none)
   // When set, the highlight overlay draws only these triangle vertex indices (a
   // selected GeomSubset of highlightMeshIndex) instead of the whole mesh.

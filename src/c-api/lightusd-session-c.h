@@ -123,6 +123,11 @@ LIGHTUSD_API void lightusd_document_options_init(lightusd_document_options* out)
 LIGHTUSD_API lightusd_status lightusd_document_session_create(
     const lightusd_document_options* options,
     lightusd_document_session** out);
+/* Explicit per-layer composition limits for an unopened session. Zero keeps
+ * the corresponding current limit. Does not change the resident memory cap. */
+LIGHTUSD_API lightusd_status lightusd_document_session_set_layer_limits(
+    lightusd_document_session* session, uint64_t max_asset_bytes,
+    uint64_t max_array_elements);
 LIGHTUSD_API void lightusd_document_session_destroy(lightusd_document_session* session);
 /* Configure callbacks before opening. Registration/userdata must outlive the
  * session or be replaced/cleared between operations. NULL disables delivery.

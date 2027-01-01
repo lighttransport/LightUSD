@@ -414,6 +414,12 @@ size_t CanonicalRasterMaterialIndex(const std::vector<int>& logicalToCanonical,
   return 0;
 }
 
+// An authored displacement terminal can resolve to zero. Preserve it in
+// material metadata, but don't sample a fallback image or tessellate for it.
+bool RasterDisplacementActive(const DrawMaterialCPU& material) {
+  return material.displacementTex >= 0 || material.displacementConst != 0.0f;
+}
+
 float PackRasterMaterialMetadata(int logicalId, bool displacementEnabled) {
   const uint32_t encodedId = logicalId >= 0
                                  ? static_cast<uint32_t>(logicalId) + 1u
@@ -690,6 +696,39 @@ int DeviceAutoScore(const VkPhysicalDeviceProperties& props,
   score += int(props.limits.maxImageDimension2D / 1024);
   return score;
 }
+
+// Keep a one-pixel footprint regardless of camera distance. Smooth line
+// rasterization modulates fragment alpha by coverage. Bias by one depth
+// increment for coplanar roundoff, never by an unbounded grazing slope.
+struct WireRasterState {
+  VkPipelineRasterizationLineStateCreateInfoEXT line{};
+  VkPipelineRasterizationStateCreateInfo raster;
+  VkPipelineColorBlendAttachmentState attachment;
+  VkPipelineColorBlendStateCreateInfo blend;
+
+  WireRasterState(bool smooth, const VkPipelineRasterizationStateCreateInfo& rs,
+                  const VkPipelineColorBlendStateCreateInfo& cb)
+      : raster(rs), attachment(*cb.pAttachments), blend(cb) {
+    raster.lineWidth = 1.0f;
+    raster.depthBiasEnable = VK_TRUE;
+    raster.depthBiasConstantFactor = -1.0f;
+    raster.depthBiasSlopeFactor = 0.0f;
+    if (smooth) {
+      line.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT;
+      line.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT;
+      line.pNext = raster.pNext;
+      raster.pNext = &line;
+    }
+    attachment.blendEnable = VK_TRUE;
+    attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    attachment.colorBlendOp = VK_BLEND_OP_ADD;
+    attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    blend.pAttachments = &attachment;
+  }
+};
 
 bool PhysicalDeviceHasExtension(VkPhysicalDevice device, const char* name) {
   uint32_t n = 0;
@@ -1558,6 +1597,26 @@ bool VulkanRenderer::createDevice(std::string* err) {
       ci.pNext = &eds;
     } else {
       dynCullSupported_ = false;
+    }
+  }
+
+  smoothLines_ = false;
+  VkPhysicalDeviceLineRasterizationFeaturesEXT lines{};
+  lines.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
+  if (PhysicalDeviceHasExtension(phys_, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME)) {
+    VkPhysicalDeviceFeatures2 query{};
+    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    query.pNext = &lines;
+    vkGetPhysicalDeviceFeatures2(phys_, &query);
+    if (lines.smoothLines) {
+      devExts.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+      lines = {};
+      lines.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
+      lines.smoothLines = VK_TRUE;
+      lines.pNext = const_cast<void*>(ci.pNext);
+      ci.pNext = &lines;
+      smoothLines_ = true;
+      LOGI("Vulkan smooth wireframe lines enabled");
     }
   }
 
@@ -3118,18 +3177,13 @@ bool VulkanRenderer::createPipeline(std::string* err) {
     wireDs.depthTestEnable = VK_TRUE;
     wireDs.depthWriteEnable = VK_FALSE;
     wireDs.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-    VkPipelineRasterizationStateCreateInfo wireRs = rs;
-    // The authored edges share the exact surface depth with the hidden-line
-    // prepass (or the shaded fill), so no bias is needed. A negative bias pulls
-    // occluded edges forward and makes them leak through the surface.
-    wireRs.depthBiasEnable = VK_FALSE;
-    wireRs.depthBiasConstantFactor = 0.0f;
-    wireRs.depthBiasSlopeFactor = 0.0f;
+    WireRasterState wire(smoothLines_, rs, cb);
     VkGraphicsPipelineCreateInfo wireCi = ci;
+    wireCi.pRasterizationState = &wire.raster;
+    wireCi.pColorBlendState = &wire.blend;
     wireCi.pStages = wireStages;
     wireCi.pInputAssemblyState = &wireIa;
     wireCi.pDepthStencilState = &wireDs;
-    wireCi.pRasterizationState = &wireRs;
     if (!wireVs || !wireFs || vkCreateGraphicsPipelines(device_, pipelineCache, 1, &wireCi, nullptr,
                                   &wirePipeline_) != VK_SUCCESS) {
       wirePipeline_ = VK_NULL_HANDLE;
@@ -3547,15 +3601,13 @@ bool VulkanRenderer::createInstPipeline(std::string* err) {
     wiDs.depthTestEnable = VK_TRUE;
     wiDs.depthWriteEnable = VK_FALSE;
     wiDs.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-    VkPipelineColorBlendAttachmentState wiCba = cba;
-    wiCba.blendEnable = VK_FALSE;
-    VkPipelineColorBlendStateCreateInfo wiCb = cb;
-    wiCb.pAttachments = &wiCba;
+    WireRasterState wire(smoothLines_, rs, cb);
     VkGraphicsPipelineCreateInfo wiCi = ci;
+    wiCi.pRasterizationState = &wire.raster;
+    wiCi.pColorBlendState = &wire.blend;
     wiCi.pStages = wiStages;
     wiCi.pInputAssemblyState = &wiIa;
     wiCi.pDepthStencilState = &wiDs;
-    wiCi.pColorBlendState = &wiCb;
     wiCi.layout = pipelineLayout_;
     if (!wireInstVs || !wireInstFs ||
         vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &wiCi, nullptr,
@@ -3776,19 +3828,11 @@ bool VulkanRenderer::createLinePipeline(std::string* err) {
     dsHighlight.depthTestEnable = VK_TRUE;
     dsHighlight.depthWriteEnable = VK_FALSE;
     dsHighlight.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-    VkPipelineColorBlendAttachmentState hlAttachment = cba;
-    hlAttachment.blendEnable = VK_TRUE;
-    hlAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    hlAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    hlAttachment.colorBlendOp = VK_BLEND_OP_ADD;
-    hlAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    hlAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    hlAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
-    VkPipelineColorBlendStateCreateInfo hlBlend = cb;
-    hlBlend.pAttachments = &hlAttachment;
+    WireRasterState wire(smoothLines_, rs, cb);
     VkGraphicsPipelineCreateInfo hlCi = ci;
+    hlCi.pRasterizationState = &wire.raster;
+    hlCi.pColorBlendState = &wire.blend;
     hlCi.pDepthStencilState = &dsHighlight;
-    hlCi.pColorBlendState = &hlBlend;
     if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &hlCi, nullptr,
                                   &highlightLinePipeline_) != VK_SUCCESS)
       highlightLinePipeline_ = VK_NULL_HANDLE;
@@ -6664,6 +6708,7 @@ bool VulkanRenderer::init(GLFWwindow* window, std::string* err) {
   window_ = window;
   headless_ = (window == nullptr);  // windowless: no surface/swapchain
   caps_.backend_name = "Vulkan";
+  caps_.supportsWireRange = true;
   caps_.usesZeroToOneDepth = true;
   caps_.flipViewportV = false;  // we Y-flip via a negative-height viewport
   caps_.supportsGpuSkinning = true;
@@ -10641,11 +10686,11 @@ uint64_t VulkanRenderer::drawNativeCarriers(VkCommandBuffer cb,
   push.cameraRight[0] = view_[0];
   push.cameraRight[1] = view_[4];
   push.cameraRight[2] = view_[8];
-  push.cameraRight[3] = static_cast<float>(swapExtent_.width);
+  push.cameraRight[3] = static_cast<float>(vpW_);
   push.cameraUp[0] = view_[1];
   push.cameraUp[1] = view_[5];
   push.cameraUp[2] = view_[9];
-  push.cameraUp[3] = static_cast<float>(swapExtent_.height);
+  push.cameraUp[3] = static_cast<float>(vpH_);
   for (const NativeCarrierRange& range : nativeCarrierRanges_) {
     if (transparencyClass == 0 && range.translucent) continue;
     if (transparencyClass == 1 && !range.translucent) continue;
@@ -15858,8 +15903,11 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
   // Subset and RT highlights still use explicit CPU edges. Whole-mesh raster
   // selection uses the surface-wire pipeline below so it follows tessellation
   // and displacement exactly and does not draw a coarse overlay afterward.
+  highlightWireFirst_ = params.highlightWireFirst;
+  highlightWireCount_ = params.highlightWireCount;
   highlightMeshIndex_ = params.highlightMeshIndex;
-  highlightHasSubset_ = params.highlightIndices && params.highlightIndexCount > 0;
+  highlightHasSubset_ = !highlightWireCount_ && params.highlightIndices &&
+                        params.highlightIndexCount > 0;
   // The GUI only supplies CPU highlight lines when the GPU surface-wire pass
   // cannot represent the selection: GeomSubset outlines, the ray-traced overlay,
   // instanced prims (the wire pass is single-draw) and multi-selections. Keep
@@ -17121,8 +17169,8 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
           const bool shadowDisplaced =
               displacement_ && sub.materialId >= 0 &&
               static_cast<size_t>(sub.materialId) < rtMaterialsCpu_.size() &&
-              rtMaterialsCpu_[static_cast<size_t>(sub.materialId)]
-                  .hasDisplacement();
+              RasterDisplacementActive(
+                  rtMaterialsCpu_[static_cast<size_t>(sub.materialId)]);
           push.emissive[3] = PackRasterMaterialMetadata(
               sub.materialId, shadowDisplaced);
           push.ids[0] = static_cast<int>(CanonicalRasterMaterialIndex(
@@ -17559,13 +17607,11 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
                                   0, 1, &materialDs, 0, nullptr);
           materialBound = materialDs;
         }
-        // The displacement image lives at material binding 16. A black fallback
-        // makes the unconditional vertex/TES sample a no-op.
         bool displaced = false;
         if (displacement_ && materialId >= 0 &&
             static_cast<size_t>(materialId) < rtMaterialsCpu_.size()) {
-          displaced = rtMaterialsCpu_[static_cast<size_t>(materialId)]
-                          .hasDisplacement();
+          displaced = RasterDisplacementActive(
+              rtMaterialsCpu_[static_cast<size_t>(materialId)]);
         }
         PushC pc{};
         std::memcpy(pc.model, W.m, sizeof(pc.model));
@@ -17720,6 +17766,15 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
     const bool wireXrayActive = wireXray_ && wireMode_ != 0;
     if ((wireMode_ != 0 || (highlightMeshIndex_ >= 0 && !highlightHasSubset_)) &&
         wirePipeline_ != VK_NULL_HANDLE) {
+      // A line sample can sit half a pixel off the triangle's depth
+      // plane. Move the wire toward the eye by 0.65 pixel in view space.
+      // For perspective z_ndc = A + B/w, a pixel spans w/focalPx, so
+      // the clip-space correction is |B|/focalPx independent of distance.
+      // Orthographic depth instead has a constant derivative P[10].
+      const float focalPx = 0.5f * float(vpH_) * std::abs(proj_[5]);
+      const float depthScale = std::abs(proj_[15]) < 1e-6f
+                                   ? std::abs(proj_[14]) : std::abs(proj_[10]);
+      const float wireOffset = focalPx > 0 ? 0.65f * depthScale / focalPx : 0.0f;
       if (dynCullSupported_) vkCmdSetCullMode_(cb, VK_CULL_MODE_NONE);
       if (!materialSets_.empty() && materialSets_[0]) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -17764,6 +17819,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
         vkCmdBindIndexBuffer(cb, mesh.wireEbo, 0, VK_INDEX_TYPE_UINT32);
         PushC pc{};
         std::memcpy(pc.model, mesh.world, sizeof(pc.model));
+        pc.matAux[0] = wireOffset;
         pc.baseColor[0] = selected ? 1.0f : 0.18f;
         pc.baseColor[1] = selected ? 0.48f : 0.20f;
         pc.baseColor[2] = selected ? 0.04f : 0.23f;
@@ -17774,10 +17830,15 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
         // buffer of a subdivided mesh has no deform data (see wire.vert).
         pc.ids[3] = mesh.wireVbo == VK_NULL_HANDLE ? 1 : 0;
         vkCmdPushConstants(cb, pipelineLayout_, pushStages_, 0, sizeof(pc), &pc);
-        vkCmdDrawIndexed(cb, mesh.wireIndexCount, 1, 0, 0, 0);
+        const bool range = selected && highlightWireCount_ != 0;
+        const uint32_t first = range ? highlightWireFirst_ : 0;
+        const uint32_t count = range ? highlightWireCount_ : mesh.wireIndexCount;
+        if (first > mesh.wireIndexCount || count > mesh.wireIndexCount - first)
+          continue;
+        vkCmdDrawIndexed(cb, count, 1, first, 0, 0);
         if (std::getenv("LUSDVIEW_DEBUG_WIRE"))
           LOGI("Vulkan authored cage draw: mesh=%zu indices=%u selected=%d",
-               mi, mesh.wireIndexCount, selected ? 1 : 0);
+               mi, count, selected ? 1 : 0);
       }
 
       // Instanced prototypes: draw their authored cage at every visible
@@ -17824,6 +17885,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
             PushC pc{};
             // Identity model: the per-instance rows already carry the placement.
             pc.model[0] = pc.model[5] = pc.model[10] = pc.model[15] = 1.0f;
+            pc.matAux[0] = wireOffset;
             pc.baseColor[0] = selected ? 1.0f : 0.18f;
             pc.baseColor[1] = selected ? 0.48f : 0.20f;
             pc.baseColor[2] = selected ? 0.04f : 0.23f;

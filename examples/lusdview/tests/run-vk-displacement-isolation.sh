@@ -20,7 +20,7 @@ for name, values in (("flat", (0, 0)), ("raised", (0, 255))):
 PY
 
 write_scene() {
-  local path="$1" texture="$2"
+  local path="$1" texture="$2" terminal="${3:-}"
   cat > "$path" <<USDA
 #usda 1.0
 (defaultPrim = "World" upAxis = "Y")
@@ -69,9 +69,11 @@ def Xform "World" {
     }
   }
   def Material "Plain" {
+    $terminal
     token outputs:surface.connect = </World/Plain/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "UsdPreviewSurface"
+      token outputs:displacement
       color3f inputs:diffuseColor = (0.1,0.7,0.2)
       float inputs:roughness = 1
       token outputs:surface
@@ -82,6 +84,9 @@ USDA
 }
 write_scene "$OUT/flat.usda" flat
 write_scene "$OUT/raised.usda" raised
+# A connected PreviewSurface displacement output with no authored height
+# resolves to zero. It must not inflate the mesh along its normals.
+write_scene "$OUT/zero.usda" raised 'token outputs:displacement.connect = </World/Plain/P.outputs:displacement>'
 
 render() {
   "$BIN" --headless --backend vk --config "$OUT/config.json" --frames 4 \
@@ -90,6 +95,11 @@ render() {
 }
 render flat || { echo "SKIP: Vulkan raster unavailable"; exit "$SKIP"; }
 render raised || { echo "FAIL: raised Vulkan raster render"; exit 1; }
+
+render zero || { echo "FAIL: zero displacement terminal render"; exit 1; }
+cmp "$OUT/raised.ppm" "$OUT/zero.ppm" || {
+  echo "FAIL: zero displacement terminal changed raster output"; exit 1;
+}
 
 python3 - "$OUT/flat.ppm" "$OUT/raised.ppm" <<'PY'
 import re, sys

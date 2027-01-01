@@ -33,6 +33,7 @@ class ViewerDocument {
     // The adapter supplies document progress callbacks and open variant pointers.
     lightusd_document_options document;
     lightusd_document_open_config open;
+    uint64_t layerBytes{0}, layerElements{0};
     Variants variants;
     std::function<bool(const lightusd_document_progress&)> progress_callback;
     std::function<bool(const lightusd_document_preview&)> early_preview_callback, preview_callback;

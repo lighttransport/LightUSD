@@ -314,6 +314,7 @@ int main(int argc, char** argv) {
   bool lodMaxMemExplicit = false;
   bool lodMaxVramExplicit = false;
   bool maxAssetBytesExplicit = false;
+  std::uint64_t layerElements = 0;
   std::uint64_t maxAssetReadBytes = 0;
   double timeBudget = 0.0;    // 0 = unlimited
   unsigned compositionThreads = 0;
@@ -378,6 +379,7 @@ int main(int argc, char** argv) {
   std::optional<lusdview::RenderMode> wantMode;  // --mode <name>: any render mode
   std::vector<std::pair<std::string, float>> wantBlend;  // --blend NAME=WEIGHT
   std::string wantSelect;  // --select <prim path>
+  bool liveSceneReload = false;
   bool mcpStdio = false;      // MCP server: stdio transport
   int mcpHttpPort = 0;        // MCP server: HTTP transport port (0 = off)
   bool liveShaderWatch = false;  // poll active GPU shader/kernel source
@@ -557,6 +559,9 @@ int main(int argc, char** argv) {
     } if (std::strcmp(argv[i], "--max-tris") == 0 && (i + 1) < argc) {
       maxTris = std::atoll(argv[++i]);
       maxTrisExplicit = true;
+    } if (std::strcmp(argv[i], "--max-layer-elements") == 0 && i + 1 < argc) {
+      layerElements = ParseByteCount(argv[++i]);
+      if (!layerElements) return 1;
     } if (std::strcmp(argv[i], "--max-asset-bytes") == 0 && (i + 1) < argc) {
       // Override per-asset composition/resolver read cap (default 512MB).
       // Accepts a byte count with optional K/M/G suffix, e.g. 2G.
@@ -1323,6 +1328,9 @@ int main(int argc, char** argv) {
     } if (std::strcmp(argv[i], "--mcp") == 0) {
       mcpStdio = true;
       if (mcpHttpPort == 0) mcpHttpPort = 8080;
+    } if (std::strcmp(argv[i], "--live-scene-reload") == 0) {
+      liveSceneReload = true;
+      continue;
     } if (std::strcmp(argv[i], "--live-shader-reload") == 0) {
       liveShaderWatch = true;
     } if (std::strcmp(argv[i], "--materialx-vk-shader-max-kib") == 0 &&
@@ -1514,6 +1522,7 @@ int main(int argc, char** argv) {
           "against (GiB). Default: probed from the device. Everything else "
           "(--max-gpu-mem, texture edge/byte caps, upload staging) is derived "
           "from it, so lowering this one number rehearses a smaller card.\n"
+          "  --max-layer-elements N  Override array element limit for composed layers.\n"
           "  --max-asset-bytes N  Override the per-asset composition read cap "
           "(default 512M; accepts K/M/G suffix, e.g. 2G) for scenes with large "
           "single crates (e.g. Moore Lane's 896MB subLayer).\n"
@@ -1654,6 +1663,7 @@ int main(int argc, char** argv) {
           "  --autorigger PATH  External JSON-RPC auto-rigger executable (vchar).\n"
           "  --mcp-http    Run the MCP server over HTTP (default port 8080).\n"
           "  --mcp         Both transports.\n"
+          "  --live-scene-reload  Watch USD layers and file textures for changes.\n"
           "  --live-shader-reload  Watch the active Vulkan/CUDA/HIP RT source and\n"
           "                        transactionally recompile it after file saves.\n"
           "  --materialx-vk-shader-max-kib N  Reject larger Vulkan shader sources\n"
@@ -2246,6 +2256,8 @@ int main(int argc, char** argv) {
     // Keep the core loader bounded even without a named large-scene profile.
     // Profiles may tighten these values below, but ordinary preview/headless
     // loads must not fall back to unlimited composition or GPU staging.
+    lo.layerBytes = maxAssetBytesExplicit ? maxAssetReadBytes : 0;
+    lo.layerElements = layerElements;
     lo.maxMemoryBytes = static_cast<size_t>(targetBudget.host_limit);
     lo.gpuGeometryBudgetBytes = fullFidelity
         ? 0
@@ -2418,6 +2430,7 @@ int main(int argc, char** argv) {
                               !captureBlackBackground && backend == lusdview::Backend::Vulkan);
   app.setSkinningMode(skinningMode);
   app.setPlayAnimation(playAnim);
+  app.setLiveSceneReload(liveSceneReload);
   app.setMcpStdio(mcpStdio);
   app.setMcpHttp(mcpHttpPort);
   app.setLiveShaderWatch(liveShaderWatch);

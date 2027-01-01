@@ -44,4 +44,6 @@ void main() {
   // Row-vector convention, matching mesh_inst.vert: rows are the output axes.
   const vec3 world = vec3(dot(p, aRow0), dot(p, aRow1), dot(p, aRow2));
   gl_Position = fr.viewProj * pc.model * vec4(world, 1.0);
+  // Keep the near clipping boundary intact.
+  gl_Position.z -= min(pc.matAux.x, max(0.0, gl_Position.z));
 }

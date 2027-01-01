@@ -375,6 +375,8 @@ static void test_open_config(const char* filename) {
   lightusd_document_open_config config;
   lightusd_document_open_config_init(&config);
   assert(config.flags == 0 && config.variant_count == 0 && config.opinion_batch_size == 0);
+  assert(lightusd_document_session_set_layer_limits(NULL, 0, 0) == LIGHTUSD_ERR_INVALID_ARG);
+  assert(lightusd_document_session_set_layer_limits(session, 1048576, 4096) == LIGHTUSD_OK);
   assert(lightusd_document_session_configure_open(NULL, &config) == LIGHTUSD_ERR_INVALID_ARG);
   assert(lightusd_document_session_configure_open(session, NULL) == LIGHTUSD_ERR_INVALID_ARG);
   char choice[] = "high";
@@ -399,6 +401,7 @@ static void test_open_config(const char* filename) {
   assert(lightusd_document_session_open_file(session, filename, &snapshot) == LIGHTUSD_OK);
   assert(lightusd_document_snapshot_has_prim(snapshot, "/Root/High"));
   assert(!lightusd_document_snapshot_has_prim(snapshot, "/Root/Low"));
+  assert(lightusd_document_session_set_layer_limits(session, 0, 0) == LIGHTUSD_ERR_BUSY);
   assert(lightusd_document_session_configure_open(session, &config) == LIGHTUSD_ERR_BUSY);
   lightusd_document_snapshot_destroy(snapshot);
   assert(lightusd_document_session_reload_layer(session, filename, &snapshot) == LIGHTUSD_OK);

@@ -698,7 +698,7 @@ produce the same result when their scene order is reversed.
 | `lusdview_camera_nav_test` | Camera navigation | None (compiled unit) |
 | `lusdview-core-nonmesh-extraction` | Default-loader Points/Curves records | Vulkan backend |
 | `lusdview-gl-nonmesh-render` | GL carrier-render for Points/Curves | No GL context |
-| `lusdview-vk-nonmesh-render` | VK carrier-render for Points/Curves | No Vulkan backend |
+| `lusdview-vk-nonmesh-render` | VK Points/Curves rendering and subpixel strand continuity | No Vulkan backend |
 | `lusdview-dome-orientation` | DomeLight IBL orientation | No GPU |
 | `lusdview-light-record-equivalence` | Next/legacy light record parity | `xvfb-run` |
 | `lusdview-camera-record-equivalence` | Next/legacy camera record parity | `xvfb-run` |
@@ -3949,7 +3949,9 @@ performance measurements.
 `lusdview-wire-depth-fill` renders an authored quad in shaded and wireframe
 modes with a fixed camera. It requires a visible shaded interior and an
 unpainted wireframe interior, catching an opaque shader specialization replacing
-the color-write-disabled depth pipeline. It runs on software or hardware Vulkan.
+the color-write-disabled depth pipeline. It also checks that the front perimeter
+is visible and the edges of a smaller quad behind it stay hidden. It runs on
+software or hardware Vulkan.
 The deformation depth-parity harness disables the grid as well as skeleton
 helpers: grid placement follows posed bounds and is composited after the AOV,
 so it can differ even when CPU/GPU geometry matches.
@@ -7309,3 +7311,37 @@ individual calls in the batch.
 `core_test_render_session_c` checks that a one-byte geometry limit returns
 `LIGHTUSD_ERR_RESOURCE_LIMIT` and a null scene for a single mesh. The same
 mesh can then be converted with the normal configuration.
+
+### Interactive scene reload
+
+Run `scripts/xctest.sh ctest --test-dir build_ninja -R '^(lusdview-incremental-layer-reload|core_test_document_session_c)$' --output-on-failure`.
+The viewer regression uses MCP to exercise dependency updates, malformed
+root saves, atomic recovery, camera continuity and PreviewSurface edits
+across reload and reset. For desktop review use the persistent session
+instructions in [the viewer README](../examples/lusdview/README.md#persistent-desktop-review).
+
+For a bounded ALab frame 1004 review, allow about 8 GiB of temporary
+storage. The generated layer references the merged character and animation
+cache, with the baked frame and topology directly composed. This isolates
+the frame from clip playback. Use a free port for a new managed session.
+
+```sh
+scene=$(bash examples/lusdview/tests/prepare-alab-stoat.sh "$ALAB_MERGED" "$ALAB_PROCEDURALS_ZIP")
+LUSDVIEW_SESSION_OPTIONS='--time 1004 --max-asset-bytes 16G --max-layer-elements 100000000 --large-scene-profile instance-heavy --curve-preview-strands 200000 --raster-lod-full-px 0.01 --raster-lod-cull-px 0' \
+  python3 scripts/lusdview-session.py --port 8081 start "$scene"
+```
+
+The curve cap admits strands in scene order. Check the retained count and
+skipped geometry before judging coverage. Full groom upload can exhaust
+a 16 GiB GPU even when the converted CPU geometry fits.
+
+The Vulkan incremental layer test also focuses the second of two translated
+subdivision quads sharing a batch. It checks that the orange highlight appears
+only on the selected side. For a closer manual check, select a subdivided ring
+by path and by clicking the viewport. Its authored perimeter should follow
+the ring without triangulation lines across the opening.
+
+With `LUSDVIEW_ENABLE_GL_THREAD=ON`, `lusdview-vulkan-focus-redraw-threaded`
+uses a window under Xvfb. It switches focus between two subdivision cages and
+clears the selection while verifying the camera stays fixed. Headless mode
+bypasses the render thread and cannot test this frame cache.

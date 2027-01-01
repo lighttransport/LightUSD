@@ -460,6 +460,28 @@ void lightusd_document_open_config_init(lightusd_document_open_config* out) {
   out->struct_size = sizeof(*out);
 }
 
+lightusd_status lightusd_document_session_set_layer_limits(
+    lightusd_document_session* session, uint64_t bytes, uint64_t elements) {
+  if (!session) return Fail(LIGHTUSD_ERR_INVALID_ARG, "session is null");
+  if (session->session.IsOpen())
+    return Fail(LIGHTUSD_ERR_BUSY, "configure before opening the document");
+  if (bytes > (std::numeric_limits<size_t>::max)() ||
+      elements > (std::numeric_limits<size_t>::max)())
+    return Fail(LIGHTUSD_ERR_OVERFLOW, "layer limit exceeds address space");
+  const auto status = ToStatus(session->session.TrimCaches());
+  if (status != LIGHTUSD_OK) return Fail(status, "document operation in progress");
+  auto& options = session->options;
+  if (bytes) {
+    options.composition.max_layer_memory = static_cast<size_t>(bytes);
+    options.load.limits.max_asset_bytes = static_cast<size_t>(bytes);
+  }
+  if (elements) {
+    options.composition.max_array_elements = static_cast<size_t>(elements);
+    options.load.limits.max_array_elements = static_cast<size_t>(elements);
+  }
+  return LIGHTUSD_OK;
+}
+
 lightusd_status lightusd_document_session_configure_open(
     lightusd_document_session* session, const lightusd_document_open_config* config) {
   if (!session || !config || config->struct_size < sizeof(*config) ||

@@ -109,37 +109,26 @@ void main() {
       : (pc.mode.y == 1 ? fr.shadowViewProj : fr.viewProj);
   gl_Position = vp * vec4(p, 1.0);
 
-  // Very thin ribbons otherwise become unstable sub-pixel triangles before
-  // the fragment shader gets a chance to apply analytic edge coverage. Keep
-  // at least a 1.3-pixel raster footprint in the color pass; vLocal still
-  // carries the authored edge, so the fragment shader softens the expansion.
+  // Pad both sides by half a pixel so the fragment shader can integrate
+  // coverage outside the geometric edge. Neighbouring segments share the
+  // same end cross-section; longitudinal padding would double-blend joins.
   if (pc.ids.x == 1 && pc.mode.y == 0 &&
       pc.cameraRight.w > 0.0 && pc.cameraUp.w > 0.0) {
     vec4 centerClip = vp * vec4(ribbonCenter, 1.0);
-    if (abs(centerClip.w) > 1e-6 && abs(gl_Position.w) > 1e-6) {
+    if (centerClip.w > 1e-6 && gl_Position.w > 1e-6) {
       vec2 centerNdc = centerClip.xy / centerClip.w;
-      vec2 edgeNdc = gl_Position.xy / gl_Position.w;
-      vec2 viewport = vec2(pc.cameraRight.w, pc.cameraUp.w);
-      vec2 deltaPixels = (edgeNdc - centerNdc) * viewport * 0.5;
-      float halfWidthPixels = length(deltaPixels);
-      if (halfWidthPixels > 1e-5 && halfWidthPixels < 0.65) {
-        edgeNdc = centerNdc + (edgeNdc - centerNdc) *
-                                  (0.65 / halfWidthPixels);
+      vec2 offset = gl_Position.xy / gl_Position.w - centerNdc;
+      float radius = length(offset * vec2(pc.cameraRight.w, pc.cameraUp.w)) * 0.5;
+      if (radius > 1e-6) {
+        // A one-pixel minimum keeps distant strands legible. Preserve the
+        // authored diameter at larger scales and leave zero widths collapsed.
+        float visibleRadius = max(radius, 0.5);
+        float extent = visibleRadius + 0.5;
+        gl_Position.xy = (centerNdc + offset * (extent / radius)) * gl_Position.w;
+        vLocal = vec2(corner.x * extent, visibleRadius);
+      } else {
+        vLocal = vec2(0.0);
       }
-      // Adjacent curve segments are separate ribbon instances. A half-pixel
-      // overlap closes rasterization-rule pinholes at their shared endpoints,
-      // which otherwise turn distant whiskers into dotted lines.
-      vec4 p0Clip = vp * vec4(aP0, 1.0);
-      vec4 p1Clip = vp * vec4(aP1, 1.0);
-      if (abs(p0Clip.w) > 1e-6 && abs(p1Clip.w) > 1e-6) {
-        vec2 segmentPixels =
-            (p1Clip.xy / p1Clip.w - p0Clip.xy / p0Clip.w) * viewport * 0.5;
-        if (dot(segmentPixels, segmentPixels) > 1e-6) {
-          vec2 segmentDirPixels = normalize(segmentPixels);
-          edgeNdc += segmentDirPixels * corner.y / viewport;
-        }
-      }
-      gl_Position.xy = edgeNdc * gl_Position.w;
     }
   }
 }

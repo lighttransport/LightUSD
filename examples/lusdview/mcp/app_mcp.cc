@@ -240,6 +240,17 @@ json App::mcpSceneInfo(const json&, std::string&) {
               {"texture_count", draw_.textures.size()},
               {"upAxis", camera_.upAxis()},
               {"has_bounds", draw_.hasBounds}};
+  size_t strands = 0;
+  for (const auto& curves : draw_.curves) strands += curves.vertexCounts.size();
+  out["curve_prim_count"] = draw_.curves.size();
+  out["retained_strands"] = strands;
+  out["skipped_count"] = draw_.skipped.size();
+  out["watch"] = gui_.liveSceneReload;
+  out["watched_files"] = sceneFiles_.size();
+  out["pending_changes"] = dirtyFiles_;
+  out["last_reload"] = lastReload_;
+  out["reload_error"] = reloadError_;
+  out["material_overrides"] = materialOverrides_.size();
   if (loadActive_) out["loading_path"] = loadingPath_;
   if (!loaded_.err.empty()) out["error"] = loaded_.err;
   out["aabb_min"] = arr3(draw_.aabbMin);
@@ -614,6 +625,7 @@ json App::mcpVirtualHuman(const std::string& tool, const json& args,
     lightusd::tydra::ClampRealtimePbrMaterial(&p);
     pendingOpenPbrEdit_.materialId = id;
     pendingOpenPbrEdit_.constants = p;
+    pendingOpenPbrEdit_.previewSurface = false;
     pendingOpenPbrEdit_.makeConstant = false;
     hasPendingOpenPbrEdit_ = true;
     return {{"pending", true}, {"material_id", id},
@@ -879,12 +891,23 @@ json App::mcpOpenPbrMaterial(const json& args, std::string& err) {
     return json::object();
   }
   const int id = args["material_id"].get<int>();
-  if (id < 0 || static_cast<size_t>(id) >= draw_.materials.size() ||
-      !draw_.materials[static_cast<size_t>(id)].hasOpenPBRSurface) {
-    err = "openpbr_material: material_id is not OpenPBR-capable";
+  const bool preview = args.value("preview_surface", false);
+  if (id < 0 || static_cast<size_t>(id) >= draw_.materials.size()) {
+    err = "invalid material_id";
     return json::object();
   }
   DrawMaterialCPU& material = draw_.materials[static_cast<size_t>(id)];
+  if (preview ? !material.hasUsdPreviewSurface : !material.hasOpenPBRSurface) {
+    err = "material does not support requested surface";
+    return json::object();
+  }
+  auto describe = [&]() -> json {
+    if (!preview) return openPbrMaterialJson(id, material);
+    return {{"material_id", id}, {"path", material.absPath},
+            {"values", {{"base_color", arr3(material.baseColor)},
+                        {"metalness", material.metallic},
+                        {"specular_roughness", material.roughness}}}};
+  };
   const bool makeConstant = args.value("make_constant", false);
   const bool hasValues = args.contains("values");
   if (hasValues && !args["values"].is_object()) {
@@ -893,6 +916,15 @@ json App::mcpOpenPbrMaterial(const json& args, std::string& err) {
   }
   if (makeConstant || hasValues) {
     DrawLightRtOpenPBRCPU p = material.lightRtOpenPBR;
+    if (loadActive_ || hasPendingOpenPbrEdit_) {
+      err = "scene or material update already pending";
+      return json::object();
+    }
+    if (preview) {
+      std::copy_n(material.baseColor, 3, p.baseColor);
+      p.metalness = material.metallic;
+      p.specularRoughness = material.roughness;
+    }
     std::unordered_map<std::string, float*> scalars = {
         {"base_weight", &p.baseWeight}, {"diffuse_roughness", &p.diffuseRoughness},
         {"metalness", &p.metalness}, {"specular_weight", &p.specularWeight},
@@ -912,6 +944,11 @@ json App::mcpOpenPbrMaterial(const json& args, std::string& err) {
         {"emission_color", p.emissionColor}};
     if (hasValues) {
       for (auto it = args["values"].begin(); it != args["values"].end(); ++it) {
+        if (preview && it.key() != "base_color" && it.key() != "metalness" &&
+            it.key() != "specular_roughness") {
+          err = "unsupported PreviewSurface parameter";
+          return json::object();
+        }
         auto scalar = scalars.find(it.key());
         auto color = colors.find(it.key());
         if (scalar != scalars.end() && it.value().is_number()) {
@@ -929,11 +966,12 @@ json App::mcpOpenPbrMaterial(const json& args, std::string& err) {
     lightusd::tydra::ClampRealtimePbrMaterial(&p);
     pendingOpenPbrEdit_.materialId = id;
     pendingOpenPbrEdit_.constants = p;
+    pendingOpenPbrEdit_.previewSurface = preview;
     pendingOpenPbrEdit_.makeConstant = makeConstant;
     hasPendingOpenPbrEdit_ = true;
-    return {{"pending", true}, {"material", openPbrMaterialJson(id, material)}};
+    return {{"pending", true}, {"material", describe()}};
   }
-  return openPbrMaterialJson(id, material);
+  return describe();
 }
 
 json App::mcpSkinning(const json& args, std::string& err) {
@@ -1328,6 +1366,14 @@ json App::mcpReloadLayer(const json& args, std::string& err) {
     err = "reload_layer: a scene update is already active";
     return json::object();
   }
+  if (args.contains("watch")) {
+    if (!args["watch"].is_boolean()) {
+      err = "watch must be boolean";
+      return json::object();
+    }
+    gui_.liveSceneReload = args["watch"].get<bool>();
+    return {{"watch", gui_.liveSceneReload}};
+  }
   std::string layer = args.value("path", loaded_.filepath);
   const std::vector<std::string> dependencies =
       coreSession_->GetLayerDependencies();
@@ -1337,6 +1383,7 @@ json App::mcpReloadLayer(const json& args, std::string& err) {
     err = "reload_layer: path is not a dependency of the active stage";
     return json{{"dependencies", dependencies}};
   }
+  if (args.value("clear_overrides", false)) materialOverrides_.clear();
   startLayerReloadAsync(layer);
   return json{{"started", true}, {"path", layer},
               {"base_revision", coreStageRevision_}};

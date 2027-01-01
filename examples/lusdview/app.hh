@@ -368,6 +368,7 @@ class App
 
   // Embedded MCP server transports (no-op unless built with LUSDVIEW_ENABLE_MCP).
   void setMcpStdio(bool on) { mcpStdio_ = on; }
+  void setLiveSceneReload(bool enabled) { gui_.liveSceneReload = enabled; }
   void setMcpHttp(int port) { mcpHttpPort_ = port; }  // 0 = off
   void setLiveShaderWatch(bool on) { liveShaderWatchRequested_ = on; }
   void setMaterialXVulkanShaderLimits(size_t maxSourceBytes,
@@ -469,6 +470,14 @@ class App
   // on-demand load). `addPrimPaths` are deferred-payload prim paths to load on
   // top of those already loaded. No-op if the scene wasn't composed.
   void startRecomposeAsync(const std::set<std::string>& addPrimPaths);
+  void pollSceneFiles();
+  using FileTimes = std::unordered_map<std::string, std::pair<int64_t, uintmax_t>>;
+  FileTimes sceneFiles_;
+  std::future<FileTimes> sceneScan_;
+  std::chrono::steady_clock::time_point nextSceneScan_{};
+  std::string watchRoot_, reloadPath_, reloadError_, lastReload_;
+  std::set<std::string> dirtyFiles_;
+  std::unordered_map<std::string, Gui::OpenPbrMaterialEdit> materialOverrides_;
   void startLayerReloadAsync(const std::string& resolvedLayerId);
   void finishLoadIfReady();
   bool tryApplyCoreSceneUpdate(

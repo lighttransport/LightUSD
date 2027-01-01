@@ -218,6 +218,97 @@ def Xform "World" {
     throw new Error(`opacity revision was not published: ${JSON.stringify(info)}\n${stderr}`);
   if (stderr.split(replaced).length < 3)
     throw new Error(`opaque-to-translucent reload did not replace only its stable slot\n${stderr}`);
+  const camera = await call('viewport', {op:'orbit', dx:20, dy:10});
+  await call('reload_layer', {watch:true});
+  async function until(condition) {
+    for (let i=0; i<120; i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      info = await call('get_scene_info');
+      if (!info.loading && condition(info)) return;
+    }
+    throw new Error('watch timeout: '+JSON.stringify(info)+'\n'+stderr);
+  }
+  await until(x => x.watched_files >= 2);
+  const root = process.argv[4], source = fs.readFileSync(root, 'utf8');
+  const rev = info.stage_revision;
+  fs.writeFileSync(root, '#usda 1.0\ndef Xform "Broken" {');
+  await until(x => x.reload_error);
+  if (!info.loaded || info.mesh_count !== initial.mesh_count)
+    throw new Error('failed save dropped active scene');
+  fs.writeFileSync(root+'.tmp', source+'\n# recovered\n');
+  fs.renameSync(root+'.tmp', root);
+  await until(x => !x.reload_error && x.stage_revision > rev);
+  const pose = await call('viewport', {op:'get'});
+  if (Math.abs(pose.yaw-camera.yaw)>1e-5 || info.window_generation !== initial.window_generation)
+    throw new Error('watch reset camera or window');
+  await call('reload_layer', {watch:false});
+  const materialScene = `#usda 1.0
+def Material "Mat" {
+    token outputs:surface.connect = </Mat/Shader.outputs:surface>
+    def Shader "Shader" {
+        uniform token info:id = "UsdPreviewSurface"
+        float inputs:roughness = 0.4
+        token outputs:surface
+    }
+}
+def Mesh "Triangle" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    rel material:binding = </Mat>
+    point3f[] points = [(0,0,0),(1,0,0),(0,1,0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0,1,2]
+    uniform token subdivisionScheme = "none"
+}
+`;
+  const file = root+'.material.usda';
+  fs.writeFileSync(file, materialScene);
+  await call('load_usd', {path:file});
+  await until(x => x.loaded && x.filepath === file);
+  const focused = await call('set_focus', {path:'/Triangle'});
+  const material_id = focused.material.id;
+  await call('preview_material', {material_id, values:{specular_roughness:0.8}});
+  await until(x => x.material_overrides === 1);
+  for (const clear_overrides of [false, true]) {
+    const revision = info.stage_revision;
+    await call('reload_layer', {clear_overrides});
+    await until(x => x.stage_revision > revision);
+    const mat = await call('preview_material', {material_id});
+    if (Math.abs(mat.values.specular_roughness-(clear_overrides ? 0.4 : 0.8)) > 1e-5)
+      throw new Error('unexpected material preview '+JSON.stringify(mat));
+  }
+  if (process.argv[6] === 'vk') {
+    // Two translated, refined quads share one material batch. Focus the
+    // second cage by path. Only its four perimeter edges should be orange.
+    const quad = (name, x) => `def Mesh "${name}" {
+      double3 xformOp:translate = (${x},0,0)
+      uniform token[] xformOpOrder = ["xformOp:translate"]
+      point3f[] points = [(-1,-1,0),(1,-1,0),(1,1,0),(-1,1,0)]
+      int[] faceVertexCounts = [4]
+      int[] faceVertexIndices = [0,1,2,3]
+      uniform token subdivisionScheme = "catmullClark"
+    }\n`;
+    const cages = root+'.cages.usda';
+    fs.writeFileSync(cages, '#usda 1.0\n'+quad('Left',-1.5)+quad('Right',1.5));
+    await call('load_usd', {path:cages});
+    await until(x => x.loaded && x.filepath === cages);
+    await call('viewport', {op:'set', target:[0,0,0], yaw:0, pitch:0, distance:6});
+    await call('set_focus', {path:'/Right'});
+    const image = root+'.ppm';
+    await call('screenshot', {path:image});
+    const data = fs.readFileSync(image);
+    const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(data.toString('ascii',0,64));
+    const w = +header[1], h = +header[2];
+    let orange = 0, stray = 0;
+    for (let y=0; y<h; ++y) for (let x=0; x<w; ++x) {
+      const i = header[0].length+3*(w*y+x);
+      // Coverage blends orange with both gray fill and dark background.
+      // Detect its channel differences independently of luminance.
+      if (data[i]-data[i+1]<25 || data[i+1]-data[i+2]<20) continue;
+      ++orange;
+      if (x < w/2) ++stray;
+    }
+    if (orange < h/2 || stray > 0)
+      throw new Error('wrong subdivision highlight: '+JSON.stringify({orange,stray}));
+  }
   console.log('PASS: dependency reload retained stable GPU slots across instance data, count, and opacity-class edits');
   stop();
 })().catch(error => { console.error(error.message); stop(); process.exitCode = 1; });

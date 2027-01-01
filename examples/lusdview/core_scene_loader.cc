@@ -798,8 +798,15 @@ bool HasPublicValueClipAncestor(const lightusd_stage* stage,
 void BuildAuthoredControlCage(const lightusd_stage* stage,
                               const std::string& primPath, double time,
                               const std::vector<uint32_t>& vertexToPoint,
-                              size_t numPoints, DrawMeshCPU* mesh) {
+                              const tydn::RenderMesh& source,
+                              DrawMeshCPU* mesh) {
   if (!stage || !mesh) return;
+  // FillFlatGeometry already traced the original face boundaries on the
+  // refined surface. Straight rest-cage chords can pierce that surface.
+  if (!source.subdivision_face_source.empty() &&
+      source.subdivision_face_source.size() == source.face_count() &&
+      !mesh->wireframeIndices.empty()) return;
+  const size_t numPoints = source.point_count();
   const lightusd_prim prim = lightusd_stage_prim_at_path(stage, primPath.c_str());
   const std::vector<float> points = ReadPublicArray<float>(
       prim, "points", time, LIGHTUSD_COMP_FLOAT32);
@@ -1469,41 +1476,36 @@ bool FillFlatGeometry(const tydn::RenderMesh& m, DrawMeshCPU* dm,
   {
     const std::vector<uint32_t> fvc = m.face_vertex_counts.flatten();
     const std::vector<uint32_t> fvi = m.face_vertex_indices.flatten();
-    // After CPU subdivision, face_vertex_counts describes the refined mesh.
-    // subdivision_face_source retains the authored face for every refined
-    // triangle; discard edges shared by triangles from the same authored face
-    // so the control cage remains coarse.
-    bool refinedTopology = false;
-    if (m.subdivision_face_source.size() == m.face_count() &&
-        !m.subdivision_face_source.empty()) {
-      std::unordered_set<uint32_t> sourceFaces;
-      sourceFaces.insert(m.subdivision_face_source.begin(),
-                         m.subdivision_face_source.end());
-      refinedTopology = sourceFaces.size() < m.subdivision_face_source.size();
-    }
-    if (refinedTopology && dm->sourceFaceId.size() == dm->indices.size() / 3) {
+    // Trace boundaries in point space before UV/normal splits and before
+    // double-sided triangulation. Both can change an edge's incidence count.
+    if (!m.subdivision_face_source.empty() &&
+        m.subdivision_face_source.size() == fvc.size()) {
       struct EdgeUse { uint32_t face{0}; uint32_t count{0}; bool boundary{false}; };
       std::unordered_map<uint64_t, EdgeUse> uses;
-      uses.reserve(dm->indices.size());
-      auto edgeKey = [](uint32_t a, uint32_t b) {
-        if (a > b) std::swap(a, b);
-        return (uint64_t(a) << 32u) | uint64_t(b);
-      };
-      for (size_t t = 0; t < dm->sourceFaceId.size(); ++t) {
-        const uint32_t v[3] = {dm->indices[t * 3u], dm->indices[t * 3u + 1u],
-                               dm->indices[t * 3u + 2u]};
-        for (int e = 0; e < 3; ++e) {
-          EdgeUse& use = uses[edgeKey(v[e], v[(e + 1) % 3])];
-          if (use.count == 0) use.face = dm->sourceFaceId[t];
-          else if (use.face != dm->sourceFaceId[t]) use.boundary = true;
+      uses.reserve(fvi.size());
+      size_t offset = 0;
+      for (size_t f = 0; f < fvc.size(); ++f) {
+        const uint32_t count = fvc[f];
+        if (count > fvi.size() - offset) { uses.clear(); break; }
+        const uint32_t face = m.subdivision_face_source[f];
+        for (uint32_t k = 0; k < count; ++k) {
+          const uint32_t a = fvi[offset + k];
+          const uint32_t b = fvi[offset + (k + 1u) % count];
+          if (a == b || a >= np || b >= np ||
+              firstVariant[a] < 0 || firstVariant[b] < 0) continue;
+          const uint64_t key = (uint64_t(std::min(a, b)) << 32u) | std::max(a, b);
+          EdgeUse& use = uses[key];
+          if (use.count == 0) use.face = face;
+          else if (use.face != face) use.boundary = true;
           ++use.count;
         }
+        offset += count;
       }
       for (const auto& entry : uses) {
         const EdgeUse& use = entry.second;
         if (use.count != 1 && !use.boundary) continue;
-        dm->wireframeIndices.push_back(uint32_t(entry.first >> 32u));
-        dm->wireframeIndices.push_back(uint32_t(entry.first));
+        dm->wireframeIndices.push_back(uint32_t(firstVariant[entry.first >> 32u]));
+        dm->wireframeIndices.push_back(uint32_t(firstVariant[uint32_t(entry.first)]));
       }
     } else if (!fvc.empty() && !fvi.empty()) {
       std::unordered_set<uint64_t> seen;
@@ -1940,6 +1942,14 @@ void TransformDrawVertices(const double world[16], DrawMeshCPU* mesh) {
     } else {
       v.nx = v.ny = v.nz = 0.0f;
     }
+  }
+  // The authored subdivision cage has its own vertex space. Bake it with
+  // the same transform as the surface before combining static draws.
+  for (DrawVertex& v : mesh->wireframeVertices) {
+    const float x = v.px, y = v.py, z = v.pz;
+    v.px = x * m[0] + y * m[4] + z * m[8] + m[12];
+    v.py = x * m[1] + y * m[5] + z * m[9] + m[13];
+    v.pz = x * m[2] + y * m[6] + z * m[10] + m[14];
   }
   // --subd-direct patches live in the same space as the vertices; Bezier
   // patches are affine-invariant, so moving the control points moves the
@@ -3218,7 +3228,7 @@ bool BuildProtoMesh(const lightusd_stage* stageHandle,
   if (!FillFlatGeometry(rm, dm, &vertexToPoint)) return false;
   const size_t numPoints = rm.point_count();
   BuildAuthoredControlCage(stageHandle, meshPath, time, vertexToPoint,
-                           numPoints, dm);
+                           rm, dm);
   dm->hasWireframe = !dm->wireframeIndices.empty() ||
                      !dm->wireframeVertices.empty();
   // Skinning is resolved by the CALLER (it alone knows the instance count, which
@@ -7568,6 +7578,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     }
   }
   ViewerDocument::Options session_options;
+  session_options.layerBytes = opts.layerBytes;
+  session_options.layerElements = opts.layerElements;
   session_options.document.skip_composition = !opts.composition;
   // The explicit local-file compatibility flag must also permit references
   // outside the entry layer's directory (e.g. a temporary shot rig). Keep the
@@ -9654,7 +9666,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // lets a scene where every mesh carries the same primvar set share one draw
   // while a mesh with a different (or no) set keeps its own batch.
   using BatchKey = std::tuple<std::string, bool, bool, bool, int, int, int, int,
-                              int, int>;
+                              int, int, bool>;
   struct BatchKeyHash {
     size_t operator()(const BatchKey& key) const {
       size_t h = std::hash<std::string>{}(std::get<0>(key));
@@ -9670,6 +9682,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       mix(std::hash<int>{}(std::get<7>(key)));
       mix(std::hash<int>{}(std::get<8>(key)));
       mix(std::hash<int>{}(std::get<9>(key)));
+      mix(std::hash<bool>{}(std::get<10>(key)));
       return h;
     }
   };
@@ -10069,12 +10082,31 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // below for every mesh. This is deliberately a structural predicate rather
   // than a scene/profile special case; any authored feature falls back to the
   // full path.
+  // A wire EBO addresses either the surface or a dedicated control cage.
+  // Keep those batches separate and rebase into the matching vertex stream.
+  auto appendCage = [](DrawMeshCPU& dst, const DrawMeshCPU& src,
+                       auto surfaceIndex) {
+    if (src.wireframeIndices.empty()) return;
+    dst.hasWireframe = true;
+    if (src.wireframeVertices.empty()) {
+      for (uint32_t index : src.wireframeIndices)
+        dst.wireframeIndices.push_back(surfaceIndex(index));
+      return;
+    }
+    const auto base = static_cast<uint32_t>(dst.wireframeVertices.size());
+    dst.wireframeVertices.insert(dst.wireframeVertices.end(),
+                                 src.wireframeVertices.begin(),
+                                 src.wireframeVertices.end());
+    for (uint32_t index : src.wireframeIndices)
+      dst.wireframeIndices.push_back(base + index);
+  };
   auto appendPlainStatic = [&](const std::string& purpose, bool proxyFallback,
                                const DrawMeshCPU& source,
                                const tydn::RenderMesh& sourceMesh,
                                const std::string& primPath) {
     Batch& b = getBatch({purpose, source.geometricNormal, proxyFallback,
-                         sourceMesh.double_sided, 0, -1, 0, 0, 0, 0});
+                         sourceMesh.double_sided, 0, -1, 0, 0, 0, 0,
+                         !source.wireframeVertices.empty()});
     if (!b.dm.vertices.empty() &&
         b.dm.vertices.size() + source.vertices.size() > kBatchVtxCap) {
       flushBatch(b);
@@ -10113,18 +10145,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                  kBatchVtxCap);
     b.dm.sourceFaceId.insert(b.dm.sourceFaceId.end(), source.sourceFaceId.begin(),
                              source.sourceFaceId.end());
-    uint32_t wireBase = 0;
-    uint32_t wireCount = 0;
-    if (!source.wireframeIndices.empty()) {
-      b.dm.hasWireframe = true;
-      const size_t wireOffset = b.dm.wireframeIndices.size();
-      wireBase = static_cast<uint32_t>(wireOffset);
-      wireCount = static_cast<uint32_t>(source.wireframeIndices.size());
-      b.dm.wireframeIndices.resize(wireOffset + wireCount);
-      uint32_t* dst = b.dm.wireframeIndices.data() + wireOffset;
-      for (size_t i = 0; i < wireCount; ++i)
-        dst[i] = vbase + source.wireframeIndices[i];
-    }
+    const auto wireBase = static_cast<uint32_t>(b.dm.wireframeIndices.size());
+    const auto wireCount = static_cast<uint32_t>(source.wireframeIndices.size());
+    appendCage(b.dm, source, [vbase](uint32_t index) { return vbase + index; });
     // Record which source prim this vertex/cage range belongs to so a pick can
     // report the real prim instead of the batch's representative path.
     {
@@ -10596,7 +10619,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
               // serial batching loop was a large part of the load time.
               BuildAuthoredControlCage(
                   stage_owner.get(), meshPrims[i].path, time,
-                  result->vertexToPoint, result->mesh.point_count(),
+                  result->vertexToPoint, result->mesh,
                   &result->draw);
               result->draw.hasWireframe =
                   !result->draw.wireframeIndices.empty() ||
@@ -10781,7 +10804,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         continue;
       }
       BuildAuthoredControlCage(stage_owner.get(), meshPath, time,
-                               vertexToPoint, m.point_count(), &loc);
+                               vertexToPoint, m, &loc);
       loc.hasWireframe = !loc.wireframeIndices.empty() ||
                          !loc.wireframeVertices.empty();
     }
@@ -11358,7 +11381,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                            canonicalMaterialId(wholeMat),
                            canonicalMaterialId(wholeBackMat), batchIsolationId,
                            lightLinkBatchId, animatedWorldBatchId,
-                           geomPropBatchId});
+                           geomPropBatchId, !loc.wireframeVertices.empty()});
       if (!b.dm.vertices.empty() &&
           b.dm.vertices.size() + loc.vertices.size() > kBatchVtxCap) {
         flushBatch(b);  // resets b in the map slot
@@ -11653,10 +11676,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         b.nextFaceId += static_cast<uint32_t>(m.face_count());
       const uint32_t wireBase =
           static_cast<uint32_t>(b.dm.wireframeIndices.size());
-      for (uint32_t widx : loc.wireframeIndices) {
-        b.dm.wireframeIndices.push_back(vbase + widx);
-        b.dm.hasWireframe = true;
-      }
+      appendCage(b.dm, loc, [vbase](uint32_t index) { return vbase + index; });
       {
         DrawMeshCPU::SourcePrimRange range;
         range.vertexBase = vbase;
@@ -11683,7 +11703,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                              canonicalMaterialId(gm.first),
                              canonicalMaterialId(gm.second), batchIsolationId,
                              lightLinkBatchId, animatedWorldBatchId,
-                             geomPropBatchId});
+                             geomPropBatchId, !loc.wireframeVertices.empty()});
         if (!b.dm.vertices.empty() &&
             b.dm.vertices.size() + loc.vertices.size() > kBatchVtxCap) {
           flushBatch(b);
@@ -11839,10 +11859,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         uint32_t wireCount = 0;
         if (firstGroup) {
           wireBase = static_cast<uint32_t>(b.dm.wireframeIndices.size());
-          for (uint32_t widx : loc.wireframeIndices) {
-            b.dm.wireframeIndices.push_back(vtx(widx));
-            b.dm.hasWireframe = true;
-          }
+          appendCage(b.dm, loc, vtx);
           wireCount =
               static_cast<uint32_t>(b.dm.wireframeIndices.size()) - wireBase;
           firstGroup = false;

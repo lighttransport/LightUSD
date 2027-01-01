@@ -86,6 +86,9 @@ bool ViewerDocument::OpenFile(const std::string& path, const Options& options) {
   const auto records = VariantRecords(options.variants);
   open.variants = records.data();
   open.variant_count = records.size();
+  if (status == LIGHTUSD_OK && (options.layerBytes || options.layerElements))
+    status = lightusd_document_session_set_layer_limits(
+        document_.get(), options.layerBytes, options.layerElements);
   if (status == LIGHTUSD_OK) status = document_.configure_open(&open);
   if (status == LIGHTUSD_OK) status = document_.set_payload_callbacks(Payload, Selected, this);
   if (status == LIGHTUSD_OK) SetCallbacks(options);

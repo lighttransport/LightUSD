@@ -38,6 +38,7 @@ struct LoadOptions {
   std::string materialPurpose{"preview"};
   // Aggregate host/GPU limits for the next large-scene path. Zero preserves
   // legacy behavior. The loader applies these before geometry materialization.
+  uint64_t layerBytes{0}, layerElements{0};
   size_t maxMemoryBytes{0};
   size_t gpuGeometryBudgetBytes{0};
   // Total CPU/GPU density budget for UsdVol grids. Zero derives a conservative

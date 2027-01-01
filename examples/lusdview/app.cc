@@ -3817,7 +3817,19 @@ void App::ensureWireAuxReady() {
   const bool requested = gui_.wireframeMode() != 0 ||
                          gui_.renderMode() == RenderMode::Wireframe ||
                          gui_.renderMode() == RenderMode::SourceFaceId;
-  if (!requested || !renderer_) return;
+  if (!renderer_) return;
+  if (!requested) {
+    // A focused mesh needs its authored edge buffer even in shaded mode.
+    const int selected = gui_.selectedMeshIndex();
+    if (selected >= 0 && renderer_->caps().supportsWireRange &&
+        static_cast<size_t>(selected) >= nextAux_ &&
+        static_cast<size_t>(selected) < draw_.meshes.size() &&
+        selected < renderer_->meshCount() && draw_.meshes[selected].hasWireframe &&
+        restoreDeferredMeshAux(selected)) {
+      renderer_->uploadMeshAux(selected, draw_.meshes[selected]);
+    }
+    return;
+  }
 
   // From this point onward, newly streamed meshes arrive with their auxiliary
   // buffers already resident. Complete all currently resident meshes in this
@@ -4427,6 +4439,78 @@ void App::startLoadAsync(const std::string& path) {
   });
 }
 
+static void applyLiveMaterial(DrawMaterialCPU& mat,
+                              const Gui::OpenPbrMaterialEdit& edit) {
+  if (edit.previewSurface) {
+    if (!mat.hasUsdPreviewSurface) return;
+    const auto& p = edit.constants;
+    std::copy_n(p.baseColor, 3, mat.baseColor);
+    mat.roughness = p.specularRoughness;
+    mat.metallic = p.metalness;
+    if (edit.makeConstant) {
+      mat.baseColorTex = mat.roughnessTex = mat.metallicTex = -1;
+      mat.previewDiffuseReadsDisplayColor = false;
+    }
+  } else if (mat.hasOpenPBRSurface) {
+    if (edit.makeConstant) MakeConstantOpenPBRMaterial(&mat);
+    ApplyOpenPBRMaterialConstants(&mat, edit.constants);
+  }
+}
+
+// Sample metadata off the UI thread. Require a quiet scan after a write,
+// including atomic replacement and transient disappearance during saves.
+void App::pollSceneFiles() {
+  using namespace std::chrono;
+  if (loadActive_ || !coreSession_ || hasPendingOpenPbrEdit_) return;
+  const auto now = steady_clock::now();
+  if (sceneScan_.valid()) {
+    if (sceneScan_.wait_for(milliseconds(0)) != std::future_status::ready) return;
+    auto current = sceneScan_.get();
+    if (watchRoot_ == loaded_.filepath && gui_.liveSceneReload) {
+      bool changed = false;
+      for (const auto& entry : current) {
+        auto old = sceneFiles_.find(entry.first);
+        if (old != sceneFiles_.end() && old->second != entry.second) {
+          dirtyFiles_.insert(entry.first);
+          changed = true;
+        }
+      }
+      sceneFiles_ = std::move(current);
+      if (!changed && !dirtyFiles_.empty() && !reconvActive_) {
+        auto file = *dirtyFiles_.begin();
+        dirtyFiles_.erase(dirtyFiles_.begin());
+        const auto layers = coreSession_->GetLayerDependencies();
+        // Texture changes need a fresh conversion, not a USD parse of the image.
+        if (std::find(layers.begin(), layers.end(), file) == layers.end())
+          file = loaded_.filepath;
+        startLayerReloadAsync(file);
+        return;
+      }
+    }
+  }
+  if (!gui_.liveSceneReload || watchRoot_ != loaded_.filepath) {
+    sceneFiles_.clear();
+    dirtyFiles_.clear();
+    watchRoot_ = loaded_.filepath;
+  }
+  if (!gui_.liveSceneReload || now < nextSceneScan_) return;
+  nextSceneScan_ = now + milliseconds(500);
+  auto paths = coreSession_->GetLayerDependencies();
+  paths.push_back(watchRoot_);
+  for (const auto& tex : draw_.textures)
+    if (!tex.assetIdentifier.empty()) paths.push_back(tex.assetIdentifier);
+  sceneScan_ = std::async(std::launch::async, [paths = std::move(paths)] {
+    FileTimes times;
+    for (const auto& path : paths) {
+      std::error_code ec;
+      const auto stamp = std::filesystem::last_write_time(path, ec);
+      const auto bytes = std::filesystem::file_size(path, ec);
+      times[path] = {stamp.time_since_epoch().count(), bytes};
+    }
+    return times;
+  });
+}
+
 void App::startLayerReloadAsync(const std::string& resolvedLayerId) {
   if (!useCoreLoader_ || !coreSession_ || resolvedLayerId.empty()) return;
   cancelAndJoinLoad();
@@ -4445,14 +4529,24 @@ void App::startLayerReloadAsync(const std::string& resolvedLayerId) {
   DrawScene* draw = pendingDraw_.get();
   LoadOptions options = loadOpts_;
   options.gpuSkinning = wantsCoreGpuSkinning();
+  reloadPath_ = resolvedLayerId;
+  reloadError_.clear();
+  if (hasAnimation_) options.timecode = animTime_;
+  const auto overrides = materialOverrides_;
   const std::string path = loaded_.filepath;
   loadThread_ = std::thread(
-      [this, path, resolvedLayerId, options, loaded, draw]() {
+      [this, path, overrides, resolvedLayerId, options, loaded, draw]() {
         loaded->ok = LoadUSDViaCore(
             path, options, draw, &loaded->warn, &loaded->err, &loadCtrl_,
             &pendingCoreSession_, &pendingCoreChanges_, nullptr,
             resolvedLayerId);
-        if (loaded->ok) prepareCoreRenderTransaction(*draw);
+        if (loaded->ok) {
+          for (auto& mat : draw->materials) {
+            auto edit = overrides.find(mat.absPath);
+            if (edit != overrides.end()) applyLiveMaterial(mat, edit->second);
+          }
+          prepareCoreRenderTransaction(*draw);
+        }
         loaded->filepath = path;
         loaded->meta.upAxis = draw->upAxis;
         loadFinished_.store(true, std::memory_order_release);
@@ -4526,6 +4620,12 @@ void App::prepareCoreRenderTransaction(const DrawScene& next) {
     estimated_bytes += mesh.vertices.size() * sizeof(DrawVertex);
     estimated_bytes += mesh.indices.size() * sizeof(uint32_t);
     estimated_bytes += mesh.instanceXforms.size() * sizeof(float);
+  }
+  // A groom can dominate the resident geometry even on a small mesh.
+  for (const auto& curves : next.curves) {
+    estimated_bytes += curves.vertexCounts.size() * sizeof(uint32_t);
+    estimated_bytes += (curves.points.size() + curves.widths.size() +
+                        curves.colors.size() + curves.opacities.size()) * sizeof(float);
   }
   size_t max_bytes = size_t(256) << 20;
   if (const char* value = std::getenv("LUSDVIEW_RENDER_SESSION_MAX_MB")) {
@@ -4916,6 +5016,25 @@ void App::finishLoadIfReady() {
     ready.wait();
   }
 #endif
+  const bool reloading = !reloadPath_.empty();
+  if (reloading) {
+    lastReload_ = std::move(reloadPath_);
+    reloadPath_.clear();
+    if (!pendingLoaded_->ok) {
+      reloadError_ = pendingLoaded_->err.empty() ? "Layer reload failed" : pendingLoaded_->err;
+      LOGW("Keeping current scene: %s", reloadError_.c_str());
+      cancelAndJoinLoad();
+      return;
+    }
+  } else if (pendingLoaded_->filepath != loaded_.filepath) {
+    materialOverrides_.clear();
+    reloadError_.clear();
+    lastReload_.clear();
+  }
+  hasPendingOpenPbrEdit_ = false;
+  const auto priorSelection = gui_.selectionItems();
+  const auto priorTime = animTime_;
+  const bool playing = animPlaying_;
   clearPtexDecode();     // readers point into the outgoing draw_'s source bytes
   loaded_ = std::move(*pendingLoaded_);
   const bool ok = loaded_.ok;
@@ -4994,6 +5113,21 @@ void App::finishLoadIfReady() {
   const auto savedShutter = cameraShutter_;
   applyLoaded(ok, /*progressive=*/!alreadyUploaded && !previewLodReloadPending_,
               alreadyUploaded);
+  if (reloading) {
+    camera_ = savedCamera;
+    cameraLens_ = savedLens;
+    cameraShutter_ = savedShutter;
+    gui_.setCameraLens(cameraLens_);
+    gui_.setCameraShutter(cameraShutter_);
+    if (hasAnimation_) {
+      animTime_ = std::clamp(priorTime, animStart_, animEnd_);
+      animPlaying_ = playing;
+    }
+    gui_.clearSelection();
+    for (const auto& item : priorSelection)
+      gui_.toggleSelectionItem({item.path, -1, -1});
+    if (!priorSelection.empty()) gui_.focusSelectedPath(priorSelection.front().path);
+  }
   if (previewLodReloadPending_) {
     camera_ = savedCamera;
     cameraLens_ = savedLens;
@@ -5015,6 +5149,7 @@ void App::finishLoadIfReady() {
 }
 
 void App::cancelAndJoinLoad() {
+  reloadPath_.clear();
   // A pending file load supersedes any in-flight playback re-evaluation (which
   // reads loaded_ on a worker thread): stop it before loaded_ is replaced.
   clearPtexDecode();
@@ -5733,6 +5868,11 @@ static std::uint64_t FrameSceneKey(const FramePacket& p) {
   bytes(&p.viewportW, sizeof(p.viewportW));
   bytes(&p.viewportH, sizeof(p.viewportH));
   bytes(&p.purposeVisibleMask, sizeof(p.purposeVisibleMask));
+  // GPU cage selections leave both CPU highlight arrays empty. A stationary
+  // camera still needs a new frame when focus moves within or between batches.
+  bytes(&p.highlightMeshIndex, sizeof(p.highlightMeshIndex));
+  bytes(&p.highlightWireFirst, sizeof(p.highlightWireFirst));
+  bytes(&p.highlightWireCount, sizeof(p.highlightWireCount));
   bytes(&p.highlightXray, sizeof(p.highlightXray));
   if (!p.meshVisible.empty()) bytes(p.meshVisible.data(), p.meshVisible.size());
   if (!p.carrierVisible.empty())
@@ -8430,11 +8570,13 @@ int App::run(const std::string& initialFile, int maxFrames,
         // App-side sequence is the authoritative invalidation point here.
         rasterMotionAccum_.reset();
         vulkanRtMotionAccum_.reset();
-        if (pendingOpenPbrEdit_.makeConstant) {
-          MakeConstantOpenPBRMaterial(&material);
+        if (!material.absPath.empty()) {
+          auto& edit = materialOverrides_[material.absPath];
+          const bool detached = edit.makeConstant;
+          edit = pendingOpenPbrEdit_;
+          edit.makeConstant |= detached;
         }
-        ApplyOpenPBRMaterialConstants(&material,
-                                      pendingOpenPbrEdit_.constants);
+        applyLiveMaterial(material, pendingOpenPbrEdit_);
         const DrawMaterialCPU materialCopy = material;
         const uint64_t rendererGeneration = rendererGeneration_;
         postGpu([this, rendererGeneration, materialId, materialCopy] {
@@ -9089,6 +9231,7 @@ int App::run(const std::string& initialFile, int maxFrames,
     if (mcp_) mcp_->drain();  // run queued MCP tool calls on the main thread
 #endif
     pollLiveShaderReload();
+    pollSceneFiles();
     if (cancelLoad) loadCtrl_.cancel.store(true);
     if (reload && !loaded_.filepath.empty()) {
       if (useCoreLoader_ && coreSession_)

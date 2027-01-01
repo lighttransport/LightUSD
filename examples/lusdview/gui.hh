@@ -543,10 +543,12 @@ class Gui {
   }
   const std::string& selectedPath() const { return selPath_; }
   int selectedMeshIndex() const { return selMeshIndex_; }
+  bool liveSceneReload{false};
   struct OpenPbrMaterialEdit {
     int materialId{-1};
     DrawLightRtOpenPBRCPU constants;
     bool makeConstant{false};
+    bool previewSurface{false};
   };
   bool takeOpenPbrMaterialEdit(OpenPbrMaterialEdit* edit) {
     if (!hasOpenPbrMaterialEdit_) return false;
@@ -773,6 +775,8 @@ class Gui {
   bool wireXray_{false};
   bool stormLightUnits_{false};
   int curveMaxSegments_{8};
+  bool curveQualityAuto_{true};
+  bool smallCurveSet_{false};
   std::array<float, 16> lastCurveView_{};
   bool haveLastCurveView_{false};
   double lastCurveViewChangeTime_{-1.0};

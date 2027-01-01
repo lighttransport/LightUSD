@@ -42,6 +42,7 @@ struct FramePacket {
   float depthScale{1.0f};
   float sceneMin[3]{0, 0, 0};
   float sceneExtent[3]{1, 1, 1};
+  uint32_t highlightWireFirst{0}, highlightWireCount{0};
   int highlightMeshIndex{-1};
   std::vector<uint32_t> highlightIndices;
   std::vector<HelperVertex> highlightLines;
@@ -95,6 +96,8 @@ struct FramePacket {
     }
     p.depthScale = depthScale;
     for (int i = 0; i < 3; ++i) { p.sceneMin[i] = sceneMin[i]; p.sceneExtent[i] = sceneExtent[i]; }
+    p.highlightWireFirst = highlightWireFirst;
+    p.highlightWireCount = highlightWireCount;
     p.highlightMeshIndex = highlightMeshIndex;
     p.highlightIndices = highlightIndices.empty() ? nullptr : highlightIndices.data();
     p.highlightIndexCount = static_cast<int>(highlightIndices.size());

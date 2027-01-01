@@ -1851,6 +1851,11 @@ if(LUSDVIEW_REGISTER_TESTS)
   set_tests_properties(lusdview-vulkan-oit-promotion PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "lusdview;vulkan;transparency")
   if(LUSDVIEW_ENABLE_GL_THREAD)
+    add_test(NAME lusdview-vulkan-focus-redraw-threaded
+      COMMAND ${LUSDR_PYTHON} "${PROJECT_SOURCE_DIR}/tests/lusdview/mcp_focus_redraw.py"
+              "$<TARGET_FILE:lusdview>")
+    set_tests_properties(lusdview-vulkan-focus-redraw-threaded PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 150 LABELS "lusdview;vulkan;mcp")
     add_test(NAME lusdview-vulkan-oit-promotion-threaded
       COMMAND ${LUSDR_PYTHON} "${PROJECT_SOURCE_DIR}/tests/lusdview/mcp_oit_promotion.py"
               "$<TARGET_FILE:lusdview>"

@@ -108,12 +108,13 @@ void shadeFragment() {
   } else {
     // Curve ribbon: view direction as normal
     N = normalize(vView);
-    // Analytic one-pixel coverage for camera-facing ribbons. The old hard
-    // triangle edge made subpixel whiskers staircase and flicker even though
-    // their centerline tessellation was smooth.
-    float edge = abs(vLocal.x);
-    float aa = max(fwidth(edge), 1.0e-4);
-    edgeCoverage = 1.0 - smoothstep(1.0 - aa, 1.0, edge);
+    // vLocal stores signed transverse distance and visible radius in pixels.
+    // Integrate the ribbon across a pixel instead of fading inside its edge.
+    if (pc.mode.y == 0) {
+      float d = abs(vLocal.x);
+      edgeCoverage = clamp(vLocal.y - d + 0.5, 0.0, 1.0)
+                   - clamp(-vLocal.y - d + 0.5, 0.0, 1.0);
+    }
     if (edgeCoverage <= 1.0e-3) discard;
   }
 

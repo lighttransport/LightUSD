@@ -245,6 +245,17 @@ void Gui::setScene(const LoadedScene* loaded, const DrawScene* draw) {
   lastCullValid_ = false;  // force a re-cull for the new scene
   loaded_ = loaded;
   draw_ = draw;
+  // Small curve sets can keep their sampled shape during navigation. Bound
+  // by total samples, not prim count (a groom can live in a single prim).
+  size_t curveSamples = 0;
+  if (draw_) {
+    for (const auto& curves : draw_->curves) {
+      curveSamples += curves.points.size() / 3;
+      if (curveSamples > 65536) break;
+    }
+  }
+  smallCurveSet_ = curveSamples > 0 && curveSamples <= 65536;
+  if (curveQualityAuto_) curveMaxSegments_ = smallCurveSet_ ? 64 : 8;
   authoredDomes_.clear();
   if (draw_) {
     for (const DrawLightCPU& light : draw_->lights) {
@@ -910,20 +921,29 @@ void Gui::drawDockspaceAndMenu() {
       }
       if (ImGui::BeginMenu("Curve quality")) {
         ImGui::TextDisabled("Maximum ribbon segments per strand");
-        ImGui::SetNextItemWidth(180.0f);
-        if (ImGui::SliderInt("##curve_segments", &curveMaxSegments_, 2, 128))
+        if (ImGui::MenuItem("Automatic", nullptr, curveQualityAuto_)) {
+          curveQualityAuto_ = true;
+          curveMaxSegments_ = smallCurveSet_ ? 64 : 8;
           rebuildSubsetHighlight();
-        if (ImGui::MenuItem("Full tessellation (slow)", nullptr,
-                            curveMaxSegments_ == 0))
-          curveMaxSegments_ = 0;
-        if (ImGui::MenuItem("Preview (8)", nullptr, curveMaxSegments_ == 8))
-          curveMaxSegments_ = 8;
-        if (ImGui::MenuItem("Low (16)", nullptr, curveMaxSegments_ == 16))
-          curveMaxSegments_ = 16;
-        if (ImGui::MenuItem("Medium (32)", nullptr, curveMaxSegments_ == 32))
-          curveMaxSegments_ = 32;
-        if (ImGui::MenuItem("High (64)", nullptr, curveMaxSegments_ == 64))
-          curveMaxSegments_ = 64;
+        }
+        ImGui::SetNextItemWidth(180.0f);
+        bool changed = ImGui::SliderInt("##curve_segments", &curveMaxSegments_, 2, 128);
+        auto preset = [&](const char* label, int segments) {
+          if (ImGui::MenuItem(label, nullptr,
+                              !curveQualityAuto_ && curveMaxSegments_ == segments)) {
+            curveMaxSegments_ = segments;
+            changed = true;
+          }
+        };
+        preset("Full tessellation (slow)", 0);
+        preset("Preview (8)", 8);
+        preset("Low (16)", 16);
+        preset("Medium (32)", 32);
+        preset("High (64)", 64);
+        if (changed) {
+          curveQualityAuto_ = false;
+          rebuildSubsetHighlight();
+        }
         ImGui::EndMenu();
       }
       ImGui::Separator();
@@ -1081,6 +1101,7 @@ void Gui::drawDockspaceAndMenu() {
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Tools")) {
+      ImGui::MenuItem("Live scene reload", nullptr, &liveSceneReload);
       if (ImGui::MenuItem("Compare viewers")) comparePanel_.open();
       if (ImGui::MenuItem("MCP Server", nullptr, showMcpServer_)) {
         showMcpServer_ = true;
@@ -1126,6 +1147,7 @@ void Gui::drawDockspaceAndMenu() {
 
 void Gui::selectByPath(const std::string& absPath, int meshIndex,
                        int sourcePrim) {
+  selectionList_.clear();
   applySelection(absPath, meshIndex, /*recordHistory=*/true, sourcePrim);
   setSelectionListSingle(selPath_, selMeshIndex_);
 }
@@ -1313,12 +1335,24 @@ void Gui::applySelection(const std::string& absPath, int meshIndex,
   selMeshIndex_ = meshIndex;
   selSourcePrim_ = sourcePrim;
   revealSelectionInHierarchy_ = !absPath.empty();
-  if (meshIndex < 0 && draw_) {
-    for (size_t i = 0; i < draw_->meshes.size(); ++i) {
-      if (draw_->meshes[i].absPath == absPath) {
+  // Hierarchy and MCP selections carry paths, unlike viewport picks which
+  // also carry a batch and source index. Resolve both to the same cage.
+  if (draw_ && sourcePrim < 0 && !absPath.empty()) {
+    const size_t begin = meshIndex < 0 ? 0 : static_cast<size_t>(meshIndex);
+    const size_t end = meshIndex < 0 ? draw_->meshes.size()
+                                     : std::min(begin + 1, draw_->meshes.size());
+    for (size_t i = begin; i < end; ++i) {
+      const auto& mesh = draw_->meshes[i];
+      if (selMeshIndex_ < 0 && mesh.absPath == absPath)
         selMeshIndex_ = static_cast<int>(i);
+      for (size_t j = 0; j < mesh.sourcePrims.size(); ++j) {
+        const auto& range = mesh.sourcePrims[j];
+        if (range.path != absPath) continue;
+        selMeshIndex_ = static_cast<int>(i);
+        selSourcePrim_ = static_cast<int>(j);
         break;
       }
+      if (selSourcePrim_ >= 0) break;
     }
   }
   if (recordHistory && !absPath.empty()) pushSelectionHistory(absPath);
@@ -1413,7 +1447,8 @@ void Gui::appendMeshHighlightLines(
           : nullptr;
   const bool primCageEdges =
       primRange != nullptr && primRange->wireCount >= 2 &&
-      m.wireframeVertices.empty();
+      primRange->wireBase <= m.wireframeIndices.size() &&
+      primRange->wireCount <= m.wireframeIndices.size() - primRange->wireBase;
   if (!tri && primRange && !primCageEdges) {
     const uint32_t vEnd = primRange->vertexBase + primRange->vertexCount;
     for (size_t t = 0; t + 2 < allTris.size(); t += 3) {
@@ -1423,7 +1458,8 @@ void Gui::appendMeshHighlightLines(
       primTris.push_back(allTris[t + 1]);
       primTris.push_back(allTris[t + 2]);
     }
-    if (!primTris.empty()) tri = &primTris;
+    if (primTris.empty()) return;
+    tri = &primTris;
   }
   if (!tri) tri = &allTris;
   auto wpos = [&](const float* inst, const std::vector<DrawVertex>& verts,
@@ -1466,7 +1502,12 @@ void Gui::appendMeshHighlightLines(
   // not build an unbounded line buffer; the cap is far above any normal
   // selection, so only adversarial content is truncated.
   constexpr size_t kMaxHighlightLineVerts = size_t{4} * 1024 * 1024;
-  highlightLinesData_.reserve(tri->size() * 2);
+  const size_t cageFirst = primCageEdges ? primRange->wireBase : 0;
+  const size_t cageLast = primCageEdges
+                              ? size_t(primRange->wireBase) + primRange->wireCount
+                              : m.wireframeIndices.size();
+  highlightLinesData_.reserve(std::min(kMaxHighlightLineVerts,
+      cageEdges ? cageLast - cageFirst : tri->size() * 2));
   auto pushLine = [&](const float* inst, uint32_t a, uint32_t b) {
     if (a >= nv || b >= nv) return;
     HelperVertex va{}, vb{};
@@ -1476,10 +1517,6 @@ void Gui::appendMeshHighlightLines(
     highlightLinesData_.push_back(va);
     highlightLinesData_.push_back(vb);
   };
-  const size_t cageFirst = primCageEdges ? primRange->wireBase : 0;
-  const size_t cageLast = primCageEdges
-                              ? primRange->wireBase + primRange->wireCount
-                              : m.wireframeIndices.size();
   for (const float* inst : placements) {
     if (cageEdges) {
       for (size_t e = cageFirst; e + 1 < cageLast; e += 2)
@@ -1655,6 +1692,11 @@ void Gui::rebuildSubsetHighlight() {
     if (static_cast<size_t>(selSourcePrim_) < bm.sourcePrims.size()) {
       const DrawMeshCPU::SourcePrimRange& range =
           bm.sourcePrims[static_cast<size_t>(selSourcePrim_)];
+      // Vulkan can draw just this source's contiguous edge interval. Avoid
+      // outlining every refined triangle (and scanning the entire batch).
+      if (renderer_ && renderer_->caps().supportsWireRange &&
+          !renderer_->rayTracingActive() && bm.instanceCount() == 0 &&
+          range.wireCount >= 2) return;
       const std::vector<uint32_t>& srcIdx =
           bm.indices.empty() ? bm.pickIndices : bm.indices;
       const uint32_t vEnd = range.vertexBase + range.vertexCount;
@@ -6821,7 +6863,7 @@ void Gui::renderViewportScene(FramePacket* packet) {
                                 lastCurveViewChangeTime_ >= 0.0 &&
                                 curveNow - lastCurveViewChangeTime_ < 0.20;
   cameraInteractive_ = curveInteractive;
-  p.curveMaxSegments = curveInteractive && curveMaxSegments_ > 0
+  p.curveMaxSegments = curveInteractive && !smallCurveSet_ && curveMaxSegments_ > 0
                            ? std::min(curveMaxSegments_, 2)
                            : curveMaxSegments_;
   // Don't outline a hidden selection.
@@ -6835,6 +6877,14 @@ void Gui::renderViewportScene(FramePacket* packet) {
                           selectionList_.size() > 1)
                              ? -1
                              : selMeshIndex_;
+  if (p.highlightMeshIndex >= 0 && selSourcePrim_ >= 0 && highlightSubsetMesh_ < 0 &&
+      static_cast<size_t>(p.highlightMeshIndex) < draw_->meshes.size()) {
+    const auto& ranges = draw_->meshes[p.highlightMeshIndex].sourcePrims;
+    if (static_cast<size_t>(selSourcePrim_) < ranges.size()) {
+      p.highlightWireFirst = ranges[selSourcePrim_].wireBase;
+      p.highlightWireCount = ranges[selSourcePrim_].wireCount;
+    }
+  }
   // A selected GeomSubset highlights just its faces on the parent mesh (GL
   // polygon-mode path).
   if (showHighlight && highlightSubsetMesh_ >= 0 && !highlightSubsetIndices_.empty() &&
@@ -6968,6 +7018,8 @@ void Gui::renderViewportScene(FramePacket* packet) {
   }
   packet->depthScale = p.depthScale;
   for (int i = 0; i < 3; ++i) { packet->sceneMin[i] = p.sceneMin[i]; packet->sceneExtent[i] = p.sceneExtent[i]; }
+  packet->highlightWireFirst = p.highlightWireFirst;
+  packet->highlightWireCount = p.highlightWireCount;
   packet->highlightMeshIndex = p.highlightMeshIndex;
   packet->highlightXray = p.highlightXray;
   if (p.highlightIndices)

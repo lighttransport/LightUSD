@@ -688,6 +688,48 @@ xvfb-run -a -s "-screen 0 1280x800x24" \
 - The GL `--window-shot` grabs the GL back buffer (full UI on the GL backend);
   for windowless Vulkan UI capture use `--headless --window-shot` (above).
 
+## Persistent desktop review
+
+On Linux with a systemd user session, run these commands from the checkout.
+The first command opens a real desktop window. Repeating it attaches to the
+managed viewer without changing the scene. Use `open` to switch files.
+
+```sh
+python3 scripts/lusdview-session.py start tests/usda/cube.usda
+python3 scripts/lusdview-session.py status
+python3 scripts/lusdview-session.py open /path/to/scene.usda
+python3 scripts/lusdview-session.py watch on
+python3 scripts/lusdview-session.py reload
+python3 scripts/lusdview-session.py capture /tmp/view.png
+python3 scripts/lusdview-session.py call viewport '{"op":"get"}'
+python3 scripts/lusdview-session.py stop
+```
+
+Use `--port N` before the command for another session. The default user unit
+is `lusdview-review` (logs via `journalctl --user -u lusdview-review`).
+Use `restart` after rebuilding native code to restore the file, orbit,
+selection paths, animation time and watch setting. Material previews live
+only in the process. Set `LUSDVIEW_SESSION_OPTIONS` on initial start for
+extra flags. For large local layers, explicit `--max-asset-bytes` also sets
+the per-layer composition budget. `--max-layer-elements` controls the array
+element limit separately. Keep limits appropriate to available host memory.
+
+The launcher enables `--live-scene-reload`. Toggle **Tools > Live scene reload**
+or call `reload_layer {"watch":true}`. A background scan checks timestamps
+and sizes twice per second. Stable changes to the retained stage's layers
+trigger layer reloads. Replacing a watched file texture triggers root
+reconversion. Inspect `get_scene_info` for `watched_files`, `pending_changes`,
+`last_reload`, `reload_error` and `stage_revision`. A rejected load keeps
+the prior display. Wait for the first scan before editing.
+
+Use `get_focused_prim` to find a material ID. Call `preview_material` with
+`{"material_id":1,"values":{"specular_roughness":0.3}}` for PreviewSurface,
+or `openpbr_material` for OpenPBR. Pass `make_constant:true` to detach maps.
+Edits are session previews keyed by material prim path and survive compatible
+layer reloads. Call `reload_layer {"clear_overrides":true}` to return to the
+authored values. Update external texture files in place or edit the material
+layer to change asset paths. No scene file is written by material previews.
+
 ## MCP server (drive the viewer from an LLM/agent)
 
 lusdview embeds an **MCP (Model Context Protocol)** server so an LLM/agent can

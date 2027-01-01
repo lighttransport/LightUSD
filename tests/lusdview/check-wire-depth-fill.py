@@ -39,6 +39,13 @@ def Mesh "Quad" {
     uniform token subdivisionScheme = "none"
     uniform bool doubleSided = true
 }
+def Mesh "Behind" {
+    point3f[] points = [(-0.6,-0.5,-0.03), (0.6,-0.25,-0.03), (0.5,0.5,-0.03), (-0.6,0.5,-0.03)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0,1,2,3]
+    uniform token subdivisionScheme = "none"
+    uniform bool doubleSided = true
+}
 def Camera "Cam" {
     float focalLength = 50
     float horizontalAperture = 40
@@ -53,7 +60,7 @@ def Camera "Cam" {
         image.unlink(missing_ok=True)
         cmd = [binary, '--headless', '--backend', 'vk', '--config',
                str(out / 'config.json'), '--size', '128x128', '--frames', '3',
-               '--no-grid', '--no-skeleton', '--camera', 'Cam', '--mode', mode,
+               '--no-grid', '--no-axes', '--no-skeleton', '--camera', 'Cam', '--mode', mode,
                '--screenshot', str(image), str(scene)]
         device = os.environ.get('LUSDVIEW_VK_DEVICE')
         if device:
@@ -77,6 +84,15 @@ def Camera "Cam" {
         # Interior of the quad, away from authored perimeter/axis helpers.
         results[mode] = sum(abs(a-b) for a, b in
                             zip(pixel(74, 74), pixel(8, 8)))
+        if mode == 'wireframe':
+            background = pixel(8, 8)
+            def ink(x, y):
+                return sum(abs(a-b) for a, b in zip(pixel(x, y), background)) > 6
+            hidden = sum(ink(x, y) for y in range(42, 86) for x in range(42, 86))
+            visible = sum(ink(x, y) for y in range(h) for x in range(w))
+            if hidden or visible < 100:
+                print('FAIL: hidden and total wire pixels:', hidden, visible)
+                return 1
     if results['shaded'] < 60 or results['wireframe'] > 6:
         print('FAIL: interior/background channel distance:', results)
         return 1
