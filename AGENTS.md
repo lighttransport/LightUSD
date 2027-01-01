@@ -139,6 +139,15 @@ cd python && python3 -m pytest tests/ -q
 
 ### GUI viewer (`lusdview`) + Vulkan debugging
 
+For browser review and OpenUSD or Blender comparisons, start with the
+[portable setup and smoke test](tools/view_control/README.md#reproduce-a-comparison-from-a-fresh-checkout).
+For an existing Tailscale deployment, also check the
+[local lusdview streaming runbook](.local/host-info.md#lusdview-browser-stream-over-tailscale)
+when available. It covers finding an existing stream, starting a view-only
+session, verifying WebSocket frames and sharing a comparison PNG. The local
+note is gitignored. Avoid exposing the default interactive `--stream-http`
+listener or MCP when only viewing is requested.
+
 Build, headless-screenshot, and Vulkan-debugging notes for the `lusdview` example
 live in **[doc/lusdview.md](doc/lusdview.md)**. In particular, when debugging the
 Vulkan backend (raster / ray query / `--threaded`), build the Khronos

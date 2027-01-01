@@ -1390,6 +1390,30 @@ json App::mcpReloadLayer(const json& args, std::string& err) {
 }
 
 json App::mcpTimeline(const json& args, std::string& err) {
+  if (args.value("op", std::string()) == "pose") {
+    if (!coreSession_ || !args.contains("path") || !args["path"].is_string() ||
+        (args.contains("time") && !args["time"].is_number()) ||
+        (args.contains("rest") && !args["rest"].is_boolean())) {
+      err = "timeline pose requires a loaded core stage and a Skeleton path";
+      return json::object();
+    }
+    const std::string path = args["path"].get<std::string>();
+    const bool rest = args.value("rest", false);
+    const double time = args.value("time", double(animTime_));
+    auto snapshot = coreSession_->PublicSnapshot();
+    lightusd::api::Stage stage;
+    std::vector<CoreJointPose> poses;
+    if (!std::isfinite(time) ||
+        lightusd::api::DocumentSnapshotStage(snapshot, &stage) != LIGHTUSD_OK ||
+        !SampleCoreJointPoses(stage.get(), path, time, rest, &poses)) {
+      err = "timeline pose could not sample skeleton at " + path;
+      return json::object();
+    }
+    json joints = json::array();
+    for (const auto& pose : poses)
+      joints.push_back({{"name", pose.name}, {"parent", pose.parent}, {"world", pose.world}});
+    return {{"path", path}, {"time", time}, {"rest", rest}, {"joints", std::move(joints)}};
+  }
   const std::string op = args.value("op", std::string("get"));
   if (op == "get") return json{{"playing", animPlaying_}, {"time", animTime_},
       {"start", animStart_}, {"end", animEnd_}, {"fps", animFps_}};
@@ -1648,6 +1672,28 @@ json App::mcpLusdrender(const json& args, std::string& err) {
 
 json App::mcpScreenshot(const json& args, std::string& err) {
   const std::string path = args.value("path", std::string());
+  if (args.value("stream_annotation", false)) {
+    if (!streamServer_) {
+      err = "streaming is disabled";
+      return json::object();
+    }
+    std::vector<uint8_t> bytes;
+    auto report = streamServer_->annotation(path.empty() ? nullptr : &bytes);
+    if (report.empty()) return {{"available", false}};
+    json result = json::parse(report, nullptr, false);
+    if (!path.empty()) {
+      std::ofstream output(path, std::ios::binary);
+      output.write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+      output.close();
+      if (!output) {
+        err = "could not save annotation frame";
+        return json::object();
+      }
+      result["path"] = path;
+    }
+    return result;
+  }
   if (path.empty()) {
     err = "screenshot: 'path' is required";
     return json::object();
@@ -1970,6 +2016,9 @@ json App::mcpCallLibraryTool(const std::string& name, const json& args,
         glfwSetWindowSize(window_,size[0].get<int>(),size[1].get<int>());
       }
       gui_.openCompare(mode);
+      markStreamActivity();
+    } else if (op=="refresh") {
+      markStreamActivity();
     } else if (op=="window_capture") {
       mcpCompareWindowPath_=(std::filesystem::path(directory)/"lusdview-compare-window.png").string();
       mcpCompareWindowResult_={{"pending",true},{"path",mcpCompareWindowPath_}};
@@ -2004,7 +2053,40 @@ json App::mcpCallLibraryTool(const std::string& name, const json& args,
     for (const auto& item : selection["items"]) paths.push_back(item["path"]);
     int width = 0, height = 0;
     if (renderer_) renderer_->viewportSize(&width, &height);
-    return json{{"protocol_version", 1}, {"camera", viewport["camera"]},
+    json edits = json::object();
+    for (const auto& entry : materialOverrides_) {
+      const auto& edit = entry.second;
+      const auto& p = edit.constants;
+      edits[entry.first] = {
+          {"constant", edit.makeConstant}, {"preview", edit.previewSurface},
+          {"base_color", arr3(p.baseColor)}, {"base_metalness", p.metalness},
+          {"base_weight", p.baseWeight}, {"specular_weight", p.specularWeight},
+          {"specular_color", arr3(p.specularColor)}, {"specular_ior", p.specularIor},
+          {"specular_roughness", p.specularRoughness}, {"transmission_weight", p.transmission},
+          {"transmission_color", arr3(p.transmissionColor)}, {"coat_weight", p.coatWeight},
+          {"coat_roughness", p.coatRoughness}, {"coat_color", arr3(p.coatColor)},
+          {"emission_luminance", p.emission}, {"emission_color", arr3(p.emissionColor)},
+          {"geometry_opacity", p.opacity}, {"base_diffuse_roughness", p.diffuseRoughness},
+          {"specular_anisotropy", p.specularAnisotropy}, {"specular_rotation", p.specularRotation},
+          {"specular_roughness_anisotropy", p.specularRoughnessAnisotropy},
+          {"transmission_depth", p.transmissionDepth}, {"transmission_scatter", arr3(p.transmissionScatter)},
+          {"transmission_scatter_anisotropy", p.transmissionScatterAnisotropy},
+          {"transmission_dispersion", p.transmissionDispersion},
+          {"transmission_dispersion_abbe_number", p.transmissionDispersionAbbeNumber},
+          {"transmission_dispersion_scale", p.transmissionDispersionScale},
+          {"subsurface_weight", p.subsurface}, {"subsurface_color", arr3(p.subsurfaceColor)},
+          {"subsurface_radius", arr3(p.subsurfaceRadius)}, {"subsurface_scale", p.subsurfaceScale},
+          {"subsurface_anisotropy", p.subsurfaceAnisotropy},
+          {"subsurface_scatter_anisotropy", p.subsurfaceScatterAnisotropy},
+          {"coat_ior", p.coatIor}, {"coat_anisotropy", p.coatAnisotropy},
+          {"coat_rotation", p.coatRotation}, {"coat_affect_color", p.coatAffectColor},
+          {"coat_affect_roughness", p.coatAffectRoughness},
+          {"coat_roughness_anisotropy", p.coatRoughnessAnisotropy}, {"coat_darkening", p.coatDarkening},
+          {"fuzz_weight", p.sheenWeight}, {"fuzz_color", arr3(p.sheenColor)},
+          {"fuzz_roughness", p.sheenRoughness}, {"thin_film_weight", p.thinFilmWeight},
+          {"thin_film_thickness", p.thinFilmThicknessNm}, {"thin_film_ior", p.thinFilmIor}};
+    }
+    return json{{"protocol_version", 1}, {"camera", viewport["camera"]}, {"material_edits", edits},
                 {"selection", paths}, {"focus", selection["focused"]}, {"timeline", mcpTimeline(json{{"op", "get"}}, err)}, {"display", mcpRenderSettings(json::object(), err)},
                 {"scene", {{"loaded", loaded_.ok},
                            {"loading", loadActive_ || progressiveActive_ || reconvActive_ || (reconvHasRequest_ && reconvRequested_ != reconvApplied_)},

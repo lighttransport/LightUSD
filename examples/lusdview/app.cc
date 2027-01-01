@@ -7089,7 +7089,7 @@ void App::streamEncodeAndPush(std::vector<uint8_t> rgba, int w, int h,
     opt.format = lightusd::image::WriteImageFormat::PNG;
   }
   auto enc = lightusd::image::WriteImageToMemory(img, opt);
-  if (enc) streamServer_->pushFrame(enc.value().data(), enc.value().size());
+  if (enc) streamServer_->pushFrame(enc.value().data(), enc.value().size(), w, h, animTime_);
 }
 
 // Map a browser KeyboardEvent.key string to an ImGuiKey so ImGui text fields and

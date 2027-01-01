@@ -135,6 +135,15 @@ bool BuildCoreSkinningFrame(const lightusd_stage* stage, DrawScene* draw,
                             double time, SkinningFrameCPU* frame,
                             float* outMin = nullptr, float* outMax = nullptr);
 
+// Row-major joint-to-stage transforms, in Skeleton.joints order.
+struct CoreJointPose {
+  std::string name;
+  int parent{-1};
+  double world[16]{};
+};
+bool SampleCoreJointPoses(const lightusd_stage* stage, const std::string& path,
+                          double time, bool rest, std::vector<CoreJointPose>* poses);
+
 struct CoreSkeletonOverlay {
   std::vector<float> positions; // world-space xyz, one per joint
   std::vector<int> parents;

@@ -760,6 +760,7 @@ Tools (`tools/list` for schemas):
 | `load_payloads {paths?}` | load deferred USD payloads (and deferred references under `--defer-references`); omit `paths` = all; async, poll `get_scene_info`, which reports `deferred_payloads` (each with an `arc` field) |
 | `reload_layer {path?}` | reload the retained root layer or an exact resolved dependency reported by `get_scene_info`; async and transactionally retains compatible GPU resource slots |
 | `timeline {op, time?}` | animation playback: `op` = `play`/`pause`/`stop`/`seek {time}`; async re-eval, poll `get_scene_info` (reports `has_animation`/`time`/`start_time`/`end_time`/`fps`/`playing`) |
+| `timeline {op:"pose", path, time?, rest?}` | Read skeleton joint names, parent indices and row-major USD world matrices without seeking. Set `rest:true` for local rest transforms with stage placement at the sampled time. |
 | `render_settings {mode?, grid?, adaptive_quality?, target_render_fps?}` | change resettable render state between captures without restarting the viewer; `mode:"picking"` displays the depth-tested mesh/curve/points picking-ID buffer |
 | `shader_reload {action, backend?, source?, watch?}` | inspect, explicitly recompile, or watch the active Vulkan GLSL / CUDA NVRTC / HIP hiprtc source while keeping the viewer and GPU scene alive |
 | `get_render_stats {}` | report UI/render FPS, threaded-render state, adaptive tier, render scale, and target FPS |
@@ -855,8 +856,8 @@ an explicit MCP source remains selected until the client changes it.
 
 CUDA/HIP source must preserve the exported `trace` entry point and its argument
 ABI; Vulkan source must preserve the descriptor/push-constant ABI of the active
-pipeline. The MCP server is intentionally unauthenticated and can read local
-source paths, so expose it only to trusted local clients.
+pipeline. MCP can read local source paths. Keep it local and set
+`LUSDVIEW_MCP_TOKEN_FILE` to require a bearer credential for HTTP.
 
 For render regressions, `tests/lusdview/mcp_render_batch.py` consumes a JSON
 manifest and keeps one lusdview process alive for all compatible cases. Each
@@ -966,3 +967,104 @@ and the View → Render Technique menu. The initial backend is a mesh raster
 preview with instancing, basic materials/textures and ImGui; advanced
 GL/Vulkan rendering features remain separate. See the build commands, feature
 limits and GPU test in [Native Metal on macOS](../../doc/lusdview.md#native-metal-on-macos).
+
+### Browser review and MCP annotations
+
+To review a scene on the viewer host, run this command from the repository
+root with a fresh config or your usual scene options.
+
+```sh
+scripts/xctest.sh env LUSDVIEW_STREAM_REVIEW_IPV4=127.0.0.1 \
+  build_ninja/lusdview --headless --backend vk --frames 100000000 \
+  --size 1600x960 --stream-http=8091 --stream-codec png --mcp-http=8082 scene.usda
+```
+
+Open `http://127.0.0.1:8091/` using the exact numeric address and port.
+To also accept one private DNS name, set `LUSDVIEW_STREAM_REVIEW_HOST`
+to the lowercase hostname without a port. The browser Host and Origin must
+both match the configured alias and listener port.
+For remote access, forward only the browser port through SSH with
+`ssh -N -L 8091:127.0.0.1:8091 HOST`. Keep the MCP port local.
+The browser checks the stream in three modes.
+
+* **View** uses the wheel or +/− for image zoom, drag for pan and Fit to reset.
+* **Edit** forwards pointer and keyboard input to the native UI. Click the
+  canvas for keyboard focus. Drag to orbit, Shift-drag to pan, wheel to dolly
+  and Ctrl-wheel to magnify the streamed pixels without moving the camera.
+  Native menus can change files or quit the process. Only allow trusted users.
+* **Annotate** freezes the displayed frame. Draw rectangles, ovals, freehand
+  strokes or lines. Use Undo or Clear, add a note and click **Send to MCP**.
+  After the revision appears, tell the agent in chat to inspect it. Sending
+  saves a review in memory without starting an agent turn. Only the latest
+  submission is retained, until replacement or process exit.
+
+The local `stream_annotation` MCP tool returns `available`, the revision, note,
+frame ID, time code, native window size, format and normalized top-left shape
+coordinates. An optional `path` saves the original encoded image, which can be
+a smaller JPEG during motion. Use the following helper with Pillow to save the
+source, JSON and marked PNG together.
+
+```sh
+python3 scripts/lusdview-annotation.py --port 8082 /tmp/review.png
+```
+
+For a dedicated private interface, set `LUSDVIEW_STREAM_REVIEW_IPV4` to its
+IPv4 address and `LUSDVIEW_STREAM_REVIEW_PEER` to one trusted client's IPv4
+address (defaults to loopback). Review checks the browser origin and disables
+the separate upload and path-loading endpoints. Add token authentication on shared networks as described below. For view-only sharing use `LUSDVIEW_STREAM_VIEW_ONLY_IPV4`
+instead. It takes precedence and disables all browser input to the renderer.
+Either mode can expose one comparison PNG via `LUSDVIEW_STREAM_COMPARISON_PNG`.
+Bare `--stream-http` retains the legacy interactive page with upload support.
+
+For an end-to-end test with Playwright and Chrome, start a disposable review
+server as above and run `scripts/xctest.sh node examples/lusdview/tests/stream-review-test.js 8091 8082`.
+The test changes the view and replaces the last annotation.
+
+
+#### Stream access tokens
+
+Set `LUSDVIEW_STREAM_TOKEN_FILE` to a separate owner-readable file for each
+listener. The file must contain a single 32–256 character printable ASCII
+token without spaces. Generate a fresh file before launching the viewer, e.g.
+
+```sh
+(umask 077 && set -C && openssl rand -hex 32 > "$HOME/.lusdview-review.token")
+export LUSDVIEW_STREAM_TOKEN_FILE="$HOME/.lusdview-review.token"
+```
+
+Paste the token into the browser's **Bearer token** field. No username is
+needed. A successful login caches the token in sessionStorage for this tab and
+origin. Reloading the same tab reuses it. **Forget token** clears it and returns
+to the login screen. If browser storage is blocked, login still works for the
+current page. Invalid cached tokens are cleared on an HTTP 401 response.
+The review and view-only pages reconnect automatically after transport loss.
+A frozen review is tied to the original socket. After reconnecting, return to
+View and freeze a new frame before submitting annotations. HTTP clients
+send `Authorization: Bearer <token>`. Browser WebSocket connections offer
+`lusdview` and `bearer.<hex-encoded token>` as subprotocols because the WebSocket
+API cannot set the Authorization header. Only `lusdview` is negotiated. Keep
+request headers out of logs, including `Sec-WebSocket-Protocol`. The page, PNG,
+WebSocket upgrade and legacy uploads require authorization. Keep HTTP inside
+a private encrypted connection such as Tailscale or SSH. The IP check remains
+in effect. An invalid configured file prevents the listener from starting.
+Omitting the setting leaves token authentication disabled. Restart to rotate
+tokens after saving any pending review. The Chrome review test reads the same
+environment variable and checks denial and authenticated playback.
+
+### Comparing external reference images
+
+Start with the [fresh checkout guide](../../tools/view_control/README.md#reproduce-a-comparison-from-a-fresh-checkout) for a complete test using the included animated scene.
+
+**Tools > Compare viewers** supports camera-matched usdview, usdrecord,
+Blender viewport and Blender Cycles snapshots through the
+[reference controller](../../tools/view_control/README.md#capture-external-references-from-a-running-lusdview).
+Pause playback and choose **Sync and capture** to transfer the current camera,
+time and material edits. Use **Show saved pair** to switch between cached
+comparisons. Select **Overlay** for adjustable opacity or **Side by side** to
+see the external reference on the left and lusdview on the right.
+
+Use **Correct animated extents** to diagnose skinned meshes culled at their
+rest locations. Original and corrected OpenUSD pairs are stored separately.
+With the controller's optional `--blender-mcp PORT` switch, **Blender follows
+lusdview** links the running Blender window to camera and timeline changes.
+See [interactive follow](../../tools/view_control/README.md#interactive-follow-in-an-existing-blender-window).

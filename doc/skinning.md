@@ -154,6 +154,33 @@ p_world_blender(t) = M_parentAboveSkel(t) * M_parentBelowSkel(t) * M_meshLocal
 
 **Key difference**: Blender applies mesh and parent xformOps, which deviates from the USD spec.
 
+#### Native Blender USD import can skip skeletal animation
+
+In Blender 5.3.1, importing the ALab Remi and Stoat skeleton clips created
+armatures but skipped animation for both. If a rig stays static when scrubbing,
+check the import report for `bone matrices with negative determinants` before
+using Blender playback as a reference.
+
+Blender's native USD importer checks each bone's bind transform while building
+the rest pose (`source/blender/io/usd/intern/usd_skel_convert.cc`). A negative
+determinant indicates a reflection, which can result from mirroring. Blender's
+bone axis and roll cannot represent that reflection faithfully. If even one
+bone triggers the check, the importer skips animation for the entire skeleton
+to avoid incorrect rotations. This warning alone does not establish that the
+USD clip is invalid.
+
+To reproduce, generate the [ALab rig comparison](testing-cpp.md#alab-animated-rig-comparison)
+and import either character's `shot.usda` in Blender with skeleton import enabled.
+Check the import report and scrub frames 1004–1057. Use `shot.usda` because
+the generated `rest.usda` deliberately blocks animation.
+
+For these clips, use OpenUSD's `UsdSkelSkeletonQuery.ComputeJointWorldTransforms`
+as the reference. The comparison's optional `--blender` check bypasses native
+armature import. It applies the authored local translations, quaternions and
+signed scales to a temporary hierarchy of Blender empties, then compares their
+world matrices in USD convention. This verifies transform composition only.
+It does not test Blender's armature playback or mesh deformation.
+
 ### LightUSD / Three.js Evaluation
 
 LightUSD exports the **full USD scene graph** and lets Three.js's world-space `bind()` produce the correct result.

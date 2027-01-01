@@ -338,3 +338,176 @@ extra capture. `reference_complexity` accepts `low`, `medium`, `high`, `veryhigh
 globally or per scene. It controls SDK tessellation and is recorded in commands
 and manifests; higher complexity does not guarantee closer analytic geometry.
 See the [extended corpus and independent sphere control](../../doc/validation/usd-assets-extended-2026-11-03.md).
+
+## Capture external references from a running lusdview
+
+Use this controller for **one-way, on-demand** comparisons. It attaches to
+lusdview over loopback MCP and keeps lusdview open. The linked controller above
+is still available for continuous two-way playback with usdview. Use a separate
+control directory for each controller.
+
+### Reproduce a comparison from a fresh checkout
+
+Use three shells in the repository root on the same Linux host. The included
+animated fixture needs no external assets. Choose unused ports and a new
+directory for each run. Leave any existing review session alone.
+
+**Prerequisites.** Install CMake, Ninja, a C++17 compiler, GLFW, OpenGL and
+Vulkan development packages, a Vulkan driver, Xvfb, xauth, OpenSSL and Python
+3 with Pillow. For all four sources, install Blender with USD import, Workbench
+and Cycles, and the project OpenUSD fork with Python bindings, Qt, PyOpenGL,
+usdview remote control and EGL usdrecord. The fork must support the usdview
+frame barrier and usdrecord diagnostics. Stock builds may lack these options.
+Even Blender captures use the OpenUSD Python worker to prepare the stage.
+The live Blender add-on is optional.
+
+**Shell 1** builds and runs the viewer. Keep the printed directory private.
+The two files contain independent random bearer credentials. Never paste their
+contents into agent messages, logs, URLs or source files.
+
+```sh
+cmake -S . -B build_ninja -G Ninja -DLIGHTUSD_BUILD_GUI_VIEWER=ON \
+  -DLUSDVIEW_ENABLE_MCP=ON -DLIGHTUSD_BUILD_TESTS=ON
+cmake --build build_ninja --target lusdview -j8
+umask 077
+export LUSDVIEW_CONTROL_DIR="$(mktemp -d)"
+DIR="$LUSDVIEW_CONTROL_DIR"
+echo "$DIR"
+export LUSDVIEW_STREAM_TOKEN_FILE="$DIR/stream"
+export LUSDVIEW_MCP_TOKEN_FILE="$DIR/mcp"
+openssl rand -hex 32 > "$LUSDVIEW_STREAM_TOKEN_FILE"
+openssl rand -hex 32 > "$LUSDVIEW_MCP_TOKEN_FILE"
+echo '{}' > "$DIR/config.json"
+export LUSDVIEW_STREAM_REVIEW_IPV4=127.0.0.1
+scripts/xctest.sh build_ninja/lusdview --backend vk --core --load-payloads \
+  --large-scene-profile off --config "$DIR/config.json" --size 1600x960 \
+  --time 6.5 --no-grid --no-axes --no-skeleton --no-subdivision-auto \
+  --subdivision-level 0 --stream-http=8091 --stream-codec png --mcp-http=8082 \
+  --headless --frames 100000000 tests/usda/view-control-skeleton.usda
+```
+
+**Shell 2** runs the controller. Set `SDK` to the fork's install prefix,
+`USD_PYTHON` to its matching Python executable and `BLENDER` to the Blender
+executable. Supply the directory printed in shell 1 when prompted. The worker
+looks for pxr under `lib/python` or `lib/python*/site-packages`. Use the fork's
+runtime environment if it needs extra shared libraries.
+
+```sh
+read -r -p "Private run directory from shell 1? " DIR < /dev/tty
+export LUSDVIEW_MCP_TOKEN_FILE="$DIR/mcp"
+test -x "${SDK:?}/bin/usdview" && test -x "$SDK/bin/usdrecord" &&
+  test -x "${USD_PYTHON:?}" && command -v "${BLENDER:?}" &&
+  scripts/xctest.sh python3 tools/view_control/references.py --port 8082 \
+    --out "$DIR" --sdk "$SDK" --python "$USD_PYTHON" --blender "$BLENDER"
+```
+
+Open `http://127.0.0.1:8091/` and enter the stream credential through the
+browser prompt. For a remote browser use the
+[private forwarding and review instructions](../../examples/lusdview/README.md#browser-review-and-mcp-annotations).
+Keep MCP on loopback. Select **Edit**, pause playback, position the camera
+and choose **Tools > Compare viewers**. Select a source and **Sync and capture**.
+Use **Show saved pair** to recall a capture and its matching lusdview frame.
+Choose Side by side, Overlay, Wipe, Difference or Heatmap. The slider adjusts
+opacity or wipe position. Close the panel to navigate.
+
+**Shell 3** can drive the same session without the browser. Run this only on
+a disposable paused viewer because it changes the panel and starts four jobs.
+Wait for `control-state.json` before submitting requests. Enter the same
+directory when prompted.
+
+```sh
+read -r -p "Private run directory from shell 1? " DIR < /dev/tty
+export LUSDVIEW_MCP_TOKEN_FILE="$DIR/mcp"
+python3 tools/view_control/test_references_live.py --port 8082 --animated-extents
+```
+
+Expect four `capture-*` directories with `index.html` reports and eight PNGs
+in the printed `test-*` directory (two modes per source). Inspect the images
+as well as the metrics. A successful capture checks the pipeline and does
+not guarantee identical shading. Repeat with `--reuse --animated-extents` to
+check cached display. Omit both flags for a fresh baseline with authored bounds.
+For an annotated frame, click **Send to MCP** and run
+`python3 scripts/lusdview-annotation.py --port 8082 "$DIR/review.png"`.
+
+If attachment fails, check that the viewer and controller share the port,
+directory and MCP credential. For a failed job inspect `stage.log` and the
+renderer log under its capture directory. A controller restart with the same
+directory restores saved pairs. Disable Blender follow first, then stop the
+controller and viewer with Ctrl+C in that order. Keep the directory private
+until removed. Captures can contain scene paths and geometry. Share only
+reviewed images and never commit the run directory.
+
+### What each source evaluates
+
+* **usdview** launches the fork on a private display. Its authenticated remote
+  bridge receives the physical dimensions, resolved camera, display purposes,
+  shading mode and paused time. Both viewers retain completed frames using
+  `frame_barrier`. The controller checks the returned camera and time.
+* **usdrecord** uses the fork's EGL Storm path. A stronger wrapper layer
+  authors the matched camera, including film shift, clipping and projection.
+  The controller checks time, camera transform, projection, aspect and output size.
+* **Blender viewport** uses Blender's OpenGL viewport render in camera view with
+  Workbench studio lighting. **Blender Cycles** uses a separate eight-sample
+  background render. Both use factory settings and the same camera and subframe.
+  These processes leave an artist's existing Blender window untouched.
+  OpenUSD evaluates skinned points at the requested time before Blender import
+  because reflected bind transforms can prevent armature animation import.
+  This route does not check Blender's native skinning. Skinned blend shapes
+  are rejected. The Blender report records the evaluated time and camera matrix.
+
+The reference wrapper sublayers the original stage. Authored materials remain
+in place. The MCP `view_state.material_edits` map carries live edits by material
+path. The stage helper applies Preview Surface diffuse color, roughness and
+metallic, and corresponding OpenPBR constants. Connected inputs remain connected
+unless the edit requested constant values. See `prepared.json` for the authored
+inputs. Renderer-specific lighting, texture interpretation, unsupported shader
+nodes and color management can produce visible differences. Source files are
+never rewritten. Keep external assets stable for the duration of each job.
+
+For a single job without the native panel, pass `--once usdrecord` (or
+`usdview`, `"Blender viewport"`, `"Blender Cycles"`) and an output directory.
+Each capture saves the states, renderer logs, candidate and reference PNGs,
+diff, heatmap, metrics and an HTML report. Agents can use
+`compare_panel {"op":"open","mode":1}` for overlay, mode 0 for side by side,
+and `compare_panel {"op":"window_capture"}` followed by status to inspect the
+composited window. Reference requests use the same atomic file queue as the
+native panel. See `test_references_live.py` for an example.
+
+### Optional animated extents
+
+For usdview and usdrecord, enable **Correct animated extents** before **Sync
+and capture**, or pass `--animated-extents` with `--once`. The default is the
+original reference. **Show saved pair** has separate slots for the two settings.
+The label below the controls shows which result is actually displayed.
+
+The controller evaluates UsdSkel at the paused time, transforms the resulting
+points from skeleton space to each mesh's local space and writes a single
+`extent` sample into the capture wrapper. Mesh points, animation and renderer
+culling settings remain untouched. The correction is specific to the captured
+time. Capture again after seeking. `capture.json` reports `animated_extents` and
+`corrected_extents`. This option addresses stale bind-pose bounds on animated
+meshes. It does not repair missing bindings, invisible prims, or blend shapes.
+Use the original reference to diagnose the behavior of the unmodified asset.
+
+### Interactive follow in an existing Blender window
+
+Start the controller with `--blender-mcp 9876` to enable **Blender follows
+lusdview**. This requires a trusted local Blender MCP add-on that accepts
+the execute protocol in `comparison_utils.py` (NUL-terminated JSON with
+`type=execute`, `code` and `strict_json=false`, returning status and stdout), and a Blender build
+with pxr Python bindings. Leave Blender in Object mode. Only enable this
+integration for trusted scenes and trusted review clients. Never forward the
+Blender MCP socket over the network.
+
+The checkbox opens a temporary scene in the active Blender window and enters
+camera view. Camera, lens shift, clipping, dimensions and time follow changes
+from lusdview. For reflected skeletons, mesh path tags let the bridge update
+skinned vertices at fractional times using UsdSkel in Blender. Scene and
+material changes rebuild the temporary import after a short quiet period.
+The controller samples the latest state about every 100 ms plus RPC and
+evaluation time. It can skip playback frames, and pauses following while a
+reference job runs. This is a one-way link. A reference capture still runs in
+a separate process for reproducibility. Use the main window for viewing and
+avoid editing the temporary Blender scene. Disable the checkbox before closing
+either program to restore the previous Blender scene. The latest acknowledged
+camera, time and mesh count are in `blender-follow.json` in the control directory.

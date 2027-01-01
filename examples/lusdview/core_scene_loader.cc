@@ -2050,6 +2050,7 @@ std::string PublicPrimType(lightusd_prim prim) {
 }
 
 lightusd_prim FindTypedPrimInSubtree(lightusd_prim root, const char* type) {
+  if (!lightusd_prim_is_active(root)) return {};
   if (PublicPrimType(root) == type) return root;
   for (size_t i = 0; i < lightusd_prim_child_count(root); ++i) {
     lightusd_prim found = FindTypedPrimInSubtree(lightusd_prim_child(root, i), type);
@@ -2063,7 +2064,8 @@ lightusd_prim RelationshipPrim(const lightusd_stage* stage, lightusd_prim prim,
   const std::string path = PublicString(lightusd_rel_target(prim, name, 0));
   if (path.empty()) return {};
   lightusd_prim target = lightusd_stage_prim_at_path(stage, path.c_str());
-  return PublicPrimType(target) == expectedType ? target : lightusd_prim{};
+  return lightusd_prim_is_active(target) && PublicPrimType(target) == expectedType
+             ? target : lightusd_prim{};
 }
 
 lightusd_prim FindBoundSkeletonPublic(const lightusd_stage* stage,
@@ -2084,6 +2086,10 @@ lightusd_prim FindBoundSkeletonPublic(const lightusd_stage* stage,
 lightusd_prim FindSkelAnimationPublic(const lightusd_stage* stage,
                                       lightusd_prim mesh,
                                       lightusd_prim skeleton) {
+  // An explicitly blocked animation source requests the skeleton rest pose.
+  // Do not recover a sibling animation via the legacy subtree fallback.
+  if (lightusd_prim_has_relationship(skeleton, "skel:animationSource") &&
+      !lightusd_rel_target_count(skeleton, "skel:animationSource")) return {};
   lightusd_prim animation = RelationshipPrim(stage, skeleton,
       "skel:animationSource", "SkelAnimation");
   if (lightusd_prim_is_valid(animation)) return animation;
@@ -2626,8 +2632,9 @@ bool PoseCoreSkeleton(const lightusd_stage* stage, const std::string& skelPath,
                       const std::string& animPath, double time,
                       std::vector<matrix4d>* skinMat,
                       std::vector<matrix4d>* jointWorlds = nullptr,
-                      std::vector<int>* parents = nullptr) {
-  if (!stage || (!skinMat && !jointWorlds)) return false;
+                      std::vector<int>* parents = nullptr,
+                      std::vector<CoreJointPose>* poses = nullptr) {
+  if (!stage || (!skinMat && !jointWorlds && !poses)) return false;
   const lightusd_prim skelPrim =
       lightusd_stage_prim_at_path(stage, skelPath.c_str());
   const lightusd_prim animPrim = animPath.empty() ? lightusd_prim{} :
@@ -2745,6 +2752,23 @@ bool PoseCoreSkeleton(const lightusd_stage* stage, const std::string& skelPath,
   if (!lvmath::ConcatJointTransforms(topo, local, &world) ||
       world.size() != nj) {
     return false;
+  }
+  if (poses) {
+    double transform[16];
+    if (lightusd_prim_world_transform(stage, skelPrim, time, transform) != LIGHTUSD_OK)
+      return false;
+    const matrix4d placement = Mat4dFromArray(transform);
+    poses->resize(nj);
+    for (size_t j = 0; j < nj; ++j) {
+      lightusd_sv name{};
+      if (lightusd_skel_sample_joint_name(sample.get(), j, &name) != LIGHTUSD_OK)
+        return false;
+      auto& pose = (*poses)[j];
+      pose.name = PublicString(name);
+      pose.parent = topo[j];
+      const matrix4d placed = world[j] * placement;
+      std::memcpy(pose.world, placed.m, sizeof(pose.world));
+    }
   }
   if (jointWorlds) *jointWorlds = world;
   if (parents) *parents = topo;
@@ -5939,6 +5963,21 @@ void GatherCoreCameras(const lightusd_stage* stage, double time,
   GatherCoreCameras(stage, time, std::string(), nullptr, nullptr, out);
 }
 
+
+bool SampleCoreJointPoses(const lightusd_stage* stage, const std::string& path,
+                          double time, bool rest, std::vector<CoreJointPose>* poses) {
+  if (!stage || !poses) return false;
+  const auto skeleton = lightusd_stage_prim_at_path(stage, path.c_str());
+  if (!lightusd_prim_is_valid(skeleton) || PublicPrimType(skeleton) != "Skeleton")
+    return false;
+  std::string animation;
+  if (!rest) {
+    const auto prim = FindSkelAnimationPublic(stage, skeleton, skeleton);
+    if (!lightusd_prim_is_valid(prim)) return false;
+    animation = PublicString(lightusd_prim_path(prim));
+  }
+  return PoseCoreSkeleton(stage, path, animation, time, nullptr, nullptr, nullptr, poses);
+}
 
 bool BuildCoreSkeletonOverlay(const lightusd_stage* stage, const std::string& path,
                               double time, CoreSkeletonOverlay* output) {

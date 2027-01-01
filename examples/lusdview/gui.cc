@@ -4517,9 +4517,14 @@ void Gui::buildViewVisibilityMask() {
     const size_t ninst = m.instanceCount();
     statTotalInstances_ += ninst;
     bool vis = meshVisibleForView(i);
+    // GPU skinning updates the scene bounds from the current bone rows.
+    // The batch AABB is still in the load pose and can be far off camera.
+    const bool posed = ninst == 0 && m.boneLo >= 0 && draw_->hasBounds;
+    const float* lo = posed ? draw_->aabbMin : m.aabbMin;
+    const float* hi = posed ? draw_->aabbMax : m.aabbMax;
     if (vis && doCull) {
-      const light3d::Vec3 mn{m.aabbMin[0], m.aabbMin[1], m.aabbMin[2]};
-      const light3d::Vec3 mx{m.aabbMax[0], m.aabbMax[1], m.aabbMax[2]};
+      const light3d::Vec3 mn{lo[0], lo[1], lo[2]};
+      const light3d::Vec3 mx{hi[0], hi[1], hi[2]};
       if (fr.testAABB(mn, mx) == light3d::CullResult::Outside) vis = false;
     }
     viewVisible_[i] = vis ? uint8_t{1} : uint8_t{0};
@@ -4532,9 +4537,7 @@ void Gui::buildViewVisibilityMask() {
     // Classify each one exactly like an instance: sub-pixel -> cull, small ->
     // collapse to the shared box proxy, else draw it. A decimated LOD for a big
     // unique mesh is a different (much larger) project; the box is the cheap 80%.
-    if (vis && ninst == 0 && lodOn) {
-      const float* lo = m.aabbMin;
-      const float* hi = m.aabbMax;
+    if (vis && ninst == 0 && lodOn && !posed) {
       const bool degenerate = !(hi[0] > lo[0] || hi[1] > lo[1] || hi[2] > lo[2]);
       if (!degenerate) {
         const float center[3] = {0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]),

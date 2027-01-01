@@ -67,7 +67,9 @@ struct ComparePanel::State {
   bool visible{false};
   fs::path root;
   Json status;
-  std::string capture, error, pending;
+  std::string capture, error, pending, label{"usdview"};
+  int reference{0};
+  bool animatedExtents{false};
   std::future<Images> loading;
   Images images;
   unsigned long long generation{~0ull}, sequence{0};
@@ -97,12 +99,17 @@ void ComparePanel::open(int mode) { state_->visible=true; if (mode>=0 && mode<5)
 void ComparePanel::draw(Renderer* renderer, unsigned long long generation, bool threaded, const char* focusedPath) {
   auto& s=*state_;
   if (!s.visible) return;
-  ImGui::SetNextWindowSize(ImVec2(880,620),ImGuiCond_FirstUseEver);
+  const auto* viewport=ImGui::GetMainViewport();
+  ImGui::SetNextWindowSize(ImVec2(viewport->WorkSize.x*.92f,viewport->WorkSize.y*.92f),
+                           ImGuiCond_Appearing);
+  ImGui::SetNextWindowPos(viewport->GetWorkCenter(),ImGuiCond_Appearing,ImVec2(.5f,.5f));
+  ImGui::SetNextWindowBgAlpha(1.0f);
   if (!ImGui::Begin("Compare viewers",&s.visible)) { ImGui::End(); return; }
   if (s.root.empty()) {
-    ImGui::TextWrapped("Launch both viewers with tools/view_control/control.py launch to enable linked comparison.");
+    ImGui::TextWrapped("Set LUSDVIEW_CONTROL_DIR and run tools/view_control/references.py, or launch the linked pair with control.py.");
     ImGui::End(); return;
   }
+  static const char* sources[]={"usdview","usdrecord","Blender viewport","Blender Cycles"};
   auto now=std::chrono::steady_clock::now();
   if (now-s.last>std::chrono::milliseconds(500)) {
     s.last=now;
@@ -122,6 +129,9 @@ void ComparePanel::draw(Renderer* renderer, unsigned long long generation, bool 
       auto id=s.status["capture"].value("directory",std::string());
       // Only controller-owned immediate capture directories are accepted.
       if (!id.empty() && fs::path(id).filename()==fs::path(id) && id!=s.capture && !s.loading.valid()) {
+        s.label=s.status["capture"].value("reference",std::string("usdview"));
+        for (int i=0;i<4;++i) if (s.label==sources[i]) s.reference=i;
+        if (s.reference<2) s.animatedExtents=s.status["capture"].value("animated_extents",false);
         s.capture=id; s.error.clear(); s.previewReady=false;
         s.loading=std::async(std::launch::async,ReadImages,s.root/id);
       }
@@ -133,24 +143,60 @@ void ComparePanel::draw(Renderer* renderer, unsigned long long generation, bool 
   }
   if (!s.pending.empty()) ImGui::TextUnformatted("Controller operation running...");
   ImGui::BeginDisabled(!s.pending.empty());
-  if (ImGui::Button("Capture pair")) s.command("capture");
-  ImGui::SameLine(); if (ImGui::Button("Sync from lusdview")) s.command("sync",{{"enabled",true},{"source","lusdview"}});
-  ImGui::SameLine(); if (ImGui::Button("Sync from usdview")) s.command("sync",{{"enabled",true},{"source","usdview"}});
-  if (ImGui::Button("Play")) s.command("playback",{{"action","play"}});
-  ImGui::SameLine(); if (ImGui::Button("Pause")) s.command("playback",{{"action","pause"}});
-  for (const char* action : {"undo","redo","clear"}) {
-    ImGui::SameLine(); if (ImGui::Button(action)) s.command("overlay",{{"action",action}});
-  }
-  ImGui::SameLine(); if (ImGui::Button("Export overlay")) s.command("overlay",{{"action","export"}});
-  if (ImGui::CollapsingHeader("Picked prim and debug edits")) {
-    ImGui::TextWrapped("Picked: %s",focusedPath && *focusedPath?focusedPath:"(none)");
-    if (ImGui::Button("Inspect picked in both") && focusedPath && *focusedPath)
-      s.command("inspect_pair",{{"path",focusedPath},{"limit",64}});
-    ImGui::InputTextMultiline("Edit batch JSON",s.edits.data(),s.edits.size(),ImVec2(-1,100));
-    if (ImGui::Button("Apply shared overlay")) {
-      auto edits=Json::parse(s.edits.data(),nullptr,false);
-      if (!edits.is_array() || edits.empty() || edits.size()>128) s.error="Enter a JSON array of 1..128 edits; see tools/view_control/README.md";
-      else s.command("overlay",{{"action","edit"},{"edits",edits}});
+  if (s.status.is_object() && s.status.value("reference_controller",false)) {
+    ImGui::SetNextItemWidth(ImGui::GetFontSize()*11);
+    ImGui::Combo("Reference",&s.reference,sources,4);
+    ImGui::SameLine();
+    const bool correct=s.reference<2 && s.animatedExtents;
+    if (ImGui::Button("Sync and capture"))
+      s.command("capture",{{"source",sources[s.reference]},{"animated_extents",correct}});
+    ImGui::SameLine();
+    if (ImGui::Button("Show saved pair"))
+      s.command("show",{{"source",sources[s.reference]},{"animated_extents",correct}});
+    if (s.reference<2) {
+      ImGui::Checkbox("Correct animated extents",&s.animatedExtents);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Compute skinned mesh bounds at the captured time. Original USD layers stay unchanged.");
+      ImGui::SameLine();
+    }
+    if (s.status.value("blender_mcp",false)) {
+      bool follow=s.status.value("following",false);
+      if (ImGui::Checkbox("Blender follows lusdview",&follow))
+        s.command("follow",{{"enabled",follow}});
+      if (s.status.contains("follow_error"))
+        ImGui::TextWrapped("%s",s.status["follow_error"].get<std::string>().c_str());
+    } else ImGui::TextDisabled("Pause before capture");
+
+    if (s.status.contains("capture") && s.status["capture"].is_object()) {
+      const auto& pair=s.status["capture"];
+      ImGui::Text("Showing %s   |   time %.6g   |   %d material edits",
+                  s.label.c_str(),pair.value("time",0.0),pair.value("edits",0));
+      if (s.label=="usdview" || s.label=="usdrecord") {
+        ImGui::SameLine();
+        if (pair.value("animated_extents",false))
+          ImGui::Text("|   %d posed bounds",pair.value("corrected_extents",0));
+        else ImGui::TextDisabled("|   Original bounds");
+      }
+    }
+  } else {
+    if (ImGui::Button("Capture pair")) s.command("capture");
+    ImGui::SameLine(); if (ImGui::Button("Sync from lusdview")) s.command("sync",{{"enabled",true},{"source","lusdview"}});
+    ImGui::SameLine(); if (ImGui::Button("Sync from usdview")) s.command("sync",{{"enabled",true},{"source","usdview"}});
+    if (ImGui::Button("Play")) s.command("playback",{{"action","play"}});
+    ImGui::SameLine(); if (ImGui::Button("Pause")) s.command("playback",{{"action","pause"}});
+    for (const char* action : {"undo","redo","clear"}) {
+      ImGui::SameLine(); if (ImGui::Button(action)) s.command("overlay",{{"action",action}});
+    }
+    ImGui::SameLine(); if (ImGui::Button("Export overlay")) s.command("overlay",{{"action","export"}});
+    if (ImGui::CollapsingHeader("Picked prim and debug edits")) {
+      ImGui::TextWrapped("Picked: %s",focusedPath && *focusedPath?focusedPath:"(none)");
+      if (ImGui::Button("Inspect picked in both") && focusedPath && *focusedPath)
+        s.command("inspect_pair",{{"path",focusedPath},{"limit",64}});
+      ImGui::InputTextMultiline("Edit batch JSON",s.edits.data(),s.edits.size(),ImVec2(-1,100));
+      if (ImGui::Button("Apply shared overlay")) {
+        auto edits=Json::parse(s.edits.data(),nullptr,false);
+        if (!edits.is_array() || edits.empty() || edits.size()>128) s.error="Enter a JSON array of 1..128 edits; see tools/view_control/README.md";
+        else s.command("overlay",{{"action","edit"},{"edits",edits}});
+      }
     }
   }
   ImGui::EndDisabled();
@@ -177,8 +223,11 @@ void ComparePanel::draw(Renderer* renderer, unsigned long long generation, bool 
     float width=ImGui::GetContentRegionAvail().x;
     if (s.mode==0) width=(width-ImGui::GetStyle().ItemSpacing.x)*.5f;
     float height=width*static_cast<float>(image.height)/static_cast<float>(image.width);
-    const float availableHeight=std::max(32.0f,ImGui::GetContentRegionAvail().y-32.0f);
+    const float availableHeight=std::max(32.0f,ImGui::GetContentRegionAvail().y-
+        ImGui::GetTextLineHeightWithSpacing()-ImGui::GetStyle().ItemSpacing.y);
     if (height>availableHeight) { width*=availableHeight/height; height=availableHeight; }
+    const float total=s.mode==0 ? width*2+ImGui::GetStyle().ItemSpacing.x : width;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(ImGui::GetContentRegionAvail().x-total)*.5f));
     auto texture=[&](int slot) { return static_cast<ImTextureID>(renderer->comparisonImage(slot)); };
     if (s.mode==0) {
       ImGui::Image(texture(0),ImVec2(width,height)); ImGui::SameLine(); ImGui::Image(texture(1),ImVec2(width,height));
@@ -192,7 +241,7 @@ void ComparePanel::draw(Renderer* renderer, unsigned long long generation, bool 
       if (s.mode==2) draw->PopClipRect();
       ImGui::Dummy(ImVec2(width,height));
     }
-    ImGui::TextUnformatted("Left/base: usdview. Right/top: lusdview. Preview displays saved capture pixels.");
+    ImGui::TextWrapped("Left/base: %s. Right/top: lusdview. Saved capture pixels.",s.label.c_str());
   }
   ImGui::End();
 }

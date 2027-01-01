@@ -7345,3 +7345,153 @@ With `LUSDVIEW_ENABLE_GL_THREAD=ON`, `lusdview-vulkan-focus-redraw-threaded`
 uses a window under Xvfb. It switches focus between two subdivision cages and
 clears the selection while verifying the camera stays fixed. Headless mode
 bypasses the render thread and cannot test this frame cache.
+
+### Compare composed ALab, Island and Caldera scenes with Storm and Blender
+
+Run from the repository root on Linux with a Vulkan build of lusdview,
+Xvfb, Python 3 with NumPy and Pillow, and a local OpenUSD installation
+with `setup.sh`, `usdview` and `usdrecord`. The default installation is
+`../OpenUSD/dist`. Override it with `--usd /path/to/dist`. Set
+`ALAB_MERGED` to the directory containing `entity/` and `fragment/`.
+The optional `--blender` uses the local Blender MCP socket (port 9876,
+overridable with `--port`). It imports into a temporary scene, renders
+Workbench, then restores the previous scene. Use an idle Blender session
+since rendering replaces Render Result. Only use trusted local inputs.
+
+```sh
+out=$(mktemp -d)
+for scene in lab_remi01 lab_structure01; do
+  scripts/xctest.sh python3 scripts/lusdview-compare.py \
+    "$ALAB_MERGED/entity/$scene/$scene.usda" "$out/$scene" \
+    --usdview --blender --min-iou 0.98 || exit 1
+done
+echo "$out"
+```
+
+Each run needs a fresh output directory. The script preserves the original Y or Z up axis and units, and composes
+the scene through a sublayer in `review.usda`, leaving the asset intact.
+It fits a perspective camera at frame 1 (degrees via `--yaw` and
+`--pitch`). The optional usdview startup check exits after opening.
+OpenUSD's usdrecord supplies the Storm reference. The 960×720 captures
+use default and render purpose geometry without extra subdivision.
+The static Vulkan pass disables optional live RenderSession preparation
+via `LUSDVIEW_RENDER_SESSION_MAX_MB=0` for that subprocess. The default
+interactive cache preparation intermittently aborted in parallel mesh
+primvar conversion on the structure assembly. Use `--with-render-session`
+to exercise that path separately.
+
+Inspect `comparison.png`, `metrics.json`, the full-resolution masks and
+the per-renderer logs. Foreground is the non-background region of the
+lusdview normals pass and alpha ≥ 0.5 for Storm and Blender. Red pixels
+appear only in lusdview and cyan pixels only in the reference. Silhouette
+intersection over union (IoU) tests framing and visible coverage. It can
+miss interior details. On the structure exterior, compare the left roof
+tarp for single-sided culling differences. RGB absolute error is reported
+over common foreground only. Lighting, texture selection and display
+transforms differ, so this metric is diagnostic and does not gate success.
+
+`resources.json` records elapsed time and sampled process peaks (roughly
+50 ms intervals). RSS includes the existing Blender session. VRAM uses
+Linux DRM fdinfo per client and is null when unavailable, including
+software GL under Xvfb. The script stops its own renderer child on a sample
+at or above 16 GiB RSS or 8 GiB VRAM. It checks Blender after capture and
+leaves the user process running. Per-process sampling can miss short peaks
+and does not constrain allocations or total system memory.
+
+For a broader comparison, set `ISLAND` and `CALDERA` to the dataset roots
+containing `usd/elements` and `map_source`, respectively. The following
+commands run independent fragments with their authored composition arcs.
+The Island group can take several minutes on software OpenGL. The Gardenia
+checks omit the optional usdview startup and use usdrecord directly.
+
+```bash
+out=$(mktemp -d)
+poi="$CALDERA/map_source/prefabs/br/wz_vg/mp_wz_island/poi"
+elements="$ISLAND/usd/elements"
+failed=0
+compare_fragment() {
+  local name="$1" scene="$2"
+  shift 2
+  scripts/xctest.sh python3 scripts/lusdview-compare.py "$scene" "$out/$name" \
+    --blender --min-iou 0.98 "$@" || failed=1
+}
+for n in chemistry_microscope01 lab_inspiration01; do
+  compare_fragment "$n" "$ALAB_MERGED/entity/$n/$n.usda" --usdview
+done
+compare_fragment palm "$elements/isPalmDead/element.usda" --usdview --pitch 35
+compare_fragment gardenia "$elements/isGardeniaA/instance.usda" --pitch 24
+compare_fragment gardenia-group "$elements/isGardeniaA/element.usda"
+compare_fragment hibiscus "$elements/isHibiscus/instance.usda" --usdview --yaw 40
+compare_fragment guards "$poi/beach_guards_01.usd" --usdview
+compare_fragment store "$poi/convenience_store_01.usd" --usdview --yaw 45
+compare_fragment firestation "$poi/firestation_01.usd" --usdview --yaw -32 --pitch 22
+compare_fragment lighthouse "$poi/lighthouse_01.usd" --usdview --yaw 57 --pitch 22
+echo "$out"
+test "$failed" = 0
+```
+
+With both references, `consensus.png` uses cyan for pixels missing in
+lusdview, red for extra pixels, gray for shared foreground and gold where
+the references disagree. `consensus.json` also counts disagreements outside
+a one-pixel (3×3) neighborhood. This helps distinguish edge coverage from
+larger gaps while retaining strict IoU for the regression gate. Fine foliage
+can miss the 98% threshold even with very few distant differences. Check
+Storm's log for Ptex warnings before using its colors as a reference.
+
+### ALab animated rig comparison
+
+Run the portable Vulkan fixture with
+`scripts/xctest.sh ctest --test-dir build_ninja -R '^lusdview-vulkan-rig-pose$' --output-on-failure`.
+It moves a skinned mesh outside its rest bounds and checks pose queries and visibility.
+
+For the external dataset, point ALAB_MERGED at the directory containing
+`entry.usda` and `entity/`. Use a fresh output path. Omit `--blender` to skip
+the optional Blender MCP check on localhost port 9876.
+
+```sh
+scripts/xctest.sh python3 tests/lusdview/check-alab-rig.py "$ALAB_MERGED" /tmp/alab-check --usd ../OpenUSD/dist --blender
+```
+
+The test composes Remi and Stoat with their skeleton caches. It compares joint
+world matrices against OpenUSD at rest, shot start, 40%, 80%, shot end and four
+clip handle samples. USD default animation matches shot start, so rest is
+sampled separately with animation blocked. Each character directory contains
+JSON matrices, metrics and a comparison.png for the five principal poses.
+The limits are 0.0001 absolute error per component and 95% silhouette IoU.
+Storm renders points posed with UsdSkel at the exact sample times. This checks
+geometry independently of shading. Blender evaluates local channels on temporary
+objects because [Blender's native USD importer can skip skeletal animation](skinning.md#native-blender-usd-import-can-skip-skeletal-animation).
+
+The merged ALab release contains two animbase skeleton caches. The test checks
+the inventory before running both individual rigs and a combined stage
+(`pair/`). In the combined shot, the characters retain their authored positions.
+Only the combined rest view offsets them by ±20 cm to separate their origins.
+The Blender check runs on the individual rigs. Both skeleton paths in the
+combined stage are queried separately, with parent indices local to each rig.
+
+Each output directory includes `memory.json` with lusdview process RSS and DRM
+VRAM sampled about every 50 ms during load, seeking and screenshot capture.
+These are sampled peaks for Vulkan raster at 640×480 with subdivision disabled.
+A null VRAM value means the driver did not expose per-client counters.
+The comparison stops the viewer at 16 GiB RSS or 8 GiB reported VRAM.
+
+### External viewer reference captures
+
+Follow the [fresh checkout guide](../tools/view_control/README.md#reproduce-a-comparison-from-a-fresh-checkout) for the fixture, private session and four-source smoke test.
+
+Run `python3 -m unittest discover -s tools/view_control -p test_control.py`
+and, with the fork's pxr modules on PYTHONPATH, run
+`python3 tools/view_control/test_references.py` to check camera shift, material
+overrides, preservation of texture connections and source layer immutability.
+With a disposable [reference controller](../tools/view_control/README.md#capture-external-references-from-a-running-lusdview)
+and a paused viewer, run `python3 tools/view_control/test_references_live.py --port 8082`.
+The test submits each reference job and saves native overlay and side-by-side
+screenshots under the printed directory. Use `--reuse` for cached pairs.
+
+The OpenUSD stage test also checks that animated bounds correction at a
+fractional time writes only a mesh-local extent, leaving points and source
+layers unchanged. To check the live controller, capture a skinned asset with
+and without **Correct animated extents** and inspect both cached results.
+When testing **Blender follows lusdview**, check that a camera move and a seek
+change the camera and frame in `blender-follow.json`, then disable follow and
+verify that Blender returns to its previous scene.

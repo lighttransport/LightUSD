@@ -2,7 +2,9 @@
 #include "stream/stream_server.hh"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -77,7 +79,11 @@ small{color:#6b7280}
 
 <script>
 const cv=document.getElementById('c'),cx=cv.getContext('2d'),stat=document.getElementById('stat');
-const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/stream');
+const access=window.streamAccess;
+delete window.streamAccess;
+const auth=access?{Authorization:'Bearer '+access}:{};
+const protocols=access?['lusdview','bearer.'+Array.from(access,c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('')]:[];
+const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/stream',protocols);
 ws.binaryType='blob';
 let frames=0,last=performance.now();
 function send(o){ if(ws.readyState===1) ws.send(JSON.stringify(o)); }
@@ -139,7 +145,7 @@ file.onchange=()=>{ if(file.files[0]) upload(file.files[0]); };
 drop.addEventListener('drop',e=>{ if(e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
 async function upload(f){
   stat.textContent='uploading '+f.name+'…';
-  try{ const r=await fetch('/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
+  try{ const r=await fetch('/upload?name='+encodeURIComponent(f.name),{method:'POST',headers:auth,body:f});
        const j=await r.json(); stat.textContent=j.ok?('loaded '+j.path):('upload failed: '+(j.error||'')); }
   catch(err){ stat.textContent='upload error'; }
 }
@@ -158,7 +164,60 @@ std::string SafeBasename(const std::string& name) {
 
 StreamServer::~StreamServer() { stop(); }
 
-int StreamServer::wsConnect(const mg_connection*, void*) { return 0; /* accept */ }
+bool StreamServer::allowed(const mg_connection* conn) const {
+  return peer_.empty() || peer_ == mg_get_request_info(conn)->remote_addr;
+}
+
+bool StreamServer::authorized(const mg_connection* conn) const {
+  if (bearerAuth_.empty()) return true;
+  const char* header = mg_get_header(conn, "Authorization");
+  // Browser clients offer the token as a separate protocol. Commas may
+  // have optional whitespace. Ignore stale Basic credentials on upgrades.
+  const char* offered = mg_get_request_info(conn)->acceptedWebSocketSubprotocol
+                            ? mg_get_header(conn, "Sec-WebSocket-Protocol")
+                            : nullptr;
+  const bool socket = offered && std::strchr(offered, ',');
+  if (socket) {
+    header = std::strchr(offered, ',') + 1;
+    header += std::strspn(header, " \t");
+  }
+  if (!header) return false;
+  const auto& expected = socket ? socketAuth_ : bearerAuth_;
+  if (std::strlen(header) != expected.size()) return false;
+  volatile unsigned diff = 0;
+  for (size_t i = 0; i < expected.size(); ++i)
+    diff = diff | static_cast<unsigned>(header[i] ^ expected[i]);
+  return diff == 0;
+}
+
+int StreamServer::wsConnect(const mg_connection* conn, void* u) {
+  auto* server = Self(u);
+  if (!server->allowed(conn) || !server->authorized(conn)) {
+    LOGW("stream: WebSocket rejected (peer or token)");
+    return 1;
+  }
+  if (server->review_) {
+    const char* origin = mg_get_header(conn, "Origin");
+    if (origin && server->origin_ == origin) return 0;
+    // A private DNS alias is opt-in. Never trust an arbitrary Host header.
+    const char* alias = std::getenv("LUSDVIEW_STREAM_REVIEW_HOST");
+    if (origin && alias && *alias &&
+        std::strspn(alias, "abcdefghijklmnopqrstuvwxyz0123456789.-") == std::strlen(alias)) {
+      const auto port = std::to_string(mg_get_request_info(conn)->server_port);
+      const std::string host = std::string(alias) + ":" + port;
+      const char* requested = mg_get_header(conn, "Host");
+      if (requested && host == requested && "http://" + host == origin) return 0;
+    }
+    LOGW("stream: WebSocket rejected (unexpected origin)");
+    return 1;
+  }
+  if (!server->viewOnly_ && server->bearerAuth_.empty()) return 0;
+  const char* origin = mg_get_header(conn, "Origin");
+  const char* host = mg_get_header(conn, "Host");
+  if (!origin) return 0;  // Non-browser clients.
+  return host && (std::string("http://") + host == origin ||
+                  std::string("https://") + host == origin) ? 0 : 1;
+}
 
 void StreamServer::wsReady(mg_connection* c, void* u) {
   StreamServer* s = Self(u);
@@ -169,16 +228,19 @@ void StreamServer::wsReady(mg_connection* c, void* u) {
 void StreamServer::wsClose(const mg_connection* c, void* u) {
   StreamServer* s = Self(u);
   std::lock_guard<std::mutex> lk(s->connMu_);
+  std::lock_guard<std::mutex> reviewLock(s->reviewMu_);
+  s->frozen_.erase(c);
   s->conns_.erase(std::remove(s->conns_.begin(), s->conns_.end(),
                               const_cast<mg_connection*>(c)),
                   s->conns_.end());
 }
 
-int StreamServer::wsData(mg_connection*, int bits, char* data, size_t len,
+int StreamServer::wsData(mg_connection* conn, int bits, char* data, size_t len,
                          void* u) {
   const int opcode = bits & 0xf;
   if (opcode == MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE) return 0;
   if (opcode != MG_WEBSOCKET_OPCODE_TEXT || !data || len == 0) return 1;
+  if (Self(u)->viewOnly_ || len > 512 * 1024) return 1;
   StreamServer* s = Self(u);
   json j = json::parse(std::string(data, len), nullptr, /*exceptions=*/false);
   if (!j.is_object() || !j.contains("t") || !j["t"].is_string()) return 1;
@@ -192,6 +254,74 @@ int StreamServer::wsData(mg_connection*, int bits, char* data, size_t len,
   auto str = [&](const char* k) -> std::string {
     return (j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : "";
   };
+  if (s->review_) {
+    // The review endpoint never accepts path loads, uploads or resizes.
+    if (t == "freeze" || t == "submit" || t == "resume") {
+      auto reply = [conn](const json& value) {
+        const std::string msg = value.dump();
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, msg.data(), msg.size());
+        return 1;
+      };
+      std::unique_lock<std::mutex> lock(s->reviewMu_);
+      if (t == "resume") {
+        s->frozen_.erase(conn);
+        return 1;
+      }
+      if (t == "freeze") {
+        for (const auto& frame : s->recent_) {
+          if (j["id"] != frame->id) continue;
+          s->frozen_[conn] = frame;
+          lock.unlock();
+          return reply({{"frozen", frame->id}});
+        }
+        lock.unlock();
+        return reply({{"error", "Frame expired. Return to View and retry."}});
+      }
+      auto frozen = s->frozen_.find(conn);
+      const auto& shapes = j["shapes"];
+      const auto note = str("note");
+      bool valid = frozen != s->frozen_.end() && frozen->second->id == j["id"] &&
+                   shapes.is_array() && !shapes.empty() && shapes.size() <= 128 &&
+                   note.size() <= 4096;
+      size_t count = 0;
+      for (const auto& shape : shapes) {
+        if (!valid || !shape.is_object() || shape.size() != 2 ||
+            !shape.contains("kind") || !shape.contains("points")) {
+          valid = false;
+          break;
+        }
+        const auto& kind = shape["kind"];
+        const auto& pts = shape["points"];
+        valid = pts.is_array() && pts.size() >= 2 &&
+                (kind == "free" || (pts.size() == 2 &&
+                 (kind == "rect" || kind == "oval" || kind == "line")));
+        for (const auto& pt : pts) {
+          if (!valid || ++count > 8192 || !pt.is_array() || pt.size() != 2 ||
+              !pt[0].is_number() || !pt[1].is_number() ||
+              pt[0] < 0 || pt[0] > 1 || pt[1] < 0 || pt[1] > 1) {
+            valid = false;
+            break;
+          }
+        }
+      }
+      if (!valid) {
+        lock.unlock();
+        return reply({{"error", "Invalid review or too many strokes."}});
+      }
+      auto f = s->submitted_ = frozen->second;
+      const auto revision = ++s->revision_;
+      s->report_ = json{{"available", true}, {"revision", revision}, {"frame", f->id},
+                        {"time", f->time}, {"window_width", f->width},
+                        {"window_height", f->height}, {"note", note}, {"shapes", shapes},
+                        {"format", f->bytes.front() == 137 ? "png" : "jpeg"}}.dump();
+      lock.unlock();
+      return reply({{"submitted", revision}});
+    }
+    if (t != "m" && t != "d" && t != "u" && t != "w" && t != "k") return 1;
+    if (len > 1024 || !std::isfinite(num("x")) || !std::isfinite(num("y")) ||
+        std::abs(num("x")) > 65536 || std::abs(num("y")) > 65536 ||
+        !(num("b") >= 0 && num("b") <= 2) || !(std::abs(num("wheel")) <= 10)) return 1;
+  }
   StreamNav cmd;
   if (t == "m") {
     cmd.type = StreamNav::MouseMove; cmd.x = num("x"); cmd.y = num("y");
@@ -223,7 +353,98 @@ int StreamServer::wsData(mg_connection*, int bits, char* data, size_t len,
   return 1;
 }
 
-int StreamServer::httpHandler(mg_connection* conn, void*) {
+int StreamServer::httpHandler(mg_connection* conn, void* u) {
+  auto* server = Self(u);
+  if (!server->allowed(conn)) {
+    mg_send_http_error(conn, 403, "Forbidden");
+    return 403;
+  }
+  if (!server->authorized(conn)) {
+    static const char login[] = R"HTML(<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>lusdview · Access token</title><link rel="icon" href="data:,">
+<style>body{background:#101217;color:#eee;font:16px system-ui;margin:12vh auto;width:min(90%,420px)}
+input,button{box-sizing:border-box;font:inherit;padding:12px;border-radius:6px;border:0;width:100%;margin-top:12px}
+button{background:#9bd1ff;cursor:pointer}</style>
+<h2>lusdview</h2><form autocomplete="off"><label>Bearer token
+<input id="token" type="password" autocomplete="off" required autofocus></label>
+<button>Connect</button><p role="alert"></p></form>
+<script>
+const cacheKey='lusdview.bearer';
+async function connectToken(value){
+  const button=document.querySelector('button');
+  if(button.disabled)return;
+  button.disabled=true;
+  const message=document.querySelector('p');
+  try{
+    const response=await fetch(location.pathname,{headers:{Authorization:'Bearer '+value},
+        cache:'no-store',credentials:'omit',redirect:'error'});
+    if(!response.ok){
+      if(response.status===401){
+        try{sessionStorage.removeItem(cacheKey)}catch{}
+      }
+      message.textContent='Access denied';return;
+    }
+    try{sessionStorage.setItem(cacheKey,value)}catch{}
+    if(response.headers.get('content-type')?.startsWith('image/')){
+      location.replace(URL.createObjectURL(await response.blob()));return;
+    }
+    const html=await response.text();
+    document.open();
+    window.streamAccess=value;
+    document.write(html);
+    document.close();
+  }catch{message.textContent='Failed to connect'}
+  finally{button.disabled=false}
+}
+document.querySelector('form').onsubmit=e=>{
+  e.preventDefault();
+  connectToken(document.querySelector('#token').value.trim().replace(/^Bearer +/i,''));
+};
+try{
+  const cached=sessionStorage.getItem(cacheKey);
+  if(cached)connectToken(cached);
+}catch{}
+</script>)HTML";
+    // Only a top-level navigation receives the public login shell.
+    // API calls and failed token submissions still get a Bearer challenge.
+    const auto* info = mg_get_request_info(conn);
+    const char* mode = mg_get_header(conn, "Sec-Fetch-Mode");
+    const char* accept = mg_get_header(conn, "Accept");
+    const bool navigation = !mg_get_header(conn, "Authorization") &&
+        !std::strcmp(info->request_method, "GET") && info->local_uri &&
+        !std::strcmp(info->local_uri, "/") &&
+        (mode ? !std::strcmp(mode, "navigate") : accept && std::strstr(accept, "text/html"));
+    mg_printf(conn, "%s"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    "Content-Security-Policy: frame-ancestors 'none'\r\n"
+                    "Cache-Control: no-store\r\nContent-Length: %zu\r\n\r\n%s",
+                    navigation ? "HTTP/1.1 200 OK\r\n" :
+                        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"lusdview\"\r\n",
+                    sizeof(login) - 1, login);
+    return navigation ? 200 : 401;
+  }
+  if (server->review_ || server->viewOnly_) {
+    const char* comparison = std::getenv("LUSDVIEW_STREAM_COMPARISON_PNG");
+    const char* uri = mg_get_request_info(conn)->local_uri;
+    if (comparison && *comparison && uri && !std::strcmp(uri, "/comparison.png")) {
+      mg_send_file(conn, comparison);
+      return 200;
+    }
+    if (!uri || std::strcmp(uri, "/")) {
+      mg_send_http_error(conn, 404, "Not found");
+      return 404;
+    }
+    std::string html =
+#include "stream/review_page.inc"
+        ;
+    if (server->review_) html.replace(html.find("data-edit=0"), std::strlen("data-edit=0"), "data-edit=1");
+    if (comparison && *comparison)
+      html.replace(html.find("hidden id=compare"), std::strlen("hidden id=compare"), "id=compare");
+    mg_printf(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                    "Content-Length: %zu\r\n\r\n%s", html.size(), html.c_str());
+    return 200;
+  }
   mg_printf(conn,
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
             "Access-Control-Allow-Origin: *\r\nContent-Length: %d\r\n\r\n%s",
@@ -235,6 +456,10 @@ int StreamServer::httpHandler(mg_connection* conn, void*) {
 // temp dir and queues a Load so the main thread opens it.
 int StreamServer::uploadHandler(mg_connection* conn, void* u) {
   StreamServer* s = Self(u);
+  if (!s->authorized(conn)) {
+    mg_send_http_error(conn, 401, "Unauthorized");
+    return 401;
+  }
   const mg_request_info* ri = mg_get_request_info(conn);
   auto reply = [&](bool ok, const std::string& msg) {
     json r = ok ? json{{"ok", true}, {"path", msg}}
@@ -281,19 +506,67 @@ int StreamServer::uploadHandler(mg_connection* conn, void* u) {
 }
 
 bool StreamServer::start(int port) {
-  const std::string ports = std::to_string(port);
+  std::string ports = std::to_string(port);
+  viewOnly_ = review_ = false;
+  peer_.clear();
+  origin_.clear();
+  socketAuth_.clear();
+  bearerAuth_.clear();
+  // Read once at startup. A configured but invalid file must never silently
+  // enable an unauthenticated listener.
+  if (const char* path = std::getenv("LUSDVIEW_STREAM_TOKEN_FILE")) {
+    std::ifstream input(path, std::ios::binary);
+    char buffer[260];
+    input.read(buffer, sizeof(buffer));
+    std::string token(buffer, static_cast<size_t>(input.gcount()));
+    if (!token.empty() && token.back() == '\n') token.pop_back();
+    if (!token.empty() && token.back() == '\r') token.pop_back();
+    if (!input.eof() || input.bad() || token.size() < 32 || token.size() > 256 ||
+        !std::all_of(token.begin(), token.end(), [](unsigned char c) {
+          return c >= 33 && c <= 126;
+        })) {
+      LOGE("stream: invalid token file (expected 32-256 printable non-space ASCII characters)");
+      return false;
+    }
+    bearerAuth_ = "Bearer " + token;
+    // Browser WebSocket cannot set Authorization. Offer a second protocol
+    // carrying the token in hex, but only negotiate the public protocol name.
+    socketAuth_ = "bearer.";
+    constexpr char digits[] = "0123456789abcdef";
+    for (unsigned char c : token) {
+      socketAuth_ += digits[c >> 4];
+      socketAuth_ += digits[c & 15];
+    }
+  }
+  if (const char* ip = std::getenv("LUSDVIEW_STREAM_VIEW_ONLY_IPV4")) {
+    if (!*ip || std::strspn(ip, "0123456789.") != std::strlen(ip)) return false;
+    ports = std::string(ip) + ":" + ports;
+    viewOnly_ = true;
+  } else if (const char* bind = std::getenv("LUSDVIEW_STREAM_REVIEW_IPV4")) {
+    const char* peer = std::getenv("LUSDVIEW_STREAM_REVIEW_PEER");
+    if (!peer) peer = "127.0.0.1";
+    if (!*bind || !*peer || std::strspn(bind, "0123456789.") != std::strlen(bind) ||
+        std::strspn(peer, "0123456789.") != std::strlen(peer)) return false;
+    peer_ = peer;
+    ports = std::string(bind) + ":" + ports;
+    origin_ = "http://" + ports;
+    review_ = true;
+  }
   const char* options[] = {"listening_ports", ports.c_str(), "num_threads", "6",
+                           "enable_websocket_ping_pong", "yes", "websocket_timeout_ms", "15000",
                            nullptr};
   ctx_ = mg_start(nullptr, this, options);
   if (!ctx_) {
     LOGE("stream: failed to start HTTP server on port %d", port);
     return false;
   }
-  mg_set_websocket_handler(ctx_, "/stream", wsConnect, wsReady, wsData, wsClose,
-                           this);
-  mg_set_request_handler(ctx_, "/upload", uploadHandler, this);
+  static const char* names[] = {"lusdview"};
+  static mg_websocket_subprotocols protocols{1, names};
+  mg_set_websocket_handler_with_subprotocols(ctx_, "/stream", &protocols,
+                                            wsConnect, wsReady, wsData, wsClose, this);
+  if (!review_ && !viewOnly_) mg_set_request_handler(ctx_, "/upload", uploadHandler, this);
   mg_set_request_handler(ctx_, "/", httpHandler, this);
-  LOGI("stream server listening on http://localhost:%d/ (WebSocket /stream)", port);
+  LOGI("stream server listening on %s (WebSocket /stream)", ports.c_str());
   return true;
 }
 
@@ -311,10 +584,34 @@ int StreamServer::clientCount() {
   return static_cast<int>(conns_.size());
 }
 
-void StreamServer::pushFrame(const uint8_t* data, size_t len) {
+std::string StreamServer::annotation(std::vector<uint8_t>* pixels) {
+  std::lock_guard<std::mutex> lock(reviewMu_);
+  if (pixels && submitted_) *pixels = submitted_->bytes;
+  return report_;
+}
+
+void StreamServer::pushFrame(const uint8_t* data, size_t len, int width, int height,
+                             double time) {
   if (!data || len == 0) return;
   std::lock_guard<std::mutex> lk(connMu_);
+  std::string meta;
+  if (review_) {
+    std::lock_guard<std::mutex> reviewLock(reviewMu_);
+    auto frame = std::make_shared<Frame>(Frame{++serial_, width, height, time,
+                                              {data, data + len}});
+    recent_.push_back(frame);
+    // Keep enough motion previews for a round trip without retaining eight
+    // potentially large lossless captures.
+    size_t total = 0;
+    for (const auto& item : recent_) total += item->bytes.size();
+    while (recent_.size() > 1 && (recent_.size() > 8 || total > 32 * 1024 * 1024)) {
+      total -= recent_.front()->bytes.size();
+      recent_.pop_front();
+    }
+    meta = json{{"id", serial_}, {"width", width}, {"height", height}, {"time", time}}.dump();
+  }
   for (mg_connection* c : conns_) {
+    if (review_) mg_websocket_write(c, MG_WEBSOCKET_OPCODE_TEXT, meta.data(), meta.size());
     mg_websocket_write(c, MG_WEBSOCKET_OPCODE_BINARY,
                        reinterpret_cast<const char*>(data), len);
   }

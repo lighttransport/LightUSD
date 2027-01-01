@@ -1850,6 +1850,11 @@ if(LUSDVIEW_REGISTER_TESTS)
             "${PROJECT_SOURCE_DIR}/models/lusdview-transparency.usda" --scene-changes)
   set_tests_properties(lusdview-vulkan-oit-promotion PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "lusdview;vulkan;transparency")
+  add_test(NAME lusdview-vulkan-rig-pose
+    COMMAND ${LUSDR_PYTHON} "${PROJECT_SOURCE_DIR}/tests/lusdview/mcp_rig_pose.py"
+            "$<TARGET_FILE:lusdview>")
+  set_tests_properties(lusdview-vulkan-rig-pose PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 150 LABELS "lusdview;vulkan;mcp")
   if(LUSDVIEW_ENABLE_GL_THREAD)
     add_test(NAME lusdview-vulkan-focus-redraw-threaded
       COMMAND ${LUSDR_PYTHON} "${PROJECT_SOURCE_DIR}/tests/lusdview/mcp_focus_redraw.py"
